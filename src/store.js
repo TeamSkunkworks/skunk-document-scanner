@@ -1,3 +1,7 @@
+function isSafeId(value) {
+  return typeof value === 'string' && value.length > 0 && !value.includes('\0');
+}
+
 function tailKey(docId) {
   return `${docId}\0tail`;
 }
@@ -493,6 +497,83 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
+    },
+    async restore(entries) {
+      for (const entry of entries ?? []) {
+        const doc = entry?.doc;
+        if (!isSafeId(doc?.id)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        for (const source of entry?.sources ?? []) {
+          if (!isSafeId(source?.id)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        }
+        for (const page of doc.pages ?? []) {
+          if (!isSafeId(page?.id) || !isSafeId(page?.sourceId)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        }
+      }
+      const prepared = (entries ?? []).map(({ doc, sources = [] }) => {
+        const revision = Number.isInteger(doc.revision) && doc.revision > 0 ? doc.revision : 1;
+        const next = { ...doc, revision };
+        return { doc: next, summary: summarize(next), sources };
+      });
+      const sourcesById = new Map();
+      for (const item of prepared) {
+        for (const source of item.sources) {
+          if (!sourcesById.has(source.id)) sourcesById.set(source.id, source);
+        }
+      }
+      if (!prepared.length) throw new Error('복원할 문서가 없어요. 기존 문서는 그대로 있어요.');
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(['documents', 'summaries', 'sources'], 'readwrite');
+        let failure;
+        const fail = (error) => {
+          if (failure) return;
+          failure = error;
+          try {
+            tx.abort();
+          } catch {}
+        };
+        tx.oncomplete = () => {
+          for (const item of prepared) notifyChange({ docId: item.doc.id, revision: item.doc.revision, deleted: false });
+          resolve(prepared.map((item) => item.summary));
+        };
+        tx.onabort = () => reject(failure ?? tx.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+        const summariesReq = tx.objectStore('summaries').getAllKeys();
+        summariesReq.onerror = () => fail(summariesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+        summariesReq.onsuccess = () => {
+          const existingIds = new Set((summariesReq.result ?? []).map(String));
+          const docsReq = tx.objectStore('documents').getAllKeys();
+          docsReq.onerror = () => fail(docsReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+          docsReq.onsuccess = () => {
+            const docKeys = (docsReq.result ?? []).map(String);
+            const sourcesReq = tx.objectStore('sources').getAllKeys();
+            sourcesReq.onerror = () => fail(sourcesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+            sourcesReq.onsuccess = () => {
+              try {
+                const existingSourceIds = new Set((sourcesReq.result ?? []).map(String));
+                for (const item of prepared) {
+                  if (existingIds.has(item.doc.id) || docKeys.some((key) => key === item.doc.id || key.startsWith(`${item.doc.id}\0`))) {
+                    throw new Error(`이미 보관함에 있는 문서라 복원하지 않았어요. ‘${item.doc.title}’은(는) 기존 문서 그대로 있어요.`);
+                  }
+                }
+                for (const sourceId of sourcesById.keys()) {
+                  if (existingSourceIds.has(sourceId)) {
+                    throw new Error('이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요. 기존 문서는 그대로 있어요.');
+                  }
+                }
+                const docs = tx.objectStore('documents');
+                const summariesStore = tx.objectStore('summaries');
+                for (const item of prepared) {
+                  docs.put(item.doc);
+                  summariesStore.put(storedSummary(item.summary));
+                }
+                const originals = tx.objectStore('sources');
+                for (const source of sourcesById.values()) originals.put(source);
+              } catch (error) {
+                fail(error);
+              }
+            };
+          };
+        };
+      });
     },
     setCoverThumbnail(id, revision, thumbnail) {
       if (!thumbnail) return Promise.resolve(false);

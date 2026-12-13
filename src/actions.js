@@ -16,6 +16,11 @@ export {
 export { openRecognition } from './actions/recognition.js';
 
 export {
+  openBackupDialog,
+  openRestoreDialog,
+} from './actions/backup.js';
+
+export {
   summarizeExportOcr,
   formatPageRanges,
   updatePageSelectionOrder,

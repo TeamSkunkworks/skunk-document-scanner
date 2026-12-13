@@ -81,12 +81,23 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
   <text x="352" y="257" fill="#547762" font-size="9" font-family="monospace" letter-spacing="1.4">01</text>
 </svg>`;
 
-export function libraryView(query, sort, storageStatus, storageMessage = '') {
+export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true) {
   return `<header class="workspace-header">
       <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
       ${local}
     </header>
     ${storagePanel(storageStatus, storageMessage)}
+    <section class="storage-panel" aria-labelledby="backup-heading">
+      <div class="storage-panel-copy">${icon('shield')}<div>
+        <h2 id="backup-heading">백업과 복원</h2>
+        <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
+        <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
+      </div></div>
+      <div class="storage-panel-actions">
+        <button type="button" class="button primary" data-action="backup-library"${hasDocuments ? '' : ' disabled'}>${icon('download')}전체 백업 만들기</button>
+        <button type="button" class="button secondary" data-action="restore-backup">${icon('upload')}백업 복원하기</button>
+      </div>
+    </section>
     <section class="hero" aria-label="스캔 시작">
       ${heroArt}
       <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
@@ -155,6 +166,7 @@ export function documentView(doc, selected, imageURL) {
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
         <p>${count}장 · ${date(doc.updatedAt)}</p></div>
       <div class="document-actions"><button type="button" class="icon-button soft-danger" aria-label="문서 삭제" data-action="delete-doc">${icon('trash')}</button>
+        <button type="button" class="button secondary" data-action="backup-doc"${!count ? ' disabled' : ''}>${icon('shield')}백업</button>
         <button type="button" class="button primary" data-action="export"${!count ? ' disabled' : ''}>${icon('download')}내보내기</button></div>
     </header>
     <div class="document-layout">

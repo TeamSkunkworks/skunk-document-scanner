@@ -106,7 +106,7 @@ export function storageStatusCopy(input = {}) {
     canRequestPersist: status.canRequestPersist,
     canRetrySw: status.swState === 'failed',
     swUpdateWaiting: status.swState === 'waiting',
-    exportGuidance: '중요한 문서는 문서마다 내보내기로 PDF나 JPG 파일로 백업하세요. 브라우저에서 사이트 데이터를 직접 지우면 백업한 파일이 없으면 문서가 사라질 수 있어요.',
+    exportGuidance: '중요한 문서는 문서마다 내보내기로 PDF나 JPG 파일로 백업하세요. 편집을 이어가려면 아래 백업으로 편집 전 원본 사진과 보정·텍스트를 담은 파일을 만드세요. 브라우저에서 사이트 데이터를 직접 지우면 백업한 파일이 없으면 문서가 사라질 수 있어요.',
   };
 }
 
