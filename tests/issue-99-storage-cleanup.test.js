@@ -405,6 +405,7 @@ test('non-quota retry failure unlocks scanner and avoids quota-only close toast'
   assert.equal(await dialog.getAttribute('aria-busy'), null);
 
   await dialog.getByRole('button', { name: '완료' }).click();
+  await dialog.getByRole('button', { name: '촬영분 버리기' }).click();
   await page.waitForFunction(() =>
     document.querySelector('#toast')?.textContent?.includes('실패한 사진은 보관함에 저장되지 않았어요'));
   const zeroSavedToast = await page.locator('#toast').textContent();
@@ -422,6 +423,7 @@ test('non-quota retry failure unlocks scanner and avoids quota-only close toast'
   await dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' }).click();
   await dialog.getByText(/이 창을 닫으면 촬영한 사진이 사라질 수 있어요/).waitFor();
   await dialog.getByRole('button', { name: '완료' }).click();
+  await dialog.getByRole('button', { name: '촬영분 버리기' }).click();
   await page.waitForFunction(() =>
     document.querySelector('#toast')?.textContent?.includes('실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요'));
   const quotaOnlyToast = await page.locator('#toast').textContent();
@@ -444,6 +446,7 @@ test('non-quota retry failure unlocks scanner and avoids quota-only close toast'
   await dialog.getByText(/촬영한 사진을 저장하지 못했어요/).waitFor();
   assert.equal(await dialog.getByRole('button', { name: '완료 · 1장' }).isEnabled(), true);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await dialog.getByRole('button', { name: '촬영분 버리기' }).click();
 
   await page.waitForFunction(() =>
     document.querySelector('#toast')?.textContent?.includes('1장을 보관함에 저장했어요'));

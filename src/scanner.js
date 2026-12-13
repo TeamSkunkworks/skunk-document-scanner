@@ -1,5 +1,5 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
-import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
 import { isLibraryConflict } from './store.js';
 
@@ -133,6 +133,10 @@ export function describeSkippedImport(skipped = []) {
   return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
 }
 
+export function describeUnsavedCaptures(count) {
+  return `미저장 촬영분 ${count}장이 있어요. 이 창을 닫으면 사라질 수 있어요. 계속 작업을 선택하면 “실패한 사진 다시 저장”으로 이어서 저장할 수 있어요. 버리고 닫을까요?`;
+}
+
 export function renderImportFailures(failures) {
   if (!failures?.length) return '';
   return `<ul class="import-failure-list">${failures.map((item) => `<li>${escape(item.name)} — ${escape(item.reason)}</li>`).join('')}</ul>`;
@@ -159,6 +163,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let lastCapture;
   let stableFrames = 0;
   let pendingRetry = [];
+  let confirmingDiscard = false;
+  let discardConfirmed = false;
+  let focusBeforeDiscard = null;
 
   const dialog = openDialog('scanner-dialog', `
     ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
@@ -188,6 +195,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
+      <div class="scanner-discard-confirm" data-discard-confirm role="region" aria-label="미저장 촬영분 확인" hidden>
+        <p id="scanner-discard-text" data-discard-text></p>
+        <div class="actions-row">
+          <button type="button" class="button secondary" data-keep-working aria-describedby="scanner-discard-text">계속 작업</button>
+          <button type="button" class="button danger" data-discard-captures aria-describedby="scanner-discard-text">촬영분 버리기</button>
+        </div>
+      </div>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
@@ -223,14 +237,33 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const auto = dialog.querySelector('[data-auto]');
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
+  const discardConfirm = dialog.querySelector('[data-discard-confirm]');
+  const discardText = dialog.querySelector('[data-discard-text]');
+  const keepWorkingButton = dialog.querySelector('[data-keep-working]');
+  const discardCapturesButton = dialog.querySelector('[data-discard-captures]');
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const noteSaved = (count) => {
     saved += count;
     done.textContent = `완료 · ${saved}장`;
   };
+  function setDiscardPrompt(open) {
+    if (open && !confirmingDiscard) {
+      focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+    }
+    confirmingDiscard = open;
+    discardConfirm.hidden = !open;
+    if (open) {
+      discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
+      keepWorkingButton.focus();
+    }
+  }
   const updateRetryButton = () => {
     retryRow.hidden = !pendingRetry.length;
     if (pendingRetry.length) retryButton.textContent = `실패한 사진 다시 저장 (${pendingRetry.length}장)`;
+    if (confirmingDiscard && !pendingRetry.length) setDiscardPrompt(false);
+    else if (confirmingDiscard) discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
   };
   function hasLiveVideo(media = stream) {
     const tracks = media?.getVideoTracks?.() ?? [];
@@ -329,7 +362,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
@@ -680,7 +713,28 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   retryFailed.addEventListener('click', () => {
     void bring(latestFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
-  done.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', (event) => {
+    if (event.defaultPrevented || busy || discardConfirmed || !pendingRetry.length) return;
+    event.preventDefault();
+    setDiscardPrompt(true);
+  });
+  keepWorkingButton.addEventListener('click', () => {
+    if (busy) return;
+    setDiscardPrompt(false);
+    const target = focusBeforeDiscard?.isConnected && !focusBeforeDiscard.disabled && !focusBeforeDiscard.closest('[hidden]')
+      ? focusBeforeDiscard
+      : done;
+    focusBeforeDiscard = null;
+    if (target?.isConnected && !target.disabled) target.focus();
+  });
+  discardCapturesButton.addEventListener('click', () => {
+    if (busy) return;
+    discardConfirmed = true;
+    confirmingDiscard = false;
+    focusBeforeDiscard = null;
+    requestDialogClose(dialog);
+  });
+  done.addEventListener('click', () => requestDialogClose(dialog));
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
