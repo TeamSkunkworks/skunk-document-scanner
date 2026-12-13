@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -61,4 +62,23 @@ test('dist includes third-party notices for all production dependencies and link
     assert.match(section, /http:\/\/www\.apache\.org\/licenses\//, `${modelPkg} should include Apache-2.0 license URL`);
     assert.match(section, /Permission is hereby granted, free of charge/, `${modelPkg} should include declared MIT license text`);
   }
+});
+
+test('dist third-party notices contain the complete pinned Leptonica license', () => {
+  const license = readFileSync(join(rootDir, 'third-party/leptonica-license.txt'), 'utf8').replaceAll('\r\n', '\n');
+  const licenseBlob = createHash('sha1').update(`blob ${Buffer.byteLength(license)}\0`).update(license).digest('hex');
+  assert.equal(licenseBlob, '73d44c601c0746534128804c3fb0b93772897f82', 'vendored license should match the pinned upstream Git blob');
+
+  const notices = readFileSync(join(rootDir, 'dist/licenses/third-party-notices.txt'), 'utf8');
+  const revision = '4af068b56a9674da915debea4ed7e1b9885b17e8';
+  const divider = '='.repeat(72);
+  const header = `\n${divider}\nLeptonica@${revision} (BSD-style (2-Clause))\n${divider}\n`;
+  const start = notices.indexOf(header);
+  assert.notEqual(start, -1, 'linked Leptonica should have its own notice');
+  const bodyStart = start + header.length;
+  const end = notices.indexOf(`\n${divider}\n`, bodyStart);
+  const section = notices.slice(bodyStart, end === -1 ? undefined : end);
+  assert.ok(section.includes('Linked into the tesseract.js-core OCR WebAssembly binary.'), 'notice should identify the linked binary');
+  assert.ok(section.includes(`Upstream source: https://github.com/DanBloomberg/leptonica/tree/${revision}`), 'notice should identify the pinned source');
+  assert.ok(section.includes(license), 'notice should reproduce the full, verbatim upstream license');
 });
