@@ -165,3 +165,39 @@ test('keeping the scanner open lets unsaved captures be saved again and then clo
   assert.equal(await page.locator('.page-row').count(), 1);
   await context.close();
 });
+
+test('discarding unsaved captures after Back shows the page saved while appending to an existing document', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  await context.grantPermissions(['camera'], { origin });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+
+  const firstDialog = await openCameraScanner(page, origin);
+  await firstDialog.getByRole('button', { name: '촬영' }).click();
+  await firstDialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await firstDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await firstDialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
+
+  await page.getByRole('button', { name: '페이지 촬영' }).click();
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+  await dialog.getByRole('button', { name: '카메라 켜기' }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-shutter]')?.disabled);
+  await dialog.getByRole('button', { name: '촬영' }).click();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+
+  await installQuotaFailure(page);
+  await dialog.getByRole('button', { name: '촬영' }).click();
+  await dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' }).waitFor();
+
+  await page.goBack();
+  await dialog.locator('[data-discard-confirm]').waitFor({ state: 'visible' });
+  assert.equal(await dialog.isVisible(), true);
+  await dialog.getByRole('button', { name: '촬영분 버리기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.querySelectorAll('.page-row').length === 2);
+  assert.equal(await page.locator('.page-row').count(), 2);
+  await context.close();
+});
