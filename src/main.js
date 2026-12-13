@@ -162,7 +162,10 @@ async function openDocument(docId, replace = false, page) {
   const request = ++navigation;
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = page && doc?.pages.some((item) => item.id === page) ? page : undefined;
-  if (request === navigation) go(doc ?? null, selected, replace);
+  if (request === navigation) {
+    go(doc ?? null, selected, replace);
+    if (docId !== null && !doc) toast('요청한 문서를 찾을 수 없어요. 이 브라우저의 이 사이트에 저장된 문서만 링크로 열 수 있어요.');
+  }
 }
 
 async function saveDoc(doc, options) {
