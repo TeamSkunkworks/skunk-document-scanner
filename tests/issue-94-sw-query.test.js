@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 
 const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
 const mimeTypes = {
@@ -60,10 +60,7 @@ async function startSubpathApp(t) {
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
-  });
+  browser = await launchChromium();
   const origin = `http://127.0.0.1:${server.address().port}`;
   return { browser, origin, base: `${origin}/app/` };
 }

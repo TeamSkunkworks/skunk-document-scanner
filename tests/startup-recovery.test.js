@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { build, preview } from 'vite';
 
 function closePreview({ httpServer }) {
@@ -13,10 +13,7 @@ function closePreview({ httpServer }) {
   });
 }
 
-async function startApp(t, launch = () => chromium.launch({
-  executablePath: process.env.BROWSER_PATH || undefined,
-  headless: true,
-}), startPreview = preview) {
+async function startApp(t, launch = launchChromium, startPreview = preview) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-scan-startup-'));
   const outDir = join(work, 'site');
   let server;

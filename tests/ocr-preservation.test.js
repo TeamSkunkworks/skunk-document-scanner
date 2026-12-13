@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { extractText, extractTextItems, getDocumentProxy } from 'unpdf';
 import { build, preview } from 'vite';
 import { applyOcrPatch, isEditedOcr } from '../src/actions.js';
@@ -181,10 +181,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
   await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
-  });
+  browser = await launchChromium();
   const fixtures = await createFixtures(browser);
 
   await t.test('filter-only edit preserves automatic OCR text and PDF bounding boxes', async (sub) => {

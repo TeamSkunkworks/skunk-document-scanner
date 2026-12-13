@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { build, preview } from 'vite';
 
 async function loadBuiltOutputModule(t) {
@@ -273,10 +273,7 @@ test('E2E: cancel mid-run, unresponsive timeout, partial apply, and resume witho
   await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
-  });
+  browser = await launchChromium();
   const fixtures = await createPageFixtures(browser);
 
   await t.test('canceling multi-page OCR via button and Escape preserves existing text, applies completed pages explicitly, and resumes remaining pages without recomputing', async (sub) => {
@@ -490,7 +487,7 @@ test('E2E: 인식 완료 후 저장 실패 시 저장 실패로 분류하고 재
   });
   const addr = server.httpServer.address();
   const origin = `http://127.0.0.1:${addr.port}`;
-  browser = await chromium.launch();
+  browser = await launchChromium();
   const fixtures = (await createPageFixtures(browser)).slice(0, 2);
   const { page, errors } = await setupControlledOcrPage(browser, origin, t);
   await importFixtures(page, fixtures);

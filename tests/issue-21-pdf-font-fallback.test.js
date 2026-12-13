@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { preview } from 'vite';
 import { formatPdfFontWarning } from '../src/actions.js';
@@ -64,7 +64,7 @@ async function downloadExport(page, dialog, matcher) {
 }
 
 test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupported characters, and does not treat spaces between them as searchable text', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   const server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: false } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   try {

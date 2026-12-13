@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { build, preview } from 'vite';
 import { describeExportFormats, formatPageRanges, summarizeExportOcr } from '../src/actions.js';
@@ -192,7 +192,7 @@ async function downloadExport(page, dialog, matcher) {
 }
 
 test('partial OCR export dialog and PDF/TXT outputs stay consistent across empty middle pages and reordering', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   const server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: false } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   try {

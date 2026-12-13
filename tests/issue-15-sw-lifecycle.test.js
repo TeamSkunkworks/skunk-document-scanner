@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { launchChromium } from './launch-chromium.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -400,7 +401,6 @@ test('browser launch failure preserves the error and releases the server port', 
 });
 
 test('E2E: retry-sw repairs missing precache and redundant update recovers to ready', { timeout: 45_000 }, async (t) => {
-  const { chromium } = await import('playwright-core');
   const { createServer } = await import('node:http');
   const { extname, resolve } = await import('node:path');
   const distDir = resolve(process.cwd(), 'dist');
@@ -419,7 +419,7 @@ test('E2E: retry-sw repairs missing precache and redundant update recovers to re
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
+  const browser = await launchWithServerCleanup(t, server, launchChromium);
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -484,7 +484,6 @@ test('E2E: retry-sw repairs missing precache and redundant update recovers to re
 });
 
 test('E2E: two-tab update waiting reloads only the tab that clicks apply', { timeout: 45_000 }, async (t) => {
-  const { chromium } = await import('playwright-core');
   const { createServer } = await import('node:http');
   const { extname, resolve } = await import('node:path');
   const distDir = resolve(process.cwd(), 'dist');
@@ -503,7 +502,7 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
+  const browser = await launchWithServerCleanup(t, server, launchChromium);
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -579,7 +578,6 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
 });
 
 test('E2E: initial clients.claim controllerchange does not show other-tab update notice', { timeout: 45_000 }, async (t) => {
-  const { chromium } = await import('playwright-core');
   const { createServer } = await import('node:http');
   const { extname, resolve } = await import('node:path');
   const distDir = resolve(process.cwd(), 'dist');
@@ -598,7 +596,7 @@ test('E2E: initial clients.claim controllerchange does not show other-tab update
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
+  const browser = await launchWithServerCleanup(t, server, launchChromium);
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -646,7 +644,6 @@ test('E2E: initial clients.claim controllerchange does not show other-tab update
 });
 
 test('E2E: stale precache verification does not overwrite newer installing state', { timeout: 45_000 }, async (t) => {
-  const { chromium } = await import('playwright-core');
   const { createServer } = await import('node:http');
   const { extname, resolve } = await import('node:path');
   const distDir = resolve(process.cwd(), 'dist');
@@ -665,7 +662,7 @@ test('E2E: stale precache verification does not overwrite newer installing state
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
+  const browser = await launchWithServerCleanup(t, server, launchChromium);
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
