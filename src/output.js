@@ -1,6 +1,7 @@
 import { safeName } from './filename.js';
 import { ocrText } from './output/search-lines.js';
 import { makePdf, yieldToPaint } from './output/pdf-export.js';
+import { prepareJpgZip } from './output/zip-limits.js';
 
 export { releaseOcrWorker, recognizePages } from './output/ocr-engine.js';
 export { alignEditedLines, pdfSearchLinePlacement } from './output/search-lines.js';
@@ -59,8 +60,8 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       onProgress?.({ completed: 1, total: 1 });
       return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
     }
+    const entryName = prepareJpgZip(targetDoc.pages, basename);
     const { Zip, ZipPassThrough } = await import('fflate');
-    const digits = Math.max(3, String(targetDoc.pages.length).length);
     const chunks = [];
     let zipError;
     const archive = new Zip((error, data) => {
@@ -71,8 +72,7 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       if (data) chunks.push(new Blob([data]));
     });
     for (const [index, page] of targetDoc.pages.entries()) {
-      const number = String(index + 1).padStart(digits, '0');
-      const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
+      const entry = new ZipPassThrough(entryName(index));
       archive.add(entry);
       if (page.image.size === 0) {
         entry.push(new Uint8Array(0), true);

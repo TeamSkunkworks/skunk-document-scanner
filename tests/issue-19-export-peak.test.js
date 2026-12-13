@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
+import { prepareJpgZip } from '../src/output/zip-limits.js';
 
 const assetResolve = (specifier, context, nextResolve) => {
   const query = specifier.indexOf('?');
@@ -39,6 +40,48 @@ function jpegBlob() {
 function page(image) {
   return { image, width: 1, height: 1 };
 }
+
+test('JPG ZIP accepts the classic entry count boundary and rejects one more entry', () => {
+  const pages = Array(0xffff).fill(page({ size: 0 }));
+  const entryName = prepareJpgZip(pages, 'scan');
+  assert.equal(entryName(0), 'scan-00001.jpg');
+  assert.equal(entryName(pages.length - 1), 'scan-65535.jpg');
+
+  pages.push(pages[0]);
+  assert.throws(() => prepareJpgZip(pages, 'scan'), /페이지를 나누어/);
+});
+
+test('JPG ZIP keeps selected bytes and uses actual UTF-8 ZIP overhead at the offset boundary', async () => {
+  const first = Uint8Array.of(1, 2);
+  const last = Uint8Array.of(3, 4, 5);
+  const doc = {
+    title: '한/글📷',
+    pages: [page(new Blob([first])), page(jpegBlob()), page(new Blob([last]))],
+  };
+  const { blob, filename } = await exportDocument(doc, 'jpg', undefined, { pageIndices: [2, 0] });
+  assert.equal(filename, '한_글📷.zip');
+  const archive = new Uint8Array(await blob.arrayBuffer());
+  assert.deepEqual(Object.entries(unzipSync(archive)), [
+    ['한_글📷-001.jpg', last],
+    ['한_글📷-002.jpg', first],
+  ]);
+
+  const directoryOffset = new DataView(archive.buffer).getUint32(archive.length - 22 + 16, true);
+  const maxFirstSize = 0xffffffff - directoryOffset + last.length;
+  const entryName = prepareJpgZip([page({ size: maxFirstSize }), doc.pages[0]], '한_글📷');
+  assert.equal(entryName(1), '한_글📷-002.jpg');
+
+  const unreadable = {
+    size: maxFirstSize + 1,
+    slice: () => assert.fail('ZIP preflight must not slice the image'),
+    arrayBuffer: () => assert.fail('ZIP preflight must not read the image'),
+  };
+  const oversized = { ...doc, pages: [doc.pages[0], page(unreadable)] };
+  await assert.rejects(
+    exportDocument(oversized, 'jpg', () => assert.fail('ZIP export must not start'), { pageIndices: [1, 0] }),
+    /페이지를 나누어/,
+  );
+});
 
 test('multi-page jpg keeps one arrayBuffer in flight and reports progress before the zip resolves', async () => {
   let inflight = 0;
