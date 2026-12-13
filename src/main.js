@@ -3,13 +3,13 @@ import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, o
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { message, requestDialogClose } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentView, frame, libraryResults, libraryView } from './views.js';
-import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
+import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
+import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
 
 const app = document.querySelector('#app');
 app.dataset.booted = '1';
@@ -24,6 +24,12 @@ let activeDoc = null;
 let navigation = 0;
 let pageId;
 let urls = new Map();
+const libraryUrls = new Map();
+const libraryCards = new Map();
+let libraryEmptyKey = '';
+let coverBackfillScheduled = false;
+let searchWarmupScheduled = false;
+let pageBackfillDoc = null;
 let query = '';
 let sort = 'newest';
 const legacyOcrPages = new Map();
@@ -57,6 +63,171 @@ function media(render) {
   urls = next;
 }
 
+function libraryImageURL(blob) {
+  if (!blob) return '';
+  if (!libraryUrls.has(blob)) libraryUrls.set(blob, URL.createObjectURL(blob));
+  return libraryUrls.get(blob);
+}
+
+function releaseMediaUrls() {
+  for (const url of urls.values()) URL.revokeObjectURL(url);
+  urls.clear();
+}
+
+function pruneLibraryUrls() {
+  const live = new Set();
+  for (const summary of summaries?.values() ?? []) {
+    const cover = summaryThumbnail(summary);
+    if (cover) live.add(cover);
+  }
+  for (const page of activeDoc?.pages ?? []) {
+    if (page?.thumbnail) live.add(page.thumbnail);
+  }
+  for (const [blob, url] of [...libraryUrls]) {
+    if (live.has(blob)) continue;
+    URL.revokeObjectURL(url);
+    libraryUrls.delete(blob);
+  }
+}
+
+async function thumbnailOrNull(source) {
+  try {
+    return await thumbnailBlob(source);
+  } catch {
+    return null;
+  }
+}
+
+function scheduleIdle(run, timeout = 2000) {
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => run(), { timeout });
+  else setTimeout(run, 0);
+}
+
+function nextFramePause() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function scheduleSearchWarmup() {
+  if (searchWarmupScheduled || !summaries) return;
+  searchWarmupScheduled = true;
+  scheduleIdle(async () => {
+    try {
+      for (const doc of [...summaries.values()]) {
+        if (summaries.get(doc.id) !== doc) continue;
+        searchIndexFor(doc);
+        await nextFramePause();
+      }
+    } catch {
+    } finally {
+      searchWarmupScheduled = false;
+    }
+  }, 3000);
+}
+
+function libraryCardStaticKey(doc) {
+  const cover = summaryThumbnail(doc);
+  return JSON.stringify([
+    doc.title,
+    doc.updatedAt ?? 0,
+    doc.pageCount ?? 0,
+    (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0,
+    cover ? libraryImageURL(cover) : '',
+  ]);
+}
+
+function libraryCardHitsKey(doc) {
+  const hits = Array.isArray(doc.matches) ? doc.matches : [];
+  return JSON.stringify([
+    expandedSearchDocs.has(doc.id),
+    hits,
+    Array.isArray(hits.extraHits) ? hits.extraHits : [],
+    hits.omittedCount ?? 0,
+  ]);
+}
+
+function createLibraryCard(doc, needle) {
+  const template = document.createElement('template');
+  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs);
+  return template.content.querySelector('.document-card');
+}
+
+function updateLibraryCardHits(card, doc) {
+  const markup = searchHitsMarkup(doc, expandedSearchDocs);
+  const existing = card.querySelector(':scope > .search-hits');
+  if (!markup) {
+    existing?.remove();
+    return;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  const next = template.content.firstElementChild;
+  if (existing) existing.replaceWith(next);
+  else card.append(next);
+}
+
+function scheduleCoverThumbnailBackfill() {
+  if (coverBackfillScheduled || !summaries) return;
+  coverBackfillScheduled = true;
+  scheduleIdle(async () => {
+    try {
+      for (const summary of [...summaries.values()]) {
+        if (summaries.get(summary.id) !== summary) continue;
+        if (summary.coverThumbnail || !(summary.cover instanceof Blob)) continue;
+        try {
+          const thumbnail = await thumbnailFromBlob(summary.cover);
+          const current = summaries.get(summary.id);
+          if (!current || current.coverThumbnail) continue;
+          const next = { ...current, coverThumbnail: thumbnail };
+          delete next.cover;
+          delete next.matches;
+          summaries.set(next.id, next);
+          const entry = libraryCards.get(next.id);
+          if (entry) {
+            entry.staticKey = libraryCardStaticKey(next);
+            const image = entry.node.querySelector('.card-cover img');
+            if (image) image.src = libraryImageURL(thumbnail);
+          }
+          pruneLibraryUrls();
+          try {
+            await library.setCoverThumbnail(next.id, next.revision ?? 0, thumbnail);
+          } catch {
+          }
+        } catch {
+        }
+        await nextFramePause();
+      }
+    } finally {
+      coverBackfillScheduled = false;
+    }
+  });
+}
+
+function schedulePageThumbnailBackfill(doc) {
+  if (!doc || pageBackfillDoc === doc) return;
+  if (!doc.pages?.some((page) => !page.thumbnail && page.image instanceof Blob)) return;
+  pageBackfillDoc = doc;
+  scheduleIdle(async () => {
+    try {
+      for (const page of doc.pages) {
+        if (activeDoc !== doc) break;
+        if (page.thumbnail || !(page.image instanceof Blob)) continue;
+        try {
+          const thumbnail = await thumbnailFromBlob(page.image);
+          page.thumbnail = thumbnail;
+          if (activeDoc !== doc) break;
+          const url = libraryImageURL(thumbnail);
+          const image = app.querySelector(`.page-row[data-id="${CSS.escape(page.id)}"] img`);
+          if (image) image.src = url;
+        } catch {
+        }
+        await nextFramePause();
+      }
+    } finally {
+      if (pageBackfillDoc === doc) pageBackfillDoc = null;
+    }
+  }, 1500);
+}
+
 function dropLegacyOcrPages(docId) {
   const prefix = `${docId}:`;
   for (const key of legacyOcrPages.keys()) if (key.startsWith(prefix)) legacyOcrPages.delete(key);
@@ -87,19 +258,18 @@ function refreshResults() {
       visible.push(doc);
       continue;
     }
-    const titleMatches = normalize(doc.title).includes(needle);
-    if (Array.isArray(doc.ocrPages) && doc.ocrPages.length > 0) {
-      doc.matches = searchExcerpts(doc, query);
-      if (titleMatches || doc.matches.length > 0) visible.push(doc);
+    const result = searchWithIndex(searchIndexFor(doc), query);
+    if (result.hasPages) {
+      doc.matches = result.excerpts;
+      if (result.titleMatches || result.ocrMatches) visible.push(doc);
       continue;
     }
-    const ocrMatched = ocrMatches(doc, needle);
-    if (titleMatches || ocrMatched) visible.push(doc);
+    if (result.titleMatches || result.ocrMatches) visible.push(doc);
     if (Array.isArray(doc.ocrPages)) {
       doc.matches = [];
       continue;
     }
-    if (!ocrMatched) {
+    if (!result.ocrMatches) {
       doc.matches = [];
       continue;
     }
@@ -113,8 +283,53 @@ function refreshResults() {
   }
   visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
     sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
-  app.querySelector('#doc-count').textContent = `${visible.length}개`;
-  media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL, expandedSearchDocs); });
+  const countNode = app.querySelector('#doc-count');
+  if (countNode) {
+    const countText = `${visible.length}개`;
+    if (countNode.textContent !== countText) countNode.textContent = countText;
+  }
+  const container = app.querySelector('#library-results');
+  if (!container || activeDoc) return;
+  if (!visible.length) {
+    const emptyKey = needle ? 'search' : 'empty';
+    if (libraryEmptyKey !== emptyKey || container.querySelector('.document-grid') || !container.querySelector('.empty-state')) {
+      container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs);
+      libraryEmptyKey = emptyKey;
+    }
+    return;
+  }
+  libraryEmptyKey = '';
+  let grid = container.querySelector('.document-grid');
+  if (!grid) {
+    container.innerHTML = '';
+    grid = document.createElement('div');
+    grid.className = 'document-grid';
+    container.append(grid);
+  }
+  const visibleIds = new Set();
+  for (const doc of visible) {
+    visibleIds.add(doc.id);
+    const staticKey = libraryCardStaticKey(doc);
+    let entry = libraryCards.get(doc.id);
+    if (!entry || entry.staticKey !== staticKey) {
+      entry = {
+        node: createLibraryCard(doc, needle),
+        staticKey,
+        hitsKey: libraryCardHitsKey(doc),
+      };
+      libraryCards.set(doc.id, entry);
+    } else {
+      const hitsKey = libraryCardHitsKey(doc);
+      if (entry.hitsKey !== hitsKey) {
+        updateLibraryCardHits(entry.node, doc);
+        entry.hitsKey = hitsKey;
+      }
+    }
+    grid.appendChild(entry.node);
+  }
+  for (const child of [...grid.children]) {
+    if (!visibleIds.has(child.dataset.docId)) child.remove();
+  }
 }
 
 function selectedPage(doc) {
@@ -137,7 +352,10 @@ function render() {
   if (doc) {
     media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
+    schedulePageThumbnailBackfill(doc);
   } else {
+    releaseMediaUrls();
+    pruneLibraryUrls();
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage()), true);
     refreshResults();
   }
@@ -176,6 +394,7 @@ async function saveDoc(doc, options, rebase) {
     summaries.set(next.id, summary);
     dropLegacyOcrPages(next.id);
     if (activeDoc?.id === next.id) activeDoc = next;
+    pruneLibraryUrls();
     return next;
   } catch (error) {
     if (!rebase || !isLibraryConflict(error) || error.code !== 'changed') throw error;
@@ -193,6 +412,7 @@ async function appendDoc(doc, pages, options) {
   dropLegacyOcrPages(appended.id);
   const next = await library.get(appended.id) ?? appended;
   if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
   return next;
 }
 
@@ -238,6 +458,7 @@ async function saveAsNewDocument(doc, options = {}) {
   const { doc: next, summary } = await library.save(preserved, { ...options, sources: [...(options.sources ?? []), ...copiedSources] });
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
+  pruneLibraryUrls();
   return next;
 }
 
@@ -350,10 +571,14 @@ function scan(doc, importOnly) {
         settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
       };
       const importedFileKey = pixels ? undefined : fileKey;
-      const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
-        id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
-        ...(importedFileKey ? { importedFileKey } : {}),
-      })));
+      const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => {
+        const thumbnail = await thumbnailOrNull(canvas);
+        return {
+          id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+          ...(thumbnail ? { thumbnail } : {}),
+          ...(importedFileKey ? { importedFileKey } : {}),
+        };
+      }));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
       try {
         target = await appendDoc(receiving, pages, { source });
@@ -422,11 +647,15 @@ async function editPage(doc, page, isCurrent) {
     if (settings.mode !== originalMode) {
       const renders = [renderSide(0)];
       if (settings.mode === 'book') renders.push(renderSide(1));
-      const rendered = await Promise.all(renders.map(async (canvas) => ({
-        image: await canvasBlob(canvas),
-        width: canvas.width,
-        height: canvas.height,
-      })));
+      const rendered = await Promise.all(renders.map(async (canvas) => {
+        const thumbnail = await thumbnailOrNull(canvas);
+        return {
+          image: await canvasBlob(canvas),
+          ...(thumbnail ? { thumbnail } : {}),
+          width: canvas.width,
+          height: canvas.height,
+        };
+      }));
       const replacements = buildModeChangePages({
         pages: baseDoc.pages,
         sourceId: original.id,
@@ -448,17 +677,18 @@ async function editPage(doc, page, isCurrent) {
       const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
       const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
       if (!filterChanged && !spatialChanged && !spotsChanged) return item;
-      const image = renderSide(item.side);
+      const canvas = renderSide(item.side);
+      const thumbnail = await thumbnailOrNull(canvas);
+      const rendered = { ...item, image: await canvasBlob(canvas), width: canvas.width, height: canvas.height };
+      if (thumbnail) rendered.thumbnail = thumbnail;
+      else delete rendered.thumbnail;
       if (!spatialChanged && !spotsChanged) {
-        return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
+        return rendered;
       }
       const edited = isEditedOcr(item.ocr);
       if (edited) nextPreservedCount += 1;
       return {
-        ...item,
-        image: await canvasBlob(image),
-        width: image.width,
-        height: image.height,
+        ...rendered,
         ocr: null,
         preservedOcr: edited ? { text: item.ocr.text, reason: 'edit', savedAt: Date.now() } : (item.preservedOcr ?? null),
       };
@@ -658,7 +888,9 @@ app.addEventListener('click', async (event) => {
             }
           }
           summaries.delete(doc.id);
+          libraryCards.delete(doc.id);
           dropLegacyOcrPages(doc.id);
+          pruneLibraryUrls();
         },
         onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
       }); break;
@@ -801,6 +1033,8 @@ async function boot() {
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
     await storageUI.initStatus();
     await openDocument(routeId(), true);
+    scheduleCoverThumbnailBackfill();
+    scheduleSearchWarmup();
   } catch {
     showStartupError();
   }
