@@ -184,7 +184,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <small>${liveCamera ? '카메라 권한이 필요합니다.' : '기기에 따라 카메라 또는 사진 선택 창이 열립니다.'}</small>
         </div>
       </div>`}
-      <p class="scan-status" role="status">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
+      <p class="scan-status" role="status" aria-busy="false">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>

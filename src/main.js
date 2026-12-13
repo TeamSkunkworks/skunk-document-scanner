@@ -5,7 +5,7 @@ import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
-import { captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
+import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -44,14 +44,25 @@ let historyPop = false;
 let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
 let toastTimer;
+let toastSerial = 0;
 const storageUI = createStorageUI({ app, getNavigation: () => navigation });
 const pageZoom = createPageZoomController({ app, getCurrentPage: () => current().page });
 
 function toast(text) {
   clearTimeout(toastTimer);
-  toastNode.textContent = text;
-  toastNode.hidden = false;
-  toastTimer = setTimeout(() => { toastNode.hidden = true; }, 3700);
+  toastSerial += 1;
+  const serial = toastSerial;
+  if (toastNode.textContent === text) {
+    toastNode.textContent = '';
+    setTimeout(() => {
+      if (serial === toastSerial) toastNode.textContent = text;
+    }, 60);
+  } else {
+    toastNode.textContent = text;
+  }
+  toastTimer = setTimeout(() => {
+    if (serial === toastSerial) toastNode.textContent = '';
+  }, 3700);
 }
 
 function media(render) {
@@ -1104,7 +1115,7 @@ window.addEventListener('popstate', async () => {
 });
 
 function showBlocked() {
-  app.innerHTML = `<main class="startup" role="status" aria-live="polite">
+  app.innerHTML = `<main class="startup">
     <h1>보관함 업그레이드를 기다리는 중이에요</h1>
     <p>다른 탭이나 창에서 스컹크 스캔이 열려 있어 보관함을 업그레이드하지 못하고 있어요. 열려 있는 다른 탭을 닫으면 자동으로 열립니다.</p>
     <div class="startup-actions">
@@ -1114,10 +1125,11 @@ function showBlocked() {
   app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
     location.reload();
   });
+  announce('보관함 업그레이드를 기다리는 중이에요. 다른 탭이나 창에서 스컹크 스캔이 열려 있어 보관함을 업그레이드하지 못하고 있어요. 열려 있는 다른 탭을 닫으면 자동으로 열립니다.');
 }
 
 function showStartupError() {
-  app.innerHTML = `<main class="startup" role="alert">
+  app.innerHTML = `<main class="startup">
     <h1>보관함을 열 수 없어요</h1>
     <p>브라우저의 사이트 데이터 저장을 허용한 뒤 다시 시도해 주세요.</p>
     <div class="startup-actions">
@@ -1127,6 +1139,7 @@ function showStartupError() {
   app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
     void boot();
   });
+  announce('보관함을 열 수 없어요. 브라우저의 사이트 데이터 저장을 허용한 뒤 다시 시도해 주세요.', { assertive: true });
 }
 
 async function boot() {

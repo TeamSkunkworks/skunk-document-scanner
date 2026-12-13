@@ -97,7 +97,7 @@ export function editorMarkup({ book, settings, side }) {
         <button type="button" class="button secondary" data-conflict-cancel>계속 편집</button>
       </div>
     </div>
-    <footer class="dialog-footer"><p class="inline-message" role="status"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
+    <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
 }
 
 export function planForMode(modeChangePlan, settings) {

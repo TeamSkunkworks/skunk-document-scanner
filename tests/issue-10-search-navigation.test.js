@@ -26,6 +26,11 @@ async function startApp(t) {
   return { browser, origin };
 }
 
+async function assertVisuallyHidden(locator) {
+  const box = await locator.boundingBox();
+  assert.ok(box && box.width <= 1 && box.height <= 1, `expected visually hidden, got ${JSON.stringify(box)}`);
+}
+
 async function seedSearchLibrary(page) {
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -132,7 +137,7 @@ test('search excerpts open the matched page for new and legacy summaries', { tim
 
   await modernHit.click();
   await page.getByRole('heading', { name: '새 요약 문서', exact: true }).waitFor();
-  assert.equal(await page.locator('#toast').isVisible(), false);
+  await assertVisuallyHidden(page.locator('#toast'));
   assert.equal(await page.locator('.page-counter').textContent(), '2 / 2');
   assert.equal(await page.locator('.page-row').nth(1).getAttribute('aria-current'), 'true');
 
@@ -141,7 +146,7 @@ test('search excerpts open the matched page for new and legacy summaries', { tim
   await legacyCard.getByRole('button', { name: /2페이지/ }).waitFor();
   await legacyCard.getByRole('button', { name: /2페이지/ }).click();
   await page.getByRole('heading', { name: '레거시 문서', exact: true }).waitFor();
-  assert.equal(await page.locator('#toast').isVisible(), false);
+  await assertVisuallyHidden(page.locator('#toast'));
   assert.equal(await page.locator('.page-counter').textContent(), '2 / 3');
   assert.equal(await page.locator('.page-row').nth(1).getAttribute('aria-current'), 'true');
   assert.deepEqual(errors, []);
@@ -174,10 +179,10 @@ test('missing document links explain local availability while the library remain
 
   await page.goto(`${origin}/?direct=1#doc=modern-doc`);
   await page.getByRole('heading', { name: '새 요약 문서', exact: true }).waitFor();
-  assert.equal(await notice.isVisible(), false);
+  await assertVisuallyHidden(notice);
   await page.locator('.back-link').click();
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
-  assert.equal(await notice.isVisible(), false);
+  await assertVisuallyHidden(notice);
 
   await page.evaluate(() => {
     history.pushState(null, '', '#doc=missing-again');

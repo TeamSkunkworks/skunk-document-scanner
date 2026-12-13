@@ -63,7 +63,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         </div>
       </div>
       <progress max="1" value="0" aria-label="문자 인식 진행률" hidden></progress>
-      <p class="inline-message" role="status"></p>
+      <p class="inline-message" role="status" aria-busy="false"></p>
       <label class="field">현재 페이지 텍스트<textarea rows="6" placeholder="문자 인식 결과가 여기에 표시됩니다."></textarea></label>
       <div class="actions-row"><button type="button" class="button secondary" data-copy>${icon('copy')}복사</button>
         <button type="button" class="button secondary" data-text-save>텍스트 저장</button>
@@ -430,6 +430,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     progress.value = completedBefore / totalSessionPages;
     status.textContent = completedBefore > 0 ? '남은 페이지 문자를 인식하는 중…' : '문자 인식기를 여는 중…';
     let completedInRun = 0;
+    let lastProgressBucket = -1;
     let recognitionCompleted = false;
     try {
       const { recognizePages } = await import('../output.js');
@@ -440,7 +441,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         (value) => {
           const overall = (completedBefore + value * remainingPages.length) / totalSessionPages;
           progress.value = overall;
-          status.textContent = `글자를 읽는 중… ${Math.round(overall * 100)}%`;
+          const percent = Math.round(overall * 100);
+          const bucket = Math.floor(percent / 25);
+          if (bucket >= 1 && bucket > lastProgressBucket) {
+            lastProgressBucket = bucket;
+            status.textContent = `글자를 읽는 중… ${percent}%`;
+          }
         },
         (index, pageResult) => {
           const target = remainingPages[index];

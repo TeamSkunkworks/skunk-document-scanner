@@ -13,7 +13,7 @@ export function openConfirm({ title, description, confirm, onSaved }) {
   let removed = false;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader(title)}
-    <div class="action-body"><p class="confirmation">${escape(description)}</p><p class="inline-message" role="status"></p></div>
+    <div class="action-body"><p class="confirmation">${escape(description)}</p><p class="inline-message" role="status" aria-busy="false"></p></div>
     <footer class="dialog-footer"><button type="button" class="button secondary" data-cancel>취소</button>
       <button type="button" class="button danger" data-confirm>삭제</button></footer>`, () => { if (removed) onSaved(); });
   const remove = dialog.querySelector('[data-confirm]');
@@ -49,7 +49,7 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
           <button type="button" class="button quiet" data-conflict-cancel>계속 편집</button>
         </div>
       </div>
-      <p class="inline-message" role="status"></p><button class="button primary" type="submit">이름 저장</button></form>`, () => { if (savedPath) onSaved(savedPath); });
+      <p class="inline-message" role="status" aria-busy="false"></p><button class="button primary" type="submit">이름 저장</button></form>`, () => { if (savedPath) onSaved(savedPath); });
   const form = dialog.querySelector('form');
   const status = dialog.querySelector('.inline-message');
   const conflictPanel = dialog.querySelector('[data-conflict-panel]');
