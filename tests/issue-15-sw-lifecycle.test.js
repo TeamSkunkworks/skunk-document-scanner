@@ -358,6 +358,43 @@ test('corrupted precache response fails skunk:precache-status and is repaired by
   assert.deepEqual([...repairReply.missing], []);
 });
 
+async function launchWithServerCleanup(t, server, launch) {
+  let browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+  browser = await launch();
+  return browser;
+}
+
+test('browser launch failure preserves the error and releases the server port', async () => {
+  const { createServer } = await import('node:http');
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const launchError = new Error('browser launch failed');
+  let cleanup;
+  try {
+    await assert.rejects(
+      launchWithServerCleanup({ after: (fn) => { cleanup = fn; } }, server, async () => { throw launchError; }),
+      (error) => error === launchError,
+    );
+  } finally {
+    if (cleanup) await cleanup();
+    else await new Promise((resolve) => server.close(resolve));
+  }
+  const replacement = createServer();
+  await new Promise((resolve, reject) => {
+    replacement.once('error', reject);
+    replacement.listen(port, '127.0.0.1', resolve);
+  });
+  await new Promise((resolve, reject) => replacement.close((error) => error ? reject(error) : resolve()));
+});
+
 test('E2E: retry-sw repairs missing precache and redundant update recovers to ready', { timeout: 45_000 }, async (t) => {
   const { chromium } = await import('playwright-core');
   const { createServer } = await import('node:http');
@@ -378,11 +415,7 @@ test('E2E: retry-sw repairs missing precache and redundant update recovers to re
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await chromium.launch({ headless: true });
-  t.after(async () => {
-    await browser.close();
-    await new Promise((r) => server.close(r));
-  });
+  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -466,11 +499,7 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await chromium.launch({ headless: true });
-  t.after(async () => {
-    await browser.close();
-    await new Promise((r) => server.close(r));
-  });
+  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -565,11 +594,7 @@ test('E2E: initial clients.claim controllerchange does not show other-tab update
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await chromium.launch({ headless: true });
-  t.after(async () => {
-    await browser.close();
-    await new Promise((r) => server.close(r));
-  });
+  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
@@ -636,11 +661,7 @@ test('E2E: stale precache verification does not overwrite newer installing state
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
-  const browser = await chromium.launch({ headless: true });
-  t.after(async () => {
-    await browser.close();
-    await new Promise((r) => server.close(r));
-  });
+  const browser = await launchWithServerCleanup(t, server, () => chromium.launch({ headless: true }));
 
   const context = await browser.newContext();
   await context.addInitScript(() => {
