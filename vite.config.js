@@ -273,6 +273,25 @@ function buildThirdPartyNotices(rootDir) {
     }
     entries.push({ name, version: info.version, license: info.license || 'UNKNOWN', source, texts });
   }
+  const leptonicaVersion = '4af068b56a9674da915debea4ed7e1b9885b17e8';
+  const leptonicaSource = `https://github.com/DanBloomberg/leptonica/tree/${leptonicaVersion}`;
+  const leptonicaLicense = readFileSync(join(rootDir, 'third-party/leptonica-license.txt'), 'utf8').replaceAll('\r\n', '\n');
+  entries.push({
+    name: 'Leptonica',
+    version: leptonicaVersion,
+    license: 'BSD-style (2-Clause)',
+    source: leptonicaSource,
+    texts: [{
+      file: 'leptonica-license.txt',
+      content: [
+        'Linked into the tesseract.js-core OCR WebAssembly binary.',
+        `Upstream source: ${leptonicaSource}`,
+        'Tesseract.js-core build: https://github.com/naptha/tesseract.js-core/blob/acffef2b66eb44a31df297e11d905f4b39001068/build-scripts/build-leptonica.sh',
+        '',
+        leptonicaLicense,
+      ].join('\n'),
+    }],
+  });
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
   const lines = [
