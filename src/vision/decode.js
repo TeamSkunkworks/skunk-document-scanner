@@ -290,11 +290,34 @@ export function imageCanvas(source, maxSide = 2048) {
   return canvas;
 }
 
-export function canvasBlob(canvas) {
+export const THUMBNAIL_MAX_SIDE = 320;
+
+export function canvasBlob(canvas, quality = 0.92) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => {
       if (blob?.type === 'image/jpeg') resolve(blob);
       else reject(new Error('스캔한 이미지를 JPEG로 저장하지 못했습니다.'));
-    }, 'image/jpeg', 0.92);
+    }, 'image/jpeg', quality);
   });
+}
+
+export function thumbnailCanvas(source, maxSide = THUMBNAIL_MAX_SIDE) {
+  const [width, height] = dimensions(source);
+  if (!(width > 0 && height > 0)) throw new Error('이미지가 아직 준비되지 않았습니다.');
+  const canvas = makeCanvas(...fit(width, height, clamp(maxSide, 1, MAX_SOURCE_SIDE)));
+  drawSource(source, canvas);
+  return canvas;
+}
+
+export function thumbnailBlob(source, maxSide = THUMBNAIL_MAX_SIDE) {
+  return canvasBlob(thumbnailCanvas(source, maxSide), 0.75);
+}
+
+export async function thumbnailFromBlob(blob, maxSide = THUMBNAIL_MAX_SIDE) {
+  const decoded = await decodeImage(blob);
+  try {
+    return await thumbnailBlob(decoded, maxSide);
+  } finally {
+    decoded.close?.();
+  }
 }

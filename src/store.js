@@ -28,6 +28,25 @@ function result(request) {
   });
 }
 
+export const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
+
+export class LibraryConflictError extends Error {
+  constructor(messageText, { docId, code } = {}) {
+    super(messageText);
+    this.name = 'LibraryConflictError';
+    this.docId = docId;
+    this.code = code;
+  }
+}
+
+export function isLibraryConflict(error) {
+  return error instanceof LibraryConflictError
+    || (error?.name === 'LibraryConflictError' && typeof error?.code === 'string');
+}
+
+export const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
+export const LIBRARY_CONFLICT_DELETED_MESSAGE = '다른 탭에서 문서가 삭제됐어요. 수정 내용을 새 문서로 따로 보관할 수 있어요.';
+
 export function collectOcrPages(pages) {
   const ocrTexts = [];
   const ocrPages = [];
@@ -79,42 +98,199 @@ function excerptFor(original, normIndex, normLength) {
 
 export const SEARCH_EXCERPT_LIMIT = 5;
 
+const pageSearchDataCache = new WeakMap();
+const summarySearchIndexCache = new WeakMap();
+
+function dataForText(text) {
+  return {
+    text,
+    normalized: normalizedOcr(text),
+    starts: null,
+    ends: null,
+    mapChecked: false,
+  };
+}
+
+function dataForPage(page) {
+  const text = String(page?.text ?? '');
+  if (!page || typeof page !== 'object') return dataForText(text);
+  const cached = pageSearchDataCache.get(page);
+  if (cached && cached.text === text) return cached;
+  const data = dataForText(text);
+  pageSearchDataCache.set(page, data);
+  return data;
+}
+
+function mapForData(data) {
+  if (data.mapChecked) return data.starts ? data : null;
+  data.mapChecked = true;
+  const starts = [];
+  const ends = [];
+  let candidate = '';
+  let inWhitespace = false;
+  let sourceIndex = 0;
+  for (const char of data.text) {
+    const start = sourceIndex;
+    sourceIndex += char.length;
+    const end = sourceIndex;
+    for (const pieceChar of normalized(char)) {
+      if (/\s/.test(pieceChar)) {
+        if (inWhitespace) {
+          if (ends.length) ends[ends.length - 1] = end;
+          continue;
+        }
+        inWhitespace = true;
+        candidate += ' ';
+        starts.push(start);
+        ends.push(end);
+      } else {
+        inWhitespace = false;
+        candidate += pieceChar;
+        for (let unit = 0; unit < pieceChar.length; unit += 1) {
+          starts.push(start);
+          ends.push(end);
+        }
+      }
+    }
+  }
+  if (candidate !== data.normalized) return null;
+  data.starts = Int32Array.from(starts);
+  data.ends = Int32Array.from(ends);
+  return data;
+}
+
+function excerptForData(data, at, needleLength) {
+  const mapped = mapForData(data);
+  if (!mapped) return excerptFor(data.text, at, needleLength);
+  const start = mapped.starts[at] ?? data.text.length;
+  const end = mapped.ends[at + needleLength - 1] ?? data.text.length;
+  const from = Math.max(0, start - 36);
+  const to = Math.min(data.text.length, end + 36);
+  return `${from > 0 ? '…' : ''}${data.text.slice(from, to)}${to < data.text.length ? '…' : ''}`;
+}
+
+export function searchIndexFor(summary) {
+  if (!summary || typeof summary !== 'object') {
+    return { titleNormalized: '', pages: null, texts: null, hasOcrPages: false };
+  }
+  const pagesLength = Array.isArray(summary.ocrPages) ? summary.ocrPages.length : -1;
+  const textsLength = Array.isArray(summary.ocrTexts) ? summary.ocrTexts.length : -1;
+  const cached = summarySearchIndexCache.get(summary);
+  if (cached
+    && cached.title === summary.title
+    && cached.ocrPages === summary.ocrPages
+    && cached.ocrTexts === summary.ocrTexts
+    && cached.pagesLength === pagesLength
+    && cached.textsLength === textsLength
+    && (!cached.ocrPageRefs || cached.ocrPageRefs.every((page, index) => summary.ocrPages[index] === page && String(page?.text ?? '') === cached.pageTexts[index]))
+    && (!cached.ocrTextValues || cached.ocrTextValues.every((text, index) => summary.ocrTexts[index] === text))) {
+    return cached.index;
+  }
+  const pages = Array.isArray(summary.ocrPages) && summary.ocrPages.length > 0
+    ? summary.ocrPages.map((page) => ({ id: page?.id, number: page?.number, data: dataForPage(page) }))
+    : null;
+  const texts = pages || !Array.isArray(summary.ocrTexts)
+    ? null
+    : summary.ocrTexts.map((text) => normalizedOcr(text ?? ''));
+  const index = {
+    titleNormalized: normalized(summary.title),
+    pages,
+    texts,
+    hasOcrPages: Array.isArray(summary.ocrPages),
+  };
+  summarySearchIndexCache.set(summary, {
+    title: summary.title,
+    ocrPages: summary.ocrPages,
+    ocrTexts: summary.ocrTexts,
+    pagesLength,
+    textsLength,
+    ocrPageRefs: Array.isArray(summary.ocrPages) ? [...summary.ocrPages] : null,
+    pageTexts: Array.isArray(summary.ocrPages) ? summary.ocrPages.map((page) => String(page?.text ?? '')) : null,
+    ocrTextValues: Array.isArray(summary.ocrTexts) ? [...summary.ocrTexts] : null,
+    index,
+  });
+  return index;
+}
+
+function finishExcerpts(excerpts, omittedCount, extraHits) {
+  Object.defineProperty(excerpts, 'omittedCount', { value: omittedCount });
+  Object.defineProperty(excerpts, 'extraHits', { value: extraHits });
+  return excerpts;
+}
+
+export function searchWithIndex(index, query) {
+  const titleNeedle = normalized(String(query ?? '').trim());
+  const needle = normalizedOcr(query).trim();
+  const excerpts = [];
+  if (!titleNeedle || !index) {
+    return { titleMatches: false, ocrMatches: false, excerpts: finishExcerpts(excerpts, 0, []), hasPages: Boolean(index?.pages) };
+  }
+  const titleMatches = index.titleNormalized.includes(titleNeedle);
+  let ocrMatches = false;
+  if (index.pages) {
+    const extraHits = [];
+    let total = 0;
+    for (const page of index.pages) {
+      const at = page.data.normalized.indexOf(needle);
+      if (at < 0) continue;
+      ocrMatches = true;
+      total += 1;
+      const entry = {
+        pageId: page.id,
+        pageNumber: page.number,
+        excerpt: excerptForData(page.data, at, needle.length),
+      };
+      if (excerpts.length < SEARCH_EXCERPT_LIMIT) excerpts.push(entry);
+      else extraHits.push(entry);
+    }
+    finishExcerpts(excerpts, Math.max(0, total - excerpts.length), extraHits);
+  } else {
+    if (index.texts) ocrMatches = index.texts.some((text) => text.includes(needle));
+    finishExcerpts(excerpts, 0, []);
+  }
+  return { titleMatches, ocrMatches, excerpts, hasPages: Boolean(index.pages) };
+}
+
 export function ocrMatches(summary, needle) {
   const foldedNeedle = foldOcrWhitespace(String(needle ?? '')).trim();
   if (!foldedNeedle) return false;
-  if (Array.isArray(summary?.ocrPages) && summary.ocrPages.length > 0) {
-    return summary.ocrPages.some((page) => normalizedOcr(page?.text).includes(foldedNeedle));
-  }
-  if (!Array.isArray(summary?.ocrTexts)) return false;
-  return summary.ocrTexts.some((text) => normalizedOcr(text).includes(foldedNeedle));
+  const index = searchIndexFor(summary);
+  if (index.pages) return index.pages.some((page) => page.data.normalized.includes(foldedNeedle));
+  if (!index.texts) return false;
+  return index.texts.some((text) => text.includes(foldedNeedle));
 }
 
 export function searchExcerpts(summary, query) {
-  const needle = normalizedOcr(query).trim();
-  if (!needle || !summary?.ocrPages) return [];
-  const hits = [];
-  const extraHits = [];
-  let total = 0;
-  for (const page of summary.ocrPages) {
-    const text = String(page.text ?? '');
-    const at = normalizedOcr(text).indexOf(needle);
-    if (at < 0) continue;
-    total += 1;
-    const entry = { pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) };
-    if (hits.length < SEARCH_EXCERPT_LIMIT) hits.push(entry);
-    else extraHits.push(entry);
-  }
-  Object.defineProperty(hits, 'omittedCount', { value: Math.max(0, total - hits.length) });
-  Object.defineProperty(hits, 'extraHits', { value: extraHits });
-  return hits;
+  if (!normalizedOcr(query).trim()) return [];
+  const { excerpts } = searchWithIndex(searchIndexFor(summary), query);
+  return excerpts;
+}
+
+export function summaryThumbnail(summary) {
+  return summary?.coverThumbnail ?? summary?.cover ?? null;
+}
+
+export function pageThumbnail(page) {
+  return page?.thumbnail ?? page?.image ?? null;
 }
 
 function summarize({ id, title, updatedAt, pages, revision = 0 }) {
   const { ocrTexts, ocrPages } = collectOcrPages(pages);
-  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, ocrPages, revision };
+  const summary = { id, title, updatedAt, pageCount: pages.length, ocrTexts, ocrPages, revision };
+  if (pages[0]?.thumbnail) summary.coverThumbnail = pages[0].thumbnail;
+  else summary.cover = pages[0]?.image ?? null;
+  return summary;
 }
 
-export async function openLibrary({ onBlocked } = {}) {
+function storedSummary(summary) {
+  const stored = { ...summary };
+  if (Array.isArray(stored.ocrPages) && stored.ocrPages.length > 0) delete stored.ocrTexts;
+  if (stored.coverThumbnail) delete stored.cover;
+  delete stored.matches;
+  return stored;
+}
+
+export async function openLibrary({ onBlocked, onChange } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
     if (oldVersion >= 2) return;
@@ -137,7 +313,21 @@ export async function openLibrary({ onBlocked } = {}) {
     onBlocked?.();
   };
   const db = await result(request);
-  db.onversionchange = () => db.close();
+  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(LIBRARY_CHANGE_CHANNEL) : null;
+  channel?.unref?.();
+  const notifyChange = (change) => {
+    try {
+      channel?.postMessage({ type: 'library-changed', ...change });
+    } catch {
+    }
+  };
+  channel?.addEventListener('message', ({ data }) => {
+    if (data?.type === 'library-changed') onChange?.(data);
+  });
+  db.onversionchange = () => {
+    channel?.close();
+    db.close();
+  };
 
   function read(store, key) {
     const data = db.transaction(store).objectStore(store);
@@ -161,9 +351,10 @@ export async function openLibrary({ onBlocked } = {}) {
           const current = check.result;
           const revision = current ? current.revision ?? 0 : undefined;
           if (revision !== doc.revision) {
-            throw new Error(current
-              ? '다른 탭에서 문서가 변경됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.'
-              : '다른 탭에서 문서가 삭제됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.');
+            throw new LibraryConflictError(current ? LIBRARY_CONFLICT_CHANGED_MESSAGE : LIBRARY_CONFLICT_DELETED_MESSAGE, {
+              docId: doc.id,
+              code: current ? 'changed' : 'deleted',
+            });
           }
           enqueue(tx, current, fail);
         } catch (error) {
@@ -196,11 +387,12 @@ export async function openLibrary({ onBlocked } = {}) {
       return { ...doc, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
-    async save(doc, { source, removedSources = [] } = {}) {
+    async save(doc, { source, sources = [], removedSources = [] } = {}) {
       const next = { ...doc, revision: (doc.revision ?? 0) + 1 };
       const summary = summarize(next);
+      const allSources = source ? [source, ...sources] : [...sources];
       const stores = ['documents', 'summaries'];
-      if (source || removedSources.length) stores.push('sources');
+      if (allSources.length || removedSources.length) stores.push('sources');
       await write(stores, doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
         const tailReq = docs.get(tailKey(doc.id));
@@ -208,10 +400,10 @@ export async function openLibrary({ onBlocked } = {}) {
           try {
             deleteIncremental(docs, doc.id, tailReq.result);
             docs.put(next);
-            tx.objectStore('summaries').put(summary);
+            tx.objectStore('summaries').put(storedSummary(summary));
             if (stores.length === 3) {
               const originals = tx.objectStore('sources');
-              if (source) originals.put(source);
+              for (const item of allSources) originals.put(item);
               for (const id of removedSources) originals.delete(id);
             }
           } catch (error) {
@@ -219,6 +411,7 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: next.revision, deleted: false });
       return { doc: next, summary };
     },
     async appendPages(doc, pages, { source } = {}) {
@@ -230,17 +423,20 @@ export async function openLibrary({ onBlocked } = {}) {
       await write(stores, doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
         const added = collectOcrPages(pages);
-        const ocrTexts = current ? [...current.ocrTexts] : [];
+        const ocrTexts = current ? [...(current.ocrTexts ?? current.ocrPages?.map((page) => page.text) ?? [])] : [];
         ocrTexts.push(...added.ocrTexts);
         summary = {
           id: doc.id,
           title: doc.title,
           updatedAt,
           pageCount: (current?.pageCount ?? 0) + pages.length,
-          cover: current?.cover ?? pages[0]?.image ?? null,
           ocrTexts,
           revision: nextRevision,
         };
+        const coverThumbnail = current?.coverThumbnail
+          ?? ((current?.pageCount ?? 0) === 0 ? (pages[0]?.thumbnail ?? null) : null);
+        if (coverThumbnail) summary.coverThumbnail = coverThumbnail;
+        else summary.cover = current?.cover ?? pages[0]?.image ?? null;
         if (!current || current.ocrPages) {
           const offset = current?.pageCount ?? 0;
           summary.ocrPages = [...(current?.ocrPages ?? []), ...added.ocrPages.map((page) => ({ ...page, number: page.number + offset }))];
@@ -250,7 +446,7 @@ export async function openLibrary({ onBlocked } = {}) {
         const putIncremental = (start) => {
           docs.put({ id: tailKey(doc.id), count: start + pages.length, updatedAt, revision: nextRevision });
           pages.forEach((page, index) => docs.put({ id: orderKey(doc.id, start + index), page }));
-          tx.objectStore('summaries').put(summary);
+          tx.objectStore('summaries').put(storedSummary(summary));
           if (source) tx.objectStore('sources').put(source);
         };
         const appendFrom = (tail) => {
@@ -299,6 +495,7 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
     },
     async restore(entries) {
@@ -334,7 +531,10 @@ export async function openLibrary({ onBlocked } = {}) {
             tx.abort();
           } catch {}
         };
-        tx.oncomplete = () => resolve(prepared.map((item) => item.summary));
+        tx.oncomplete = () => {
+          for (const item of prepared) notifyChange({ docId: item.doc.id, revision: item.doc.revision, deleted: false });
+          resolve(prepared.map((item) => item.summary));
+        };
         tx.onabort = () => reject(failure ?? tx.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
         const summariesReq = tx.objectStore('summaries').getAllKeys();
         summariesReq.onerror = () => fail(summariesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
@@ -363,7 +563,7 @@ export async function openLibrary({ onBlocked } = {}) {
                 const summariesStore = tx.objectStore('summaries');
                 for (const item of prepared) {
                   docs.put(item.doc);
-                  summariesStore.put(item.summary);
+                  summariesStore.put(storedSummary(item.summary));
                 }
                 const originals = tx.objectStore('sources');
                 for (const source of sourcesById.values()) originals.put(source);
@@ -375,8 +575,26 @@ export async function openLibrary({ onBlocked } = {}) {
         };
       });
     },
-    remove(doc) {
-      return write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
+    setCoverThumbnail(id, revision, thumbnail) {
+      if (!thumbnail) return Promise.resolve(false);
+      return write(['summaries'], { id, revision }, (tx, _current, fail) => {
+        const summariesStore = tx.objectStore('summaries');
+        const request = summariesStore.get(id);
+        request.onerror = () => fail(request.error);
+        request.onsuccess = () => {
+          try {
+            const current = request.result;
+            if (!current || current.coverThumbnail) return;
+            const { cover, ...rest } = current;
+            summariesStore.put(storedSummary({ ...rest, coverThumbnail: thumbnail }));
+          } catch (error) {
+            fail(error);
+          }
+        };
+      }).then(() => true);
+    },
+    async remove(doc) {
+      await write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
         const tailReq = docs.get(tailKey(doc.id));
         tailReq.onsuccess = () => {
@@ -392,6 +610,7 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: (doc.revision ?? 0) + 1, deleted: true });
     },
   };
 }

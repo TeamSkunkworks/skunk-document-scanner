@@ -1,4 +1,4 @@
-import { SEARCH_EXCERPT_LIMIT } from './store.js';
+import { SEARCH_EXCERPT_LIMIT, pageThumbnail, summaryThumbnail } from './store.js';
 import { escape, icon } from './ui.js';
 import { storageStatusCopy } from './storage.js';
 
@@ -83,7 +83,7 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
 
 export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true) {
   return `<header class="workspace-header">
-      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
+      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
       ${local}
     </header>
     ${storagePanel(storageStatus, storageMessage)}
@@ -119,6 +119,22 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
     <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
+export function searchHitsMarkup(doc, expandedIds = new Set()) {
+  const allHits = Array.isArray(doc.matches) ? doc.matches : [];
+  const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
+  const extraHits = allHits.length > SEARCH_EXCERPT_LIMIT
+    ? allHits.slice(SEARCH_EXCERPT_LIMIT)
+    : (Array.isArray(allHits.extraHits) ? allHits.extraHits : []);
+  const omitted = Math.max(0, allHits.omittedCount ?? 0, extraHits.length);
+  const expanded = expandedIds?.has?.(doc.id) ?? false;
+  const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
+  if (!shownHits.length) return '';
+  const toggleLabel = expanded
+    ? `${doc.title} 나머지 ${omitted}페이지 검색 결과 접기`
+    : `${doc.title} 나머지 ${omitted}페이지 검색 결과 더 보기`;
+  return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`}</button></li>` : ''}</ul>`;
+}
+
 export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
   if (!docs.length) return `<div class="empty-state">
     <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
@@ -127,24 +143,15 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
     <button type="button" class="text-button" data-action="${query ? 'clear-search' : 'scan'}">${query ? '검색 지우기' : '첫 스캔 시작'} ${icon('chevron')}</button>
   </div>`;
   return `<div class="document-grid">${docs.map((doc) => {
-    const allHits = Array.isArray(doc.matches) ? doc.matches : [];
-    const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
-    const extraHits = allHits.length > SEARCH_EXCERPT_LIMIT
-      ? allHits.slice(SEARCH_EXCERPT_LIMIT)
-      : (Array.isArray(allHits.extraHits) ? allHits.extraHits : []);
-    const omitted = Math.max(0, allHits.omittedCount ?? 0, extraHits.length);
-    const expanded = expandedIds?.has?.(doc.id) ?? false;
-    const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
-    const toggleLabel = expanded
-      ? `${doc.title} 나머지 ${omitted}페이지 검색 결과 접기`
-      : `${doc.title} 나머지 ${omitted}페이지 검색 결과 더 보기`;
-    return `<div class="document-card">
+    const cover = summaryThumbnail(doc);
+    const hasOcr = (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0;
+    return `<div class="document-card" data-doc-id="${escape(doc.id)}">
     <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
-    <span class="card-cover">${doc.cover ? `<img src="${imageURL(doc.cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
+    <span class="card-cover">${cover ? `<img src="${imageURL(cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
       <span class="page-chip">${doc.pageCount}장</span></span>
     <span class="card-name">${escape(doc.title)}</span>
-    <span class="card-date">${date(doc.updatedAt)} ${doc.ocrTexts.length ? '<span class="ocr-chip">OCR</span>' : ''}</span>
-    </button>${shownHits.length ? `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`}</button></li>` : ''}</ul>` : ''}
+    <span class="card-date">${date(doc.updatedAt)} ${hasOcr ? '<span class="ocr-chip">OCR</span>' : ''}</span>
+    </button>${searchHitsMarkup(doc, expandedIds)}
   </div>`;
   }).join('')}</div>`;
 }
@@ -156,7 +163,7 @@ export function documentView(doc, selected, imageURL) {
   const count = doc.pages.length;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
-      <div><div class="title-row"><h1>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
+      <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
         <p>${count}장 · ${date(doc.updatedAt)}</p></div>
       <div class="document-actions"><button type="button" class="icon-button soft-danger" aria-label="문서 삭제" data-action="delete-doc">${icon('trash')}</button>
         <button type="button" class="button secondary" data-action="backup-doc"${!count ? ' disabled' : ''}>${icon('shield')}백업</button>
@@ -188,7 +195,7 @@ export function documentView(doc, selected, imageURL) {
       <aside class="page-stack" aria-label="페이지 목록">
         <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>
         <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${page.id}"${selected === page ? ' aria-current="true"' : ''}>
-          <span class="page-thumb"><img src="${imageURL(page.image)}" alt="" loading="lazy" decoding="async"></span>
+          <span class="page-thumb"><img src="${imageURL(pageThumbnail(page))}" alt="" loading="lazy" decoding="async"></span>
           <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${icon('chevron')}
         </button>`).join('')}</div>
         <div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>

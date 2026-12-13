@@ -283,42 +283,65 @@ test('generic image imports and cross-tab document conflicts', { timeout: 30_000
   await firstDialog.getByText('텍스트를 저장했어요.').waitFor();
   await firstDialog.getByRole('button', { name: '닫기' }).click();
   await first.getByText('텍스트 있음', { exact: true }).waitFor();
+  await stale.getByText('텍스트 있음', { exact: true }).waitFor();
   await first.getByRole('button', { name: '사진 추가' }).click();
   await firstDialog.locator('input[type=file]').setInputFiles({ ...photo, name: 'shared-2.png' });
   await firstDialog.getByRole('button', { name: '완료 · 1장' }).click();
   await first.getByRole('button', { name: /^2페이지/ }).waitFor();
+  await stale.getByRole('button', { name: /^2페이지/ }).waitFor();
 
   await stale.bringToFront();
   await stale.getByRole('button', { name: '문자 인식', exact: true }).click();
   const draft = staleDialog.getByLabel('현재 페이지 텍스트');
   await draft.fill('다른 탭에서 수정 중인 텍스트');
-  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
-  await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
+  await first.bringToFront();
+  await first.getByRole('button', { name: '문서 이름 변경' }).click();
+  await firstDialog.getByLabel('문서 이름').fill('먼저 바꾼 이름');
+  await firstDialog.getByRole('button', { name: '이름 저장' }).click();
+  await first.getByRole('heading', { name: '먼저 바꾼 이름' }).waitFor();
+  assert.equal(await stale.getByRole('heading', { name: 'shared' }).count(), 1);
   assert.equal(await draft.inputValue(), '다른 탭에서 수정 중인 텍스트');
-  await staleDialog.getByRole('button', { name: '수정 취소' }).click();
+
+  await stale.bringToFront();
+  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await staleDialog.locator('[data-conflict-panel]').getByText(/문서가 변경됐어요/).waitFor();
+  assert.equal(await draft.inputValue(), '다른 탭에서 수정 중인 텍스트');
+  await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).click();
+  await staleDialog.getByText('텍스트를 저장했어요.').waitFor();
   await staleDialog.getByRole('button', { name: '닫기' }).click();
-  await stale.getByRole('button', { name: '문서 삭제' }).click();
-  await staleDialog.getByRole('button', { name: '삭제', exact: true }).click();
-  await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
-  await staleDialog.getByRole('button', { name: '취소' }).click();
+  await stale.getByRole('heading', { name: '먼저 바꾼 이름' }).waitFor();
+  await stale.getByText('텍스트 있음', { exact: true }).waitFor();
 
   await first.bringToFront();
   await first.reload();
   await first.getByRole('button', { name: /^2페이지/ }).waitFor();
   await first.getByRole('button', { name: '문자 인식', exact: true }).click();
-  assert.equal(await firstDialog.getByLabel('현재 페이지 텍스트').inputValue(), '먼저 저장한 텍스트');
+  assert.equal(await firstDialog.getByLabel('현재 페이지 텍스트').inputValue(), '다른 탭에서 수정 중인 텍스트');
   await firstDialog.getByRole('button', { name: '닫기' }).click();
+
+  const deletedDocUrl = first.url();
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '문서 이름 변경' }).click();
+  await staleDialog.getByLabel('문서 이름').fill('보관할 이름');
+  await first.bringToFront();
   await first.getByRole('button', { name: '문서 삭제' }).click();
   await firstDialog.getByRole('button', { name: '삭제', exact: true }).click();
   await first.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 
   await stale.bringToFront();
-  await stale.getByRole('button', { name: '문서 이름 변경' }).click();
-  await staleDialog.getByLabel('문서 이름').fill('다시 생성되면 안 되는 문서');
   await staleDialog.getByRole('button', { name: '이름 저장' }).click();
-  await staleDialog.getByRole('status').filter({ hasText: /문서가 삭제됐어요.*새로고침/ }).waitFor();
+  await staleDialog.locator('[data-conflict-panel]').getByText(/문서가 삭제됐어요/).waitFor();
+  assert.equal(await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).count(), 0);
+  await staleDialog.getByRole('button', { name: '새 문서로 따로 보관' }).click();
+  await stale.getByRole('heading', { name: '보관할 이름' }).waitFor();
+  await stale.getByText('수정 내용을 새 문서로 따로 보관했어요.').waitFor();
+  await first.getByRole('button', { name: /보관할 이름/ }).waitFor();
+
+  await first.goto(deletedDocUrl);
+  await first.getByText('요청한 문서를 찾을 수 없어요.').waitFor();
   await stale.reload();
-  await stale.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await stale.getByRole('heading', { name: '보관할 이름' }).waitFor();
+  assert.equal(await stale.getByRole('heading', { name: '먼저 바꾼 이름' }).count(), 0);
 });
 
 function isAllowedRequestUrl(url, origin) {
