@@ -1,3 +1,5 @@
+const MAX_ALIGNMENT_CELLS = 256 * 1024;
+
 export function ocrText(page) {
   return page.ocr?.text?.trim() ?? '';
 }
@@ -25,27 +27,31 @@ function matchEditedLines(previous, next) {
   const cols = next.length;
   const previousKeys = previous.map((line) => editedLineKey(line.text));
   const nextKeys = next.map(editedLineKey);
-  const scores = Array.from({ length: rows + 1 }, () => new Uint16Array(cols + 1));
+  const stride = cols + 1;
+  const scores = new Uint16Array((rows + 1) * stride);
   for (let i = rows - 1; i >= 0; i--) {
     const key = previousKeys[i];
+    const row = i * stride;
+    const below = row + stride;
     for (let j = cols - 1; j >= 0; j--) {
-      if (key && key === nextKeys[j]) scores[i][j] = scores[i + 1][j + 1] + 1;
-      else scores[i][j] = Math.max(scores[i + 1][j], scores[i][j + 1]);
+      if (key && key === nextKeys[j]) scores[row + j] = scores[below + j + 1] + 1;
+      else scores[row + j] = Math.max(scores[below + j], scores[row + j + 1]);
     }
   }
-  const maxMatches = scores[0][0];
+  const maxMatches = scores[0];
   if (!maxMatches) return [];
   const candidates = Array.from({ length: maxMatches + 1 }, () => null);
   const candidateCounts = new Uint8Array(maxMatches + 1);
-  let before = new Uint16Array(cols + 1);
-  let after = new Uint16Array(cols + 1);
+  let before = new Uint16Array(stride);
+  let after = new Uint16Array(stride);
   for (let i = 0; i < rows; i++) {
     const key = previousKeys[i];
+    const below = (i + 1) * stride;
     for (let j = 0; j < cols; j++) {
       if (key && key === nextKeys[j]) {
         after[j + 1] = before[j] + 1;
         const rank = before[j] + 1;
-        if (rank + scores[i + 1][j + 1] === maxMatches) {
+        if (rank + scores[below + j + 1] === maxMatches) {
           if (candidateCounts[rank] === 0) {
             candidates[rank] = [i, j];
             candidateCounts[rank] = 1;
@@ -90,16 +96,19 @@ function alignmentResult(lines) {
 
 export function alignEditedLines(previousLines, nextText) {
   const next = splitEditedText(nextText);
-  if (!next.length) return { lines: [], positioned: false, placement: 'none' };
-  const previous = (Array.isArray(previousLines) ? previousLines : []).map((line) => ({
+  const lines = next.map((text) => ({ text }));
+  if (!next.length || !Array.isArray(previousLines) || !previousLines.length
+    || (previousLines.length + 1) * (next.length + 1) > MAX_ALIGNMENT_CELLS) {
+    return { lines, positioned: false, placement: 'none' };
+  }
+  const previous = previousLines.map((line) => ({
     text: line?.text ?? '',
     box: lineBox(line),
   }));
   if (!previous.some((line) => line.box)) {
-    return alignmentResult(next.map((text) => ({ text })));
+    return { lines, positioned: false, placement: 'none' };
   }
   const matches = matchEditedLines(previous, next);
-  const lines = next.map((text) => ({ text }));
   const anchors = [[-1, -1], ...matches, [previous.length, next.length]];
   let unchanged = 0;
   let rewritten = 0;

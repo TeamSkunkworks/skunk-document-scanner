@@ -155,6 +155,24 @@ test('an inserted line stays unboxed while unchanged lines keep their boxes', ()
   );
 });
 
+test('re-saving a 10,000-line correction retains all text and warns about missing coordinates', () => {
+  const box = { x0: 1, y0: 10, x1: 20, y1: 30 };
+  const lines = Array.from({ length: 10_000 }, (_, index) => `교정 줄 ${index + 1}`);
+  const firstSave = alignEditedLines([{ text: lines[0], box }], lines.join('\n'));
+  assert.equal(firstSave.lines[0].box, box);
+
+  lines[5_000] += 'X';
+  const corrected = lines.join('\n');
+  const secondSave = alignEditedLines(firstSave.lines, corrected);
+  assert.deepEqual(secondSave.lines, lines.map((text) => ({ text })));
+  assert.equal(secondSave.positioned, false);
+  assert.equal(secondSave.placement, 'none');
+  assert.equal(
+    savedTextStatus(secondSave.placement, corrected, '텍스트를 저장했어요.'),
+    '텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.',
+  );
+});
+
 test('a blank line between matched lines does not count as an unpositioned search line', () => {
   const top = { x0: 1, y0: 10, x1: 20, y1: 30 };
   const bottom = { x0: 1, y0: 840, x1: 20, y1: 880 };
