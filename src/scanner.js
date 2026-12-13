@@ -113,6 +113,31 @@ export function partitionImport(files, savedKeys, keyOf = importFileKey) {
   return { pending, skipped };
 }
 
+function importFailureIdentity(failure) {
+  if (failure.key) return failure.key;
+  if (failure.file) return importFileKey(failure.file);
+  return `${failure.name}\0${failure.reason}`;
+}
+
+export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedKeys = []) {
+  const resolved = new Set(resolvedKeys);
+  const merged = [];
+  const indexByIdentity = new Map();
+  const append = (failure) => {
+    const identity = importFailureIdentity(failure);
+    if (resolved.has(identity)) return;
+    if (indexByIdentity.has(identity)) {
+      merged[indexByIdentity.get(identity)] = failure;
+      return;
+    }
+    indexByIdentity.set(identity, merged.length);
+    merged.push(failure);
+  };
+  for (const failure of unresolved) append(failure);
+  for (const failure of batchFailures) append(failure);
+  return merged;
+}
+
 export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
   const failures = failed ?? [];
   const parts = [];
@@ -145,7 +170,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let mode = 'document';
   let saved = 0;
   const savedKeys = new Set(initialSavedKeys);
-  let latestFailures = [];
+  let unresolvedFailures = [];
   let stream;
   let preferredCameraId = '';
   let ended = false;
@@ -198,7 +223,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     </div>`, () => {
     ended = true;
     teardownCamera();
-    const quota = pendingRetry.filter((item) => item.quota).length + latestFailures.filter((item) => item.quota).length;
+    const quota = pendingRetry.filter((item) => item.quota).length + unresolvedFailures.filter((item) => item.quota).length;
     const other = pendingRetry.filter((item) => !item.quota).length;
     onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
   });
@@ -497,14 +522,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false }) {
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false, resolvedKeys = [] }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
     say([summary, skip, quotaNote].filter(Boolean).join(' '));
-    latestFailures = failed;
-    failuresBox.innerHTML = renderImportFailures(failed);
-    retryFailed.hidden = failed.length === 0;
+    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
+    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+    retryFailed.hidden = unresolvedFailures.length === 0;
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
@@ -512,6 +537,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (!chosen.length || busy) return;
     lock(true);
     const failed = [];
+    const resolvedKeys = new Set();
     let savedFiles = 0;
     let pageCount = 0;
     let quotaFailed = false;
@@ -540,7 +566,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         }
       }
       const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
+      for (const file of skipped) {
+        resolvedKeys.add(fileKeys.get(file));
+        resolvedKeys.add(importFileKey(file));
+      }
       if (!pending.length && !failed.length) {
+        unresolvedFailures = mergeImportFailures(unresolvedFailures, [], resolvedKeys);
+        failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+        retryFailed.hidden = unresolvedFailures.length === 0;
         say(describeSkippedImport(skipped));
         return;
       }
@@ -550,6 +583,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           const fileKey = fileKeys.get(file);
           const count = await append(file, { mode, fileKey });
           savedKeys.add(fileKey);
+          resolvedKeys.add(fileKey);
+          resolvedKeys.add(importFileKey(file));
           noteSaved(count);
           pageCount += count;
           savedFiles += 1;
@@ -559,6 +594,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               name: pendingFile.name,
               reason: '저장 공간이 부족해 저장되지 않았어요',
               file: pendingFile,
+              key: fileKeys.get(pendingFile),
               quota: true,
             })));
             quotaFailed = true;
@@ -568,6 +604,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             name: file.name,
             reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
             file,
+            key: fileKeys.get(file),
           });
         }
       }
@@ -578,6 +615,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pageCount,
         skipped,
         quotaFailed,
+        resolvedKeys,
       });
     } finally {
       lock(false);
@@ -678,7 +716,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   importInput(files);
   if (capture) importInput(capture);
   retryFailed.addEventListener('click', () => {
-    void bring(latestFailures.map((item) => item.file), { restoreRetryFocus: true });
+    void bring(unresolvedFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
   done.addEventListener('click', () => dialog.close());
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
