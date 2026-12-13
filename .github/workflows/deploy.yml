@@ -80,24 +80,7 @@ jobs:
           PAGE_URL: ${{ needs.deploy.outputs.page_url }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          TAG="v${VERSION}-${{ github.run_number }}"
+          TAG="v${VERSION}-${GITHUB_RUN_NUMBER}"
           ARCHIVE="skunk-document-scanner-${TAG}.zip"
           (cd dist && zip -r "../${ARCHIVE}" .)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-            if printf '%s\n' "$ASSETS" | grep -qxF "$ARCHIVE"; then
-              echo "Asset ${ARCHIVE} already exists on release ${TAG}; skipping upload."
-            else
-              gh release upload "$TAG" "$ARCHIVE"
-            fi
-            if [ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = "true" ]; then
-              echo "Release ${TAG} is a draft; publishing."
-              gh release edit "$TAG" --draft=false
-            fi
-          else
-            gh release create "$TAG" "$ARCHIVE" \
-              --target "${{ github.sha }}" \
-              --title "$TAG" \
-              --generate-notes \
-              --notes "GitHub Pages: ${PAGE_URL}"
-          fi
+          node scripts/publish-release.js "$TAG" "$ARCHIVE"
