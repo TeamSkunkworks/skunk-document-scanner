@@ -98,6 +98,47 @@ export function handoffDialogFocus(dialog, source) {
   };
 }
 
+let politeAnnouncer = null;
+let assertiveAnnouncer = null;
+let announcerSerial = 0;
+
+function announcerRegion(assertive) {
+  if (typeof document === 'undefined') return null;
+  if (assertive) {
+    assertiveAnnouncer ??= document.querySelector('#live-assertive') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'live-assertive', className: 'sr-only' }));
+    if (!assertiveAnnouncer.hasAttribute('role')) assertiveAnnouncer.setAttribute('role', 'alert');
+    if (!assertiveAnnouncer.hasAttribute('aria-live')) assertiveAnnouncer.setAttribute('aria-live', 'assertive');
+    if (!assertiveAnnouncer.hasAttribute('aria-atomic')) assertiveAnnouncer.setAttribute('aria-atomic', 'true');
+    return assertiveAnnouncer;
+  }
+  politeAnnouncer ??= document.querySelector('#live-polite') ?? document.body.appendChild(Object.assign(document.createElement('div'), { id: 'live-polite', className: 'sr-only' }));
+  if (!politeAnnouncer.hasAttribute('role')) politeAnnouncer.setAttribute('role', 'status');
+  if (!politeAnnouncer.hasAttribute('aria-live')) politeAnnouncer.setAttribute('aria-live', 'polite');
+  if (!politeAnnouncer.hasAttribute('aria-atomic')) politeAnnouncer.setAttribute('aria-atomic', 'true');
+  return politeAnnouncer;
+}
+
+function writeAnnouncer(region, text) {
+  announcerSerial += 1;
+  const serial = announcerSerial;
+  if (region.textContent === text) {
+    region.textContent = '';
+    setTimeout(() => {
+      if (serial === announcerSerial && region.isConnected) region.textContent = text;
+    }, 60);
+    return;
+  }
+  region.textContent = text;
+}
+
+export function announce(text, options = {}) {
+  const messageText = String(text ?? '');
+  if (!messageText) return;
+  const region = announcerRegion(Boolean(options.assertive));
+  if (!region) return;
+  writeAnnouncer(region, messageText);
+}
+
 export function setBusy(dialog, busy) {
   if (busy) dialog.setAttribute('aria-busy', 'true');
   else dialog.removeAttribute('aria-busy');

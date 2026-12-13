@@ -41,7 +41,9 @@
         </main>
       </noscript>
     </div>
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="live-polite" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="live-assertive" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
     <script type="module" src="/src/main.js"></script>
     <script>
       (function () {

@@ -211,7 +211,7 @@ export function openExport(doc, currentPage = null) {
             <span>페이지 번호 또는 범위</span>
             <input type="text" data-export-range value="${totalPages ? `1-${totalPages}` : ''}" placeholder="예: 1, 3-5" aria-label="내보낼 페이지 번호 또는 범위">
           </label>
-          <p class="export-range-error" role="alert" hidden></p>
+          <p class="export-range-error" role="alert"></p>
           <div class="export-page-list" role="group" aria-label="페이지별 선택">${pageCheckboxes}</div>
         </div>
         <div class="export-selection-summary" aria-live="polite">
@@ -230,11 +230,11 @@ export function openExport(doc, currentPage = null) {
         <p aria-live="polite" tabindex="-1" data-pdf-resource-status>검색 가능한 PDF 글꼴의 오프라인 준비 상태를 확인하는 중이에요…</p>
         <button type="button" class="button secondary" data-prepare-pdf hidden>${icon('download')}검색 가능한 PDF 오프라인으로 준비</button>
       </section>
-      <p class="inline-message" role="status"></p>
+      <p class="inline-message" role="status" aria-busy="false"></p>
       <p class="export-progress" aria-live="off"></p>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
-      <p class="share-status" role="status"></p>
+      <p class="share-status" role="status" aria-busy="false"></p>
     </div>`, () => { if (url) URL.revokeObjectURL(url); });
   const ready = dialog.querySelector('.export-ready');
   const anchor = ready.querySelector('a');
@@ -281,7 +281,6 @@ export function openExport(doc, currentPage = null) {
     summaryFiles.textContent = nextSummary.fileSummary;
     if (rangeError) {
       rangeError.textContent = errorMessage;
-      rangeError.hidden = !errorMessage;
     }
     const descriptions = {
       pdf: nextFormats.pdfA4,
@@ -399,6 +398,7 @@ export function openExport(doc, currentPage = null) {
   for (const button of formats) button.addEventListener('click', async () => {
     const finishFocus = handoffDialogFocus(dialog, button);
     let focusTarget = button;
+    let lastProgressBucket = -1;
     clearReady();
     setBusy(dialog, true);
     syncSelectionUi();
@@ -408,7 +408,13 @@ export function openExport(doc, currentPage = null) {
       const { exportDocument } = await import('../output.js');
       if (!dialog.open) return;
       const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
-        if (dialog.open) progress.textContent = `${completed}/${total}장`;
+        if (!dialog.open) return;
+        progress.textContent = `${completed}/${total}장`;
+        const bucket = total ? Math.floor(((completed / total) * 100) / 25) : 4;
+        if (bucket >= 1 && bucket > lastProgressBucket) {
+          lastProgressBucket = bucket;
+          status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
+        }
       }, { pageIndices: selectedIndices });
       if (!dialog.open) return;
       url = URL.createObjectURL(blob);

@@ -249,7 +249,8 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   assert.equal(await discardPrompt.isVisible(), false);
   assert.equal(await saveButton.isVisible(), true);
   assert.equal(await dialog.locator('.inline-message').textContent(), '');
-  assert.equal(await dialog.locator('.inline-message').isVisible(), false);
+  const emptyStatusBox = await dialog.locator('.inline-message').boundingBox();
+  assert.ok(emptyStatusBox.width <= 1 && emptyStatusBox.height <= 1, `expected empty status to stay visually hidden, got ${JSON.stringify(emptyStatusBox)}`);
   await waitForPreviewRender(page, () => resultTab.click());
 
   await dialog.getByRole('button', { name: '닫기' }).click();
