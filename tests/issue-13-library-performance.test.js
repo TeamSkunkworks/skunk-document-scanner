@@ -511,6 +511,21 @@ test('legacy library backfills small cover thumbnails, reuses cards while search
   page.setDefaultTimeout(20000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    window.__createdObjectUrls = [];
+    window.__revokedObjectUrls = [];
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    const revokeObjectURL = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (value) => {
+      const url = createObjectURL(value);
+      window.__createdObjectUrls.push({ url, size: value?.size ?? null });
+      return url;
+    };
+    URL.revokeObjectURL = (url) => {
+      window.__revokedObjectUrls.push(url);
+      revokeObjectURL(url);
+    };
+  });
   await page.goto(origin);
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   const seeded = await seedLargeLibrary(page);
@@ -531,6 +546,16 @@ test('legacy library backfills small cover thumbnails, reuses cards while search
   assert.equal(state.firstDocImageSize, seeded.fullSize);
   assert.equal(state.firstDocTitle, '대량 문서 1 유일검증토큰');
   assert.equal(state.summaries.find((summary) => summary.id === 'doc-1').firstOcrText, '1번째 문서 공통검색어 본문 1페이지');
+  const coverUrlState = await page.evaluate(() => ({
+    created: window.__createdObjectUrls,
+    revoked: window.__revokedObjectUrls,
+  }));
+  const fullCoverUrls = coverUrlState.created.filter((item) => item.size === seeded.fullSize).map((item) => item.url);
+  assert.ok(fullCoverUrls.length > 0);
+  assert.ok(
+    fullCoverUrls.some((url) => coverUrlState.revoked.includes(url)),
+    'replaced legacy cover object urls should be revoked',
+  );
   await page.evaluate(() => {
     window.__doc1Card = document.querySelector('.document-card[data-doc-id="doc-1"]');
     window.__doc2Card = document.querySelector('.document-card[data-doc-id="doc-2"]');
@@ -552,5 +577,22 @@ test('legacy library backfills small cover thumbnails, reuses cards while search
     return image && image.naturalWidth > 0 && image.naturalWidth <= 320;
   }, null, { timeout: 30000 });
   assert.equal(await page.evaluate(() => document.querySelector('.page-preview img').naturalWidth), 1200);
+  const revokedBeforeHome = await page.evaluate(() => window.__revokedObjectUrls.length);
+  await page.locator('.back-link').click();
+  await page.locator('.document-card[data-doc-id="doc-1"]').waitFor();
+  assert.ok(await page.evaluate(() => window.__revokedObjectUrls.length) > revokedBeforeHome);
+  await page.waitForFunction(() => {
+    const image = document.querySelector('.document-card[data-doc-id="doc-1"] .card-cover img');
+    return image && image.naturalWidth > 0;
+  });
+  const doc1CoverUrl = await page.evaluate(() => document.querySelector('.document-card[data-doc-id="doc-1"] .card-cover img')?.src);
+  await page.locator('.document-card[data-doc-id="doc-1"] .document-card-open').click();
+  await page.getByRole('heading', { name: '대량 문서 1 유일검증토큰' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.page-preview img')?.naturalWidth === 1200, null, { timeout: 20000 });
+  await page.getByRole('button', { name: '문서 삭제' }).click();
+  await page.getByRole('button', { name: '삭제', exact: true }).click();
+  await page.locator('.document-card[data-doc-id="doc-1"]').waitFor({ state: 'detached' });
+  const revokedAfterDelete = await page.evaluate(() => window.__revokedObjectUrls);
+  assert.ok(doc1CoverUrl && revokedAfterDelete.includes(doc1CoverUrl));
   assert.deepEqual(errors, []);
 });

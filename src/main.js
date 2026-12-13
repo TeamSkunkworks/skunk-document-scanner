@@ -67,6 +67,27 @@ function libraryImageURL(blob) {
   return libraryUrls.get(blob);
 }
 
+function releaseMediaUrls() {
+  for (const url of urls.values()) URL.revokeObjectURL(url);
+  urls.clear();
+}
+
+function pruneLibraryUrls() {
+  const live = new Set();
+  for (const summary of summaries?.values() ?? []) {
+    const cover = summaryThumbnail(summary);
+    if (cover) live.add(cover);
+  }
+  for (const page of activeDoc?.pages ?? []) {
+    if (page?.thumbnail) live.add(page.thumbnail);
+  }
+  for (const [blob, url] of [...libraryUrls]) {
+    if (live.has(blob)) continue;
+    URL.revokeObjectURL(url);
+    libraryUrls.delete(blob);
+  }
+}
+
 async function thumbnailOrNull(source) {
   try {
     return await thumbnailBlob(source);
@@ -164,6 +185,7 @@ function scheduleCoverThumbnailBackfill() {
             const image = entry.node.querySelector('.card-cover img');
             if (image) image.src = libraryImageURL(thumbnail);
           }
+          pruneLibraryUrls();
           try {
             await library.setCoverThumbnail(next.id, next.revision ?? 0, thumbnail);
           } catch {
@@ -192,7 +214,6 @@ function schedulePageThumbnailBackfill(doc) {
           page.thumbnail = thumbnail;
           if (activeDoc !== doc) break;
           const url = libraryImageURL(thumbnail);
-          urls.set(thumbnail, url);
           const image = app.querySelector(`.page-row[data-id="${CSS.escape(page.id)}"] img`);
           if (image) image.src = url;
         } catch {
@@ -331,6 +352,8 @@ function render() {
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
+    releaseMediaUrls();
+    pruneLibraryUrls();
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage()), true);
     refreshResults();
   }
@@ -368,6 +391,7 @@ async function saveDoc(doc, options) {
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
   return next;
 }
 
@@ -375,6 +399,7 @@ async function appendDoc(doc, pages, options) {
   const { doc: next, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
+  pruneLibraryUrls();
   return next;
 }
 
@@ -621,7 +646,7 @@ app.addEventListener('click', async (event) => {
       case 'rename': openRename(doc, (title) => saveDoc({ ...doc, title }), () => saved('문서 이름을 바꿨어요.')); break;
       case 'delete-doc': openConfirm({
         title: '문서를 삭제할까요?', description: `‘${doc.title}’과 원본 사진이 이 기기에서 삭제됩니다.`,
-        async confirm() { await library.remove(doc); summaries.delete(doc.id); libraryCards.delete(doc.id); dropLegacyOcrPages(doc.id); },
+        async confirm() { await library.remove(doc); summaries.delete(doc.id); libraryCards.delete(doc.id); dropLegacyOcrPages(doc.id); pruneLibraryUrls(); },
         onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
       }); break;
       case 'delete-page': openConfirm({
