@@ -181,7 +181,7 @@ async function appendDoc(doc, pages, options) {
 }
 
 function newTitle(blob) {
-  const filename = blob.name?.replace(/\.[^.]+$/, '').trim().slice(0, 120);
+  const filename = blob.name?.replace(/\.[^.]+$/, '').trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '');
   return filename || `스캔 ${dateFormat.format(Date.now())}`;
 }
 
