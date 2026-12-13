@@ -1,35 +1,84 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 
-async function startApp(t) {
+function closePreview({ httpServer }) {
+  return new Promise((resolve, reject) => {
+    httpServer.close((error) => error ? reject(error) : resolve());
+    httpServer.closeAllConnections();
+  });
+}
+
+async function startApp(t, launch = () => chromium.launch({
+  executablePath: process.env.BROWSER_PATH || undefined,
+  headless: true,
+}), startPreview = preview) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-scan-startup-'));
   const outDir = join(work, 'site');
   let server;
   let browser;
   t.after(async () => {
-    await browser?.close();
-    if (server) {
-      await new Promise((resolve) => {
-        server.httpServer.close(resolve);
-        server.httpServer.closeAllConnections();
-      });
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        if (server) await closePreview(server);
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
     }
-    await rm(work, { recursive: true, force: true });
   });
   await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
-  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+  server = await startPreview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
-  });
+  browser = await launch();
   return { browser, origin };
 }
+
+test('startup launch failure preserves the error and releases the preview port', { timeout: 20_000 }, async () => {
+  const { createServer } = await import('node:http');
+  const launchError = new Error('browser launch failed');
+  let cleanup;
+  let server;
+  let work;
+  let port;
+  try {
+    await assert.rejects(
+      startApp(
+        { after: (fn) => { cleanup = fn; } },
+        async () => { throw launchError; },
+        async (options) => {
+          work = dirname(options.build.outDir);
+          server = await preview(options);
+          port = server.httpServer.address().port;
+          return server;
+        },
+      ),
+      (error) => error === launchError,
+    );
+  } finally {
+    if (cleanup) {
+      await cleanup();
+    } else {
+      try {
+        if (server) await closePreview(server);
+      } finally {
+        if (work) await rm(work, { recursive: true, force: true });
+      }
+    }
+  }
+  assert.ok(cleanup, 'preview cleanup must be registered before browser launch');
+  const replacement = createServer();
+  await new Promise((resolve, reject) => {
+    replacement.once('error', reject);
+    replacement.listen(port, '127.0.0.1', resolve);
+  });
+  await new Promise((resolve, reject) => replacement.close((error) => error ? reject(error) : resolve()));
+});
 
 test('shows JavaScript-disabled guidance instead of permanent loading spinner', { timeout: 20_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
