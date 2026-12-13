@@ -195,7 +195,7 @@ async function loadBackupEntry(docId) {
   const sources = [];
   for (const sourceId of new Set(doc.pages.map((page) => page.sourceId))) {
     const source = await library.source(sourceId);
-    if (!source) throw new Error('원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.');
+    if (!source) throw new Error(`‘${doc.title}’의 원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.`);
     sources.push(source);
   }
   return { doc, sources };

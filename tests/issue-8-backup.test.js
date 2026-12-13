@@ -573,6 +573,59 @@ test('document backup restores offline into a new library and stays editable and
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
 
+  await second.page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 8;
+    canvas.height = 10;
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('skunk-scan', 3);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['documents', 'summaries'], 'readwrite');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('레거시 테스트 문서를 저장하지 못했어요.'));
+      tx.objectStore('documents').put({
+        id: 'legacy-no-source',
+        title: '원본 없는 레거시 문서',
+        createdAt: 1,
+        updatedAt: 1,
+        revision: 1,
+        pages: [{
+          id: 'legacy-page',
+          sourceId: 'missing-source',
+          side: 0,
+          width: 8,
+          height: 10,
+          image: blob,
+          ocr: null,
+        }],
+      });
+      tx.objectStore('summaries').put({
+        id: 'legacy-no-source',
+        title: '원본 없는 레거시 문서',
+        updatedAt: 1,
+        pageCount: 1,
+        cover: blob,
+        ocrTexts: [],
+        ocrPages: [],
+        revision: 1,
+      });
+    });
+    db.close();
+  });
+  await second.page.reload();
+  await second.page.getByRole('heading', { name: '내 보관함' }).waitFor();
+  await second.page.getByRole('button', { name: '전체 백업 만들기' }).click();
+  dialog = second.page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '백업 파일 만들기' }).click();
+  await dialog.locator('.inline-message').filter({ hasText: '‘원본 없는 레거시 문서’의 원본 사진을 찾지 못해 백업을 만들 수 없어요' }).waitFor();
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
   assert.deepEqual(second.externalRequests, []);
   assert.deepEqual(second.errors, []);
 });
