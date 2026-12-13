@@ -23,6 +23,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const docIndexById = new Map(doc.pages.map((item, index) => [item.id, index + 1]));
   let livePage = pagesById.get(page.id);
   let activeController = null;
+  let busyOperation = false;
   let pendingSession = null;
   const dialog = openDialog('action-dialog ocr-dialog', `
     ${dialogHeader('문자 인식', '사진의 글자를 기기에서 읽어 텍스트로 변환합니다.')}
@@ -124,7 +125,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     return normalizeCorrection(textarea.value);
   }
 
-  function sync(busy = false) {
+  function isBusy() {
+    return busyOperation || Boolean(activeController);
+  }
+
+  function sync() {
+    const busy = isBusy();
     setBusy(dialog, busy);
     for (const control of form.elements) control.disabled = busy;
     const running = Boolean(activeController);
@@ -138,6 +144,16 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     applyPartialButton.disabled = busy || dirty;
     resumeButton.disabled = busy || dirty;
     applyOcrResourceState();
+  }
+
+  function beginBusyOperation() {
+    busyOperation = true;
+    sync();
+  }
+
+  function finishBusyOperation() {
+    busyOperation = false;
+    sync();
   }
 
   let conflictAction = null;
@@ -225,8 +241,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (request !== ocrResourceRequest || !dialog.isConnected) return;
     ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     sync();
-    if (ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
-    else if (ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
+    if (!isBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
+    else if (!isBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
   });
 
   function clearConfirm() {
@@ -424,7 +440,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     activeController = controller;
     clearConfirm();
     recoveryPanel.hidden = true;
-    sync(true);
+    beginBusyOperation();
     cancelOcrButton.focus({ preventScroll: true });
     progress.hidden = false;
     progress.value = completedBefore / totalSessionPages;
@@ -461,7 +477,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       if (!dialog.open) return;
       recognitionCompleted = true;
       activeController = null;
-      sync(true);
+      sync();
       status.textContent = '인식 결과를 저장하는 중…';
       const unappliedPages = session.pages.filter((item) => !session.appliedIds.has(item.id));
       const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
@@ -490,7 +506,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       activeController = null;
       progress.hidden = true;
       syncRecoveryPanel();
-      sync();
+      finishBusyOperation();
       if (dialog.open && focusCancel) {
         const nextFocus = !conflictPanel.hidden
           ? (conflictReapplyButton.hidden ? conflictPreserveButton : conflictReapplyButton)
@@ -553,7 +569,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const session = pendingSession;
     const unappliedPages = session.pages.filter((item) => session.resultsByPageId.has(item.id) && !session.appliedIds.has(item.id));
     if (!unappliedPages.length) return;
-    sync(true);
+    beginBusyOperation();
     try {
       const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
       for (const item of unappliedPages) session.appliedIds.add(item.id);
@@ -576,7 +592,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       status.textContent = message(error, '완료한 결과를 저장하지 못했어요.');
     } finally {
       syncRecoveryPanel();
-      sync();
+      finishBusyOperation();
       if (dialog.open && !conflictPanel.hidden) {
         (conflictReapplyButton.hidden ? conflictPreserveButton : conflictReapplyButton).focus({ preventScroll: true });
       } else if (dialog.open && !resumeButton.hidden && !resumeButton.disabled) {
@@ -634,7 +650,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   });
   async function saveTextDraft() {
     const next = normalizeCorrection(textarea.value);
-    sync(true);
+    beginBusyOperation();
     try {
       const aligned = alignEditedLines(livePage.ocr?.lines, next);
       await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]), 'text');
@@ -645,14 +661,14 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     } catch (error) {
       status.textContent = message(error, '텍스트를 저장하지 못했어요.');
     } finally {
-      sync();
+      finishBusyOperation();
     }
   }
   saveButton.addEventListener('click', () => { void saveTextDraft(); });
   async function restorePreservedText() {
     const preserved = livePage.preservedOcr;
     if (!preserved || hasDraft() || dialog.hasAttribute('aria-busy')) return;
-    sync(true);
+    beginBusyOperation();
     try {
       const current = livePage.ocr;
       const restored = preserved.text ?? '';
@@ -668,13 +684,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     } catch (error) {
       status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
     } finally {
-      sync();
+      finishBusyOperation();
     }
   }
   restoreButton.addEventListener('click', () => { void restorePreservedText(); });
   async function dismissPreserved() {
     if (!livePage.preservedOcr || dialog.hasAttribute('aria-busy')) return;
-    sync(true);
+    beginBusyOperation();
     try {
       await applySave(new Map([[page.id, { preservedOcr: null }]]), 'dismiss');
       syncPreservedPanel();
@@ -682,7 +698,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     } catch (error) {
       status.textContent = message(error, '보관된 교정 텍스트를 삭제하지 못했어요.');
     } finally {
-      sync();
+      finishBusyOperation();
     }
   }
   dismissButton.addEventListener('click', () => { void dismissPreserved(); });
@@ -694,27 +710,27 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   conflictReapplyButton.addEventListener('click', async () => {
     if (!conflictAction || typeof reload !== 'function') return;
     const action = conflictAction;
-    sync(true);
+    beginBusyOperation();
     let latest;
     try {
       latest = await reload();
     } catch (error) {
       if (isLibraryConflict(error)) showConflict(error, action);
       status.textContent = message(error, '최신 버전을 불러오지 못했어요.');
-      sync();
+      finishBusyOperation();
       return;
     }
     const latestPageIds = new Set(latest.pages.map((item) => item.id));
     if ([...action.updates.keys()].some((pageId) => !latestPageIds.has(pageId))) {
       conflictReapplyButton.hidden = true;
       status.textContent = '페이지가 삭제되어 적용할 수 없어요. 수정 내용은 그대로 남아 있어요.';
-      sync();
+      finishBusyOperation();
       conflictPreserveButton.focus({ preventScroll: true });
       return;
     }
     reloadSnapshot(latest);
     clearConflict();
-    sync();
+    finishBusyOperation();
     if (action.kind === 'session') await applyPartialResults();
     else if (action.kind === 'text') await saveTextDraft();
     else if (action.kind === 'restore') await restorePreservedText();
@@ -723,7 +739,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   conflictPreserveButton.addEventListener('click', async () => {
     if (!conflictAction || typeof saveAsNew !== 'function') return;
     const action = conflictAction;
-    sync(true);
+    beginBusyOperation();
     try {
       await saveAsNew(action.updates);
       noteSavedUpdates(action.updates);
@@ -745,7 +761,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       if (isLibraryConflict(error)) showConflict(error, action);
       status.textContent = message(error, '새 문서로 따로 보관하지 못했어요.');
     } finally {
-      sync();
+      finishBusyOperation();
     }
   });
   syncPreservedPanel();
