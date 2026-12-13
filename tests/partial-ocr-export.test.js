@@ -247,6 +247,18 @@ test('partial OCR export dialog and PDF/TXT outputs stay consistent across empty
     assert.equal(extractedAfter.text[1].trim(), '');
     assert.equal(extractedAfter.text[2].trim(), '');
 
+    await exportDialog.locator('.export-ready').waitFor({ state: 'visible' });
+    await exportDialog.getByLabel('직접 선택').check();
+    await exportDialog.locator('.export-ready').waitFor({ state: 'hidden' });
+
+    const rangeInput = exportDialog.getByLabel('내보낼 페이지 번호 또는 범위');
+    await rangeInput.fill('3, 1');
+    await exportDialog.getByLabel('2페이지', { exact: true }).check();
+    assert.equal(await rangeInput.inputValue(), '3, 1, 2');
+
+    await exportDialog.getByLabel('1페이지', { exact: true }).uncheck();
+    assert.equal(await rangeInput.inputValue(), '3, 2');
+
     await context.close();
   } finally {
     server.httpServer.close();

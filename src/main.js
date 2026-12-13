@@ -483,7 +483,7 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
-      case 'export': openExport(doc); break;
+      case 'export': openExport(doc, page); break;
       case 'ocr': {
         let live = doc;
         openRecognition({ doc, page, async save(updates) {

@@ -447,7 +447,7 @@ function yieldToPaint() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function makePdf(doc, fitA4, onProgress) {
+async function makePdf(doc, fitA4, onProgress, pageNumbers) {
   assertPdfExportSize(doc.pages);
   const {
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
@@ -521,7 +521,7 @@ async function makePdf(doc, fitA4, onProgress) {
               unsupportedChars.add(ch);
               recordedUnsupported = true;
             }
-            if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
+            if (recordedUnsupported) unsupportedPages.add(pageNumbers?.[pageIndex] ?? (pageIndex + 1));
           }
         }
         if (!lineHasSupported) continue;
@@ -579,40 +579,60 @@ async function makePdf(doc, fitA4, onProgress) {
   };
 }
 
-export function formatTxtExport(pages) {
+export function formatTxtExport(pages, pageNumbers) {
   if (!pages.length) return '';
   if (pages.length === 1) return ocrText(pages[0]);
   const sections = [];
   for (let i = 0; i < pages.length; i++) {
     const text = ocrText(pages[i]);
     if (!text) continue;
-    sections.push(`[${i + 1}페이지]\n${text}`);
+    sections.push(`[${pageNumbers?.[i] ?? (i + 1)}페이지]\n${text}`);
   }
   return sections.join('\n\n');
 }
 
-export async function exportDocument(doc, format, onProgress) {
-  const basename = safeName(doc.title);
+function selectExportPages(doc, options = {}) {
+  if (Array.isArray(options.pageIndices)) {
+    const pages = [];
+    const pageNumbers = [];
+    for (const index of options.pageIndices) {
+      const page = doc.pages[index];
+      if (!page) continue;
+      pages.push(page);
+      pageNumbers.push(index + 1);
+    }
+    return { pages, pageNumbers };
+  }
+  return {
+    pages: doc.pages,
+    pageNumbers: doc.pages.map((_, index) => index + 1),
+  };
+}
+
+export async function exportDocument(doc, format, onProgress, options = {}) {
+  const { pages, pageNumbers } = selectExportPages(doc, options);
+  const targetDoc = pages === doc.pages ? doc : { ...doc, pages };
+  const basename = safeName(targetDoc.title);
   if (format === 'txt') {
-    const text = formatTxtExport(doc.pages);
+    const text = formatTxtExport(targetDoc.pages, pageNumbers);
     if (!text) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
     return {
       blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
       filename: `${basename}.txt`,
     };
   }
-  if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
+  if (!targetDoc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    const { blob, textReport } = await makePdf(doc, format === 'pdf', onProgress);
+    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress, pageNumbers);
     return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
-    if (doc.pages.length === 1) {
+    if (targetDoc.pages.length === 1) {
       onProgress?.({ completed: 1, total: 1 });
-      return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
+      return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
     }
     const { Zip, ZipPassThrough } = await import('fflate');
-    const digits = Math.max(3, String(doc.pages.length).length);
+    const digits = Math.max(3, String(targetDoc.pages.length).length);
     const chunks = [];
     let zipError;
     const archive = new Zip((error, data) => {
@@ -622,7 +642,7 @@ export async function exportDocument(doc, format, onProgress) {
       }
       if (data) chunks.push(new Blob([data]));
     });
-    for (const [index, page] of doc.pages.entries()) {
+    for (const [index, page] of targetDoc.pages.entries()) {
       const number = String(index + 1).padStart(digits, '0');
       const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
       archive.add(entry);
@@ -636,8 +656,8 @@ export async function exportDocument(doc, format, onProgress) {
         }
       }
       if (zipError) throw zipError;
-      onProgress?.({ completed: index + 1, total: doc.pages.length });
-      if (index + 1 < doc.pages.length) await yieldToPaint();
+      onProgress?.({ completed: index + 1, total: targetDoc.pages.length });
+      if (index + 1 < targetDoc.pages.length) await yieldToPaint();
     }
     archive.end();
     if (zipError) throw zipError;

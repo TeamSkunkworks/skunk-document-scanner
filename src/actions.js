@@ -757,13 +757,13 @@ export function openRecognition({ doc, page, save, onSaved }) {
   void refreshOcrResourceStatus();
 }
 
-export function summarizeExportOcr(pages) {
+export function summarizeExportOcr(pages, pageNumbers) {
   const total = pages.length;
-  const pageNumbers = [];
+  const recognizedPages = [];
   for (let i = 0; i < total; i++) {
-    if (pages[i]?.ocr?.text?.trim()) pageNumbers.push(i + 1);
+    if (pages[i]?.ocr?.text?.trim()) recognizedPages.push(pageNumbers?.[i] ?? (i + 1));
   }
-  return { total, recognized: pageNumbers.length, pageNumbers };
+  return { total, recognized: recognizedPages.length, pageNumbers: recognizedPages };
 }
 
 export function formatPageRanges(pageNumbers) {
@@ -788,8 +788,98 @@ export function formatPageRanges(pageNumbers) {
   return `${ranges.join(', ')}페이지`;
 }
 
-export function describeExportFormats(doc) {
-  const { total, recognized, pageNumbers } = summarizeExportOcr(doc.pages);
+export function updatePageSelectionOrder(selectedIndices, pageIndex, checked) {
+  if (checked) {
+    return selectedIndices.includes(pageIndex) ? [...selectedIndices] : [...selectedIndices, pageIndex];
+  }
+  return selectedIndices.filter((index) => index !== pageIndex);
+}
+
+export function parsePageSelectionInput(input, totalPages) {
+  const trimmed = String(input ?? '').trim();
+  if (!trimmed) {
+    return { indices: [], error: '내보낼 페이지를 1장 이상 선택해 주세요.' };
+  }
+  const normalized = trimmed.replace(/\s*([-~])\s*/g, '$1');
+  const parts = normalized.split(/[,\s]+/).filter(Boolean);
+  const indices = [];
+  const seen = new Set();
+  for (const part of parts) {
+    const rangeMatch = part.match(/^(\d+)\s*[-~]\s*(\d+)$/);
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1]);
+      const end = Number(rangeMatch[2]);
+      if (start < 1 || end < 1 || start > totalPages || end > totalPages || start > end) {
+        return { indices: [], error: `1~${totalPages} 범위의 유효한 페이지 번호를 입력해 주세요. (예: 1, 3-5)` };
+      }
+      for (let page = start; page <= end; page++) {
+        const index = page - 1;
+        if (!seen.has(index)) {
+          seen.add(index);
+          indices.push(index);
+        }
+      }
+      continue;
+    }
+    if (/^\d+$/.test(part)) {
+      const page = Number(part);
+      if (page < 1 || page > totalPages) {
+        return { indices: [], error: `1~${totalPages} 범위의 유효한 페이지 번호를 입력해 주세요. (예: 1, 3-5)` };
+      }
+      const index = page - 1;
+      if (!seen.has(index)) {
+        seen.add(index);
+        indices.push(index);
+      }
+      continue;
+    }
+    return { indices: [], error: `유효한 페이지 번호나 범위를 입력해 주세요. (예: 1, 3-5)` };
+  }
+  return { indices, error: '' };
+}
+
+function resolveSelectedIndices(doc, selectedIndices) {
+  if (!Array.isArray(selectedIndices)) return doc.pages.map((_, index) => index);
+  return selectedIndices.filter((index) => Number.isInteger(index) && index >= 0 && index < doc.pages.length);
+}
+
+export function summarizeExportSelection(doc, selectedIndices) {
+  const indices = resolveSelectedIndices(doc, selectedIndices);
+  const selectedPages = indices.map((index) => doc.pages[index]);
+  const sourcePageNumbers = indices.map((index) => index + 1);
+  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages, sourcePageNumbers);
+  const isAscending = sourcePageNumbers.every((num, pos) => pos === 0 || num > sourcePageNumbers[pos - 1]);
+  const orderLabel = !indices.length
+    ? '선택한 페이지 없음'
+    : isAscending
+      ? formatPageRanges(sourcePageNumbers)
+      : sourcePageNumbers.map((num) => `${num}페이지`).join(' → ');
+  const ocrCoverage = !total
+    ? '선택한 페이지 없음'
+    : !recognized
+      ? '인식된 텍스트 없음'
+      : recognized === total
+        ? `선택한 ${total}장 모두 텍스트 있음`
+        : `${total}장 중 ${recognized}장 텍스트 있음 (${formatPageRanges(pageNumbers)})`;
+  const fileSummary = !total
+    ? '내보낼 페이지를 선택해 주세요.'
+    : `PDF ${total}장 · ${total === 1 ? 'JPG 1장' : `JPG ZIP ${total}장`} · TXT ${recognized ? `${recognized}장` : '없음'}`;
+  return {
+    indices,
+    total,
+    recognized,
+    pageNumbers,
+    orderLabel,
+    ocrCoverage,
+    fileSummary,
+  };
+}
+
+export function describeExportFormats(doc, selectedIndices) {
+  const indices = resolveSelectedIndices(doc, selectedIndices);
+  const selectedPages = indices.map((index) => doc.pages[index]);
+  const sourcePageNumbers = indices.map((index) => index + 1);
+  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages, sourcePageNumbers);
   const partial = recognized > 0 && recognized < total;
   const rangeText = partial ? formatPageRanges(pageNumbers) : '';
   const pdfSuffix = !recognized
@@ -806,13 +896,14 @@ export function describeExportFormats(doc) {
       : partial
         ? `${total}장 중 ${recognized}장 (${rangeText})`
         : `전체 ${total}장 (페이지 번호 포함)`;
+  const allSelected = indices.length === doc.pages.length && indices.every((index, pos) => index === pos);
   return {
     total,
     recognized,
     pageNumbers,
-    pdfA4: `모든 페이지를 A4 세로 크기로${pdfSuffix}`,
-    pdfOriginal: `페이지마다 이미지 크기 사용${pdfSuffix}`,
-    jpg: total === 1 ? '한 장의 이미지' : '페이지 순서대로 담은 ZIP',
+    pdfA4: !total ? '내보낼 페이지를 선택해 주세요' : `${allSelected ? '모든' : '선택한'} 페이지를 A4 세로 크기로${pdfSuffix}`,
+    pdfOriginal: !total ? '내보낼 페이지를 선택해 주세요' : `페이지마다 이미지 크기 사용${pdfSuffix}`,
+    jpg: !total ? '내보낼 페이지를 선택해 주세요' : total === 1 ? '한 장의 이미지' : allSelected ? '페이지 순서대로 담은 ZIP' : '선택한 순서대로 담은 ZIP',
     txt: txtDescription,
   };
 }
@@ -832,13 +923,52 @@ export function formatPdfFontWarning(textReport, totalPages = 1) {
   return `PDF 글꼴이 지원하지 않는 문자(${preview}${extra})${pageInfo}는 검색 레이어에서 제외했어요. ${scope} 원문 전체가 필요하면 텍스트 파일(TXT)로 내보내 주세요.`;
 }
 
-export function openExport(doc) {
-  const summary = describeExportFormats(doc);
+export function openExport(doc, currentPage = null) {
+  const totalPages = doc.pages.length;
+  const rawCurrentIndex = currentPage ? doc.pages.findIndex((item) => item.id === currentPage.id) : 0;
+  const currentIndex = rawCurrentIndex >= 0 ? rawCurrentIndex : 0;
+  let selectedIndices = doc.pages.map((_, index) => index);
+  const summary = describeExportFormats(doc, selectedIndices);
+  const selectionSummary = summarizeExportSelection(doc, selectedIndices);
+  const pageCheckboxes = doc.pages.map((_, index) => `
+    <label class="export-page-chip">
+      <input type="checkbox" data-export-page="${index}" checked>
+      <span>${index + 1}페이지</span>
+    </label>`).join('');
   let url;
   let file;
   const dialog = openDialog('action-dialog', `
-    ${dialogHeader('내보내기', `${summary.total}장 · ${doc.title}`)}
+    ${dialogHeader('내보내기', `${totalPages}장 · ${doc.title}`)}
     <div class="action-body">
+      <section class="export-scope" aria-label="내보낼 페이지 선택">
+        <div class="export-mode-group" role="radiogroup" aria-label="내보내기 범위">
+          <label class="export-mode-option">
+            <input type="radio" name="export-scope" value="all" checked>
+            <span>전체 페이지 (${totalPages}장)</span>
+          </label>
+          <label class="export-mode-option">
+            <input type="radio" name="export-scope" value="current" ${totalPages === 0 ? 'disabled' : ''}>
+            <span>현재 페이지 (${totalPages ? `${currentIndex + 1}페이지` : '없음'})</span>
+          </label>
+          <label class="export-mode-option">
+            <input type="radio" name="export-scope" value="custom" ${totalPages === 0 ? 'disabled' : ''}>
+            <span>직접 선택</span>
+          </label>
+        </div>
+        <div class="export-custom-panel" hidden>
+          <label class="export-range-field">
+            <span>페이지 번호 또는 범위</span>
+            <input type="text" data-export-range value="${totalPages ? `1-${totalPages}` : ''}" placeholder="예: 1, 3-5" aria-label="내보낼 페이지 번호 또는 범위">
+          </label>
+          <p class="export-range-error" role="alert" hidden></p>
+          <div class="export-page-list" role="group" aria-label="페이지별 선택">${pageCheckboxes}</div>
+        </div>
+        <div class="export-selection-summary" aria-live="polite">
+          <p data-summary-order><strong>선택 순서</strong><span>${escape(selectionSummary.orderLabel)}</span></p>
+          <p data-summary-ocr><strong>문자 인식</strong><span>${escape(selectionSummary.ocrCoverage)}</span></p>
+          <p data-summary-files><strong>내보내기 요약</strong><span>${escape(selectionSummary.fileSummary)}</span></p>
+        </div>
+      </section>
       <div class="export-formats">
         <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>${summary.pdfA4}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>${summary.pdfOriginal}</small></span>${icon('chevron')}</button>
@@ -859,12 +989,115 @@ export function openExport(doc) {
   const share = ready.querySelector('[data-share]');
   const status = dialog.querySelector('.inline-message');
   const progress = dialog.querySelector('.export-progress');
-  const formats = [...dialog.querySelectorAll('[data-format]:not(:disabled)')];
+  const formats = [...dialog.querySelectorAll('[data-format]')];
+  const scopeRadios = [...dialog.querySelectorAll('input[name="export-scope"]')];
+  const customPanel = dialog.querySelector('.export-custom-panel');
+  const rangeInput = dialog.querySelector('[data-export-range]');
+  const rangeError = dialog.querySelector('.export-range-error');
+  const pageInputs = [...dialog.querySelectorAll('[data-export-page]')];
+  const summaryOrder = dialog.querySelector('[data-summary-order] span');
+  const summaryOcr = dialog.querySelector('[data-summary-ocr] span');
+  const summaryFiles = dialog.querySelector('[data-summary-files] span');
   const pdfResourceStatus = dialog.querySelector('[data-pdf-resource-status]');
   const preparePdfButton = dialog.querySelector('[data-prepare-pdf]');
-  const hasSearchableText = summary.recognized > 0;
+  let hasSearchableText = summary.recognized > 0;
   let pdfResourceState = 'checking';
   let pdfResourceRequest = 0;
+
+  function clearReady() {
+    if (url) {
+      URL.revokeObjectURL(url);
+      url = undefined;
+    }
+    file = undefined;
+    ready.hidden = true;
+    anchor.removeAttribute('href');
+    anchor.removeAttribute('download');
+    share.hidden = true;
+    status.textContent = '';
+  }
+
+  function syncSelectionUi(errorMessage = '') {
+    const nextFormats = describeExportFormats(doc, selectedIndices);
+    const nextSummary = summarizeExportSelection(doc, selectedIndices);
+    hasSearchableText = nextFormats.recognized > 0;
+    summaryOrder.textContent = nextSummary.orderLabel;
+    summaryOcr.textContent = nextSummary.ocrCoverage;
+    summaryFiles.textContent = nextSummary.fileSummary;
+    if (rangeError) {
+      rangeError.textContent = errorMessage;
+      rangeError.hidden = !errorMessage;
+    }
+    const descriptions = {
+      pdf: nextFormats.pdfA4,
+      'pdf-original': nextFormats.pdfOriginal,
+      jpg: nextFormats.jpg,
+      txt: nextFormats.txt,
+    };
+    const busy = dialog.hasAttribute('aria-busy');
+    for (const radio of scopeRadios) radio.disabled = busy;
+    if (rangeInput) rangeInput.disabled = busy;
+    for (const input of pageInputs) input.disabled = busy;
+    for (const button of formats) {
+      const format = button.dataset.format;
+      const small = button.querySelector('small');
+      if (small && format in descriptions) small.textContent = descriptions[format];
+      const unavailable = selectedIndices.length === 0 || (format === 'txt' && nextFormats.recognized === 0);
+      button.disabled = busy || unavailable;
+    }
+    applyPdfResourceState();
+  }
+
+  function syncCheckboxesFromIndices() {
+    const selectedSet = new Set(selectedIndices);
+    for (const input of pageInputs) {
+      input.checked = selectedSet.has(Number(input.dataset.exportPage));
+    }
+  }
+
+  for (const radio of scopeRadios) {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      clearReady();
+      customPanel.hidden = radio.value !== 'custom';
+      if (radio.value === 'all') {
+        selectedIndices = doc.pages.map((_, index) => index);
+        if (rangeInput) rangeInput.value = totalPages ? `1-${totalPages}` : '';
+        syncCheckboxesFromIndices();
+        syncSelectionUi();
+      } else if (radio.value === 'current') {
+        selectedIndices = totalPages ? [currentIndex] : [];
+        if (rangeInput) rangeInput.value = totalPages ? String(currentIndex + 1) : '';
+        syncCheckboxesFromIndices();
+        syncSelectionUi();
+      } else {
+        const parsed = parsePageSelectionInput(rangeInput?.value ?? '', totalPages);
+        selectedIndices = parsed.indices;
+        syncCheckboxesFromIndices();
+        syncSelectionUi(parsed.error);
+      }
+    });
+  }
+
+  rangeInput?.addEventListener('input', () => {
+    clearReady();
+    const parsed = parsePageSelectionInput(rangeInput.value, totalPages);
+    selectedIndices = parsed.indices;
+    syncCheckboxesFromIndices();
+    syncSelectionUi(parsed.error);
+  });
+
+  for (const input of pageInputs) {
+    input.addEventListener('change', () => {
+      clearReady();
+      const pageIndex = Number(input.dataset.exportPage);
+      selectedIndices = updatePageSelectionOrder(selectedIndices, pageIndex, input.checked);
+      if (rangeInput) {
+        rangeInput.value = selectedIndices.map((index) => index + 1).join(', ');
+      }
+      syncSelectionUi(selectedIndices.length ? '' : '내보낼 페이지를 1장 이상 선택해 주세요.');
+    });
+  }
 
   function applyPdfResourceState(progressData) {
     if (!pdfResourceStatus || !preparePdfButton) return;
@@ -914,8 +1147,7 @@ export function openExport(doc) {
     ready.hidden = true;
     if (url) { URL.revokeObjectURL(url); url = undefined; }
     setBusy(dialog, true);
-    formats.forEach((item) => { item.disabled = true; });
-    applyPdfResourceState();
+    syncSelectionUi();
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
     try {
@@ -923,7 +1155,7 @@ export function openExport(doc) {
       if (!dialog.open) return;
       const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
         if (dialog.open) progress.textContent = `${completed}/${total}장`;
-      });
+      }, { pageIndices: selectedIndices });
       if (!dialog.open) return;
       url = URL.createObjectURL(blob);
       file = prepareShareFile(blob, filename);
@@ -933,7 +1165,7 @@ export function openExport(doc) {
       ready.querySelector('.filename').textContent = filename;
       share.hidden = !canShare;
       ready.hidden = false;
-      const fontWarning = formatPdfFontWarning(textReport, doc.pages.length);
+      const fontWarning = formatPdfFontWarning(textReport, selectedIndices.length);
       status.textContent = fontWarning
         ? `파일을 준비했어요. ${fontWarning}`
         : canShare
@@ -946,9 +1178,8 @@ export function openExport(doc) {
       status.textContent = message(error, '파일을 만들지 못했어요.');
     } finally {
       progress.textContent = '';
-      formats.forEach((item) => { item.disabled = false; });
       setBusy(dialog, false);
-      applyPdfResourceState();
+      syncSelectionUi();
       finishFocus?.(focusTarget);
     }
   });
