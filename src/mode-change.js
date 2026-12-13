@@ -1,4 +1,4 @@
-import { isEditedOcr, preservedEditedOcr } from './actions.js';
+import { isEditedOcr, preservedEditedOcr, preservedOcrWithoutLines } from './actions.js';
 
 function pageList(numbers) {
   return numbers.map((number) => `${number}페이지`).join(', ');
@@ -12,7 +12,9 @@ function mergePreservedEntries(entries, savedAt) {
   if (entries.length === 0) return null;
   if (entries.length === 1) {
     const [only] = entries;
-    return only.isCurrent ? preservedEditedOcr(only.ocr, 'edit', savedAt) : { ...only.preserved };
+    return only.isCurrent
+      ? preservedOcrWithoutLines(preservedEditedOcr(only.ocr, 'edit', savedAt))
+      : preservedOcrWithoutLines(only.preserved);
   }
   const hasCurrent = entries.some((entry) => entry.isCurrent);
   const reasons = new Set(entries.map((entry) => entry.reason).filter(Boolean));
