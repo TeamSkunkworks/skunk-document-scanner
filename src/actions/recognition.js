@@ -1,0 +1,616 @@
+import { dialogHeader, icon, message, openDialog, setBusy } from '../ui.js';
+import { applyOcrPatch, isEditedOcr, preservedEditedOcr, savedTextStatus } from './ocr-state.js';
+import {
+  OCR_RESOURCE_LABELS,
+  describeOcrResourceStatus,
+  focusOptionalResourceStatus,
+  ocrResourceGroups,
+  prepareOptionalResources,
+  queryOptionalResources,
+  restoreOptionalResourceFocus,
+} from './optional-resources.js';
+import { formatPageRanges } from './export.js';
+
+export function openRecognition({ doc, page, save, onSaved }) {
+  let updated = false;
+  const pagesById = new Map(doc.pages.map((item) => [item.id, item]));
+  const docIndexById = new Map(doc.pages.map((item, index) => [item.id, index + 1]));
+  let livePage = pagesById.get(page.id);
+  let activeController = null;
+  let pendingSession = null;
+  const dialog = openDialog('action-dialog ocr-dialog', `
+    ${dialogHeader('문자 인식', '사진의 글자를 기기에서 읽어 텍스트로 변환합니다.')}
+    <form class="action-body" data-recognize>
+      <div class="form-columns">
+        <label class="field">언어<select name="language"><option value="kor+eng">한국어 + 영어</option><option value="kor">한국어</option><option value="eng">영어</option></select></label>
+        <label class="field">범위<select name="scope"><option value="current">현재 페이지</option>${doc.pages.length > 1 ? '<option value="all">모든 페이지 (다시 인식)</option>' : ''}</select></label>
+      </div>
+      <section class="resource-panel" aria-label="인식 모델 오프라인 준비">
+        <p aria-live="polite" tabindex="-1" data-ocr-resource-status>인식 모델의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <button type="button" class="button secondary" data-prepare-ocr hidden>${icon('download')}선택한 언어 모델 오프라인으로 준비</button>
+      </section>
+      <div class="ocr-run-actions">
+        <button type="submit" class="button primary">${icon('text')}문자 인식 시작</button>
+        <button type="button" class="button secondary" data-ocr-cancel hidden>인식 중단</button>
+      </div>
+      <div class="ocr-guard" data-overwrite-confirm hidden>
+        <p data-confirm-message></p>
+        <div class="actions-row">
+          <button type="button" class="button primary" data-ocr-skip-edited hidden>교정본 제외하고 인식</button>
+          <button type="button" class="button secondary" data-ocr-replace-edited>교체하고 다시 인식</button>
+          <button type="button" class="button quiet" data-ocr-cancel-confirm>취소</button>
+        </div>
+      </div>
+      <div class="ocr-guard" data-ocr-recovery hidden>
+        <p data-ocr-recovery-summary></p>
+        <div class="actions-row">
+          <button type="button" class="button primary" data-ocr-resume hidden>남은 페이지 이어서 인식</button>
+          <button type="button" class="button secondary" data-ocr-apply-partial hidden>완료한 결과 적용</button>
+        </div>
+      </div>
+      <progress max="1" value="0" aria-label="문자 인식 진행률" hidden></progress>
+      <p class="inline-message" role="status"></p>
+      <label class="field">현재 페이지 텍스트<textarea rows="6" placeholder="문자 인식 결과가 여기에 표시됩니다."></textarea></label>
+      <div class="actions-row"><button type="button" class="button secondary" data-copy>${icon('copy')}복사</button>
+        <button type="button" class="button secondary" data-text-save>텍스트 저장</button>
+        <button type="button" class="button quiet" data-text-discard hidden>수정 취소</button></div>
+      <section class="preserved-ocr" data-preserved-panel hidden aria-labelledby="preserved-ocr-title">
+        <div class="preserved-ocr-header">
+          <strong id="preserved-ocr-title">보존된 교정 텍스트</strong>
+          <p data-preserved-note></p>
+        </div>
+        <pre class="preserved-ocr-text" data-preserved-text></pre>
+        <div class="actions-row">
+          <button type="button" class="button secondary" data-restore-preserved>교정본 복구</button>
+          <button type="button" class="button quiet" data-dismiss-preserved>보관본 삭제</button>
+        </div>
+      </section>
+    </form>`, () => {
+    activeController?.abort();
+    if (updated) onSaved();
+  });
+
+  const form = dialog.querySelector('form');
+  const submitButton = form.querySelector('button[type="submit"]');
+  const cancelOcrButton = dialog.querySelector('[data-ocr-cancel]');
+  const confirmPanel = dialog.querySelector('[data-overwrite-confirm]');
+  const confirmMessage = dialog.querySelector('[data-confirm-message]');
+  const skipEditedButton = dialog.querySelector('[data-ocr-skip-edited]');
+  const replaceEditedButton = dialog.querySelector('[data-ocr-replace-edited]');
+  const cancelConfirmButton = dialog.querySelector('[data-ocr-cancel-confirm]');
+  const recoveryPanel = dialog.querySelector('[data-ocr-recovery]');
+  const recoverySummary = dialog.querySelector('[data-ocr-recovery-summary]');
+  const resumeButton = dialog.querySelector('[data-ocr-resume]');
+  const applyPartialButton = dialog.querySelector('[data-ocr-apply-partial]');
+  const progress = dialog.querySelector('progress');
+  const status = dialog.querySelector('.inline-message');
+  const textarea = dialog.querySelector('textarea');
+  const saveButton = dialog.querySelector('[data-text-save]');
+  const discard = dialog.querySelector('[data-text-discard]');
+  const copy = dialog.querySelector('[data-copy]');
+  const preservedPanel = dialog.querySelector('[data-preserved-panel]');
+  const preservedNote = dialog.querySelector('[data-preserved-note]');
+  const preservedText = dialog.querySelector('[data-preserved-text]');
+  const restoreButton = dialog.querySelector('[data-restore-preserved]');
+  const dismissButton = dialog.querySelector('[data-dismiss-preserved]');
+  textarea.value = livePage.ocr?.text ?? '';
+  let text = textarea.value.trim();
+  const hasDraft = () => textarea.value.trim() !== text;
+  const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
+  const prepareOcrButton = dialog.querySelector('[data-prepare-ocr]');
+  let ocrResourceState = 'checking';
+  let ocrResourceRequest = 0;
+
+  function sync(busy = false) {
+    setBusy(dialog, busy);
+    for (const control of form.elements) control.disabled = busy;
+    const running = Boolean(activeController);
+    cancelOcrButton.hidden = !running;
+    cancelOcrButton.disabled = !running || activeController.signal.aborted;
+    const dirty = hasDraft();
+    saveButton.disabled = busy || !dirty;
+    discard.hidden = !dirty;
+    copy.disabled = busy || !textarea.value.trim();
+    restoreButton.disabled = busy || dirty;
+    applyPartialButton.disabled = busy || dirty;
+    resumeButton.disabled = busy || dirty;
+    applyOcrResourceState();
+  }
+
+  function applyOcrResourceState(progressData) {
+    if (!ocrResourceStatus || !prepareOcrButton) return;
+    const language = form.elements.language.value;
+    if (ocrResourceState === 'preparing') {
+      const progressText = progressData && progressData.total ? ` ${progressData.completed}/${progressData.total}` : '';
+      ocrResourceStatus.textContent = `${OCR_RESOURCE_LABELS[language] ?? '선택한 언어'} 인식 모델을 내려받는 중이에요.${progressText ? ` (${progressText.trim()})` : ''} 창을 닫지 마세요.`;
+    } else if (ocrResourceState === 'checking') {
+      ocrResourceStatus.textContent = '인식 모델의 오프라인 준비 상태를 확인하는 중이에요…';
+    } else {
+      ocrResourceStatus.textContent = describeOcrResourceStatus(language, ocrResourceState, navigator.onLine);
+    }
+    const showButton = ocrResourceState === 'missing' || ocrResourceState === 'error';
+    prepareOcrButton.hidden = !showButton;
+    prepareOcrButton.disabled = dialog.hasAttribute('aria-busy') || !showButton || !navigator.onLine;
+  }
+
+  async function refreshOcrResourceStatus() {
+    const request = ++ocrResourceRequest;
+    const groups = ocrResourceGroups(form.elements.language.value);
+    ocrResourceState = 'checking';
+    applyOcrResourceState();
+    const result = await queryOptionalResources(groups).catch(() => ({ state: 'unavailable' }));
+    if (request !== ocrResourceRequest || !dialog.isConnected) return;
+    ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'missing';
+    applyOcrResourceState();
+  }
+
+  prepareOcrButton.addEventListener('click', async () => {
+    if (dialog.hasAttribute('aria-busy') || ocrResourceState === 'preparing') return;
+    const request = ++ocrResourceRequest;
+    const groups = ocrResourceGroups(form.elements.language.value);
+    const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
+    ocrResourceState = 'preparing';
+    applyOcrResourceState();
+    const result = await prepareOptionalResources(groups, (progressData) => {
+      if (request === ocrResourceRequest) applyOcrResourceState(progressData);
+    }).catch(() => ({ state: 'error' }));
+    if (request !== ocrResourceRequest || !dialog.isConnected) return;
+    ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
+    sync();
+    if (ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
+    else if (ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
+  });
+
+  function clearConfirm() {
+    confirmPanel.hidden = true;
+    confirmMessage.textContent = '';
+  }
+
+  function syncRecoveryPanel() {
+    if (!pendingSession || pendingSession.resultsByPageId.size === 0) {
+      recoveryPanel.hidden = true;
+      recoverySummary.textContent = '';
+      resumeButton.hidden = true;
+      applyPartialButton.hidden = true;
+      return;
+    }
+    const completedPages = pendingSession.pages.filter((item) => pendingSession.resultsByPageId.has(item.id));
+    const unappliedPages = completedPages.filter((item) => !pendingSession.appliedIds.has(item.id));
+    const remainingPages = pendingSession.pages.filter((item) => !pendingSession.resultsByPageId.has(item.id));
+    if (!remainingPages.length && !unappliedPages.length) {
+      recoveryPanel.hidden = true;
+      recoverySummary.textContent = '';
+      resumeButton.hidden = true;
+      applyPartialButton.hidden = true;
+      return;
+    }
+    const completedRange = formatPageRanges(completedPages.map((item) => docIndexById.get(item.id)).filter(Boolean));
+    const failedNumber = pendingSession.failedPageId ? docIndexById.get(pendingSession.failedPageId) : null;
+    if (pendingSession.outcome === 'applied') {
+      recoverySummary.textContent = `${completedRange} 결과를 적용했어요. 남은 ${remainingPages.length}장을 이어서 인식할 수 있어요.`;
+    } else if (pendingSession.outcome === 'save-error') {
+      recoverySummary.textContent = remainingPages.length === 0
+        ? `총 ${pendingSession.pages.length}장 중 ${completedRange} 인식 완료, 저장 실패`
+        : `총 ${pendingSession.pages.length}장 중 ${completedRange} 완료, 결과 저장 실패`;
+    } else if (pendingSession.outcome === 'aborted') {
+      recoverySummary.textContent = `총 ${pendingSession.pages.length}장 중 ${completedRange} 완료, ${failedNumber ? `${failedNumber}페이지에서 ` : ''}중단됨`;
+    } else {
+      recoverySummary.textContent = `총 ${pendingSession.pages.length}장 중 ${completedRange} 완료, ${failedNumber ? `${failedNumber}페이지에서 ` : ''}실패함`;
+    }
+    resumeButton.hidden = remainingPages.length === 0;
+    resumeButton.textContent = `남은 ${remainingPages.length}장 이어서 인식`;
+    applyPartialButton.hidden = unappliedPages.length === 0;
+    applyPartialButton.textContent = `완료한 ${unappliedPages.length}장 적용`;
+    recoveryPanel.hidden = false;
+  }
+
+  function clearRecovery() {
+    pendingSession = null;
+    syncRecoveryPanel();
+  }
+
+  function syncPreservedPanel() {
+    const preserved = livePage.preservedOcr;
+    preservedPanel.hidden = !preserved;
+    if (!preserved) {
+      preservedNote.textContent = '';
+      preservedText.textContent = '';
+      return;
+    }
+    if (preserved.reason === 'mixed') {
+      preservedNote.textContent = '이전 작업에서 보관해 둔 교정본들을 합친 내용입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.';
+    } else {
+      const action = preserved.reason === 'edit' ? '이미지를 보정하기'
+        : preserved.reason === 'restore' ? '다른 교정본을 복구하기' : '다시 인식하기';
+      preservedNote.textContent = `${action} 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.`;
+    }
+    preservedText.textContent = preserved.text || '텍스트를 비운 교정본입니다.';
+  }
+
+  function targetPages() {
+    const list = form.elements.scope.value === 'all' ? doc.pages : [page];
+    return list.map((item) => pagesById.get(item.id));
+  }
+
+  function showConfirm(scope, editedCount, uneditedCount) {
+    const hasMixedTargets = scope === 'all' && uneditedCount > 0;
+    skipEditedButton.hidden = !hasMixedTargets;
+    replaceEditedButton.textContent = hasMixedTargets ? '교정본도 교체' : '교체하고 다시 인식';
+    replaceEditedButton.className = hasMixedTargets ? 'button secondary' : 'button primary';
+    confirmMessage.textContent = hasMixedTargets
+      ? `저장한 교정본이 있는 페이지가 ${editedCount}장 있어요. 교정본을 유지한 채 나머지 ${uneditedCount}장만 인식할까요?`
+      : scope === 'all'
+        ? `선택한 ${editedCount}장에 모두 저장한 교정본이 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 따로 보관됩니다.`
+        : '현재 페이지에 저장한 교정본이 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 아래에 따로 보관됩니다.';
+    confirmPanel.hidden = false;
+    (hasMixedTargets ? skipEditedButton : replaceEditedButton).focus();
+  }
+
+  async function applySave(updates) {
+    await save(updates);
+    updated = true;
+    for (const [id, patch] of updates) {
+      const existing = pagesById.get(id);
+      if (existing) pagesById.set(id, applyOcrPatch(existing, patch));
+    }
+    livePage = pagesById.get(page.id);
+  }
+
+  async function commitOcrResults(targetList, resultsMap) {
+    const updates = new Map();
+    let keptEmptyCount = 0;
+    let replacedEditedCount = 0;
+    let anyRecognized = false;
+    for (const item of targetList) {
+      const prev = pagesById.get(item.id);
+      const result = resultsMap.get(item.id);
+      if (!prev || !result) continue;
+      const hasText = Boolean(result.text.trim());
+      if (hasText) anyRecognized = true;
+      if (isEditedOcr(prev.ocr)) {
+        if (!hasText) {
+          keptEmptyCount += 1;
+          continue;
+        }
+        replacedEditedCount += 1;
+        updates.set(prev.id, {
+          ocr: { ...result, edited: false },
+          preservedOcr: preservedEditedOcr(prev.ocr, 'recognize'),
+        });
+      } else {
+        updates.set(prev.id, { ocr: { ...result, edited: false } });
+      }
+    }
+    if (updates.size > 0) await applySave(updates);
+    textarea.value = livePage.ocr?.text ?? '';
+    text = textarea.value.trim();
+    syncPreservedPanel();
+    return { keptEmptyCount, replacedEditedCount, anyRecognized };
+  }
+
+  function completionMessage(session, summary) {
+    const keptEmptyCount = (session.keptEmptyCount ?? 0) + summary.keptEmptyCount;
+    const replacedEditedCount = (session.replacedEditedCount ?? 0) + summary.replacedEditedCount;
+    const anyRecognized = session.pages.some((item) => Boolean(session.resultsByPageId.get(item.id)?.text?.trim()));
+    if (keptEmptyCount > 0) {
+      return anyRecognized
+        ? '문자 인식을 완료했어요. 글자가 없는 페이지의 교정 텍스트는 유지했어요.'
+        : '읽을 수 있는 글자가 없어 저장한 교정 텍스트를 유지했어요.';
+    }
+    if (session.skippedCount > 0) {
+      return anyRecognized
+        ? `교정본 ${session.skippedCount}장을 제외하고 문자 인식을 완료했어요.`
+        : `교정본 ${session.skippedCount}장을 유지했어요. 나머지 페이지에서 읽을 수 있는 글자가 없어요.`;
+    }
+    if (replacedEditedCount > 0) {
+      return '문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.';
+    }
+    return anyRecognized
+      ? '문자 인식을 완료했어요.'
+      : '읽을 수 있는 글자가 없어요. 더 선명한 사진으로 다시 스캔해 주세요.';
+  }
+
+  function failureMessageWithCompleted(session, failedTarget, aborted, error) {
+    const completedNumbers = session.pages
+      .filter((item) => session.resultsByPageId.has(item.id))
+      .map((item) => docIndexById.get(item.id))
+      .filter(Boolean);
+    const completedRange = formatPageRanges(completedNumbers);
+    const failedNumber = failedTarget ? docIndexById.get(failedTarget.id) : null;
+    const remainingCount = session.pages.filter((item) => !session.resultsByPageId.has(item.id)).length;
+    const failedLabel = failedNumber ? `${failedNumber}페이지에서` : '중간에';
+    if (aborted) {
+      return `총 ${session.pages.length}장 중 ${completedRange} 인식을 완료했고, ${failedLabel} 중단됐어요. 완료한 결과를 적용하거나 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`;
+    }
+    const detail = message(error, '문자 인식을 완료하지 못했어요.');
+    return `총 ${session.pages.length}장 중 ${completedRange} 인식을 완료했고, ${failedLabel} 실패했어요. (${detail})`;
+  }
+
+  function failureMessageWithoutCompleted(session, failedTarget, aborted, error) {
+    const failedNumber = failedTarget ? docIndexById.get(failedTarget.id) : null;
+    if (aborted) {
+      return session.pages.length > 1 && failedNumber
+        ? `총 ${session.pages.length}장 중 ${failedNumber}페이지에서 문자 인식을 중단했어요.`
+        : '문자 인식을 중단했어요.';
+    }
+    const detail = message(error, '문자 인식을 완료하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    if (session.pages.length > 1 && failedNumber) {
+      return `총 ${session.pages.length}장 중 ${failedNumber}페이지에서 실패했어요. (${detail})`;
+    }
+    return detail;
+  }
+
+  function abortActiveRecognition() {
+    if (!activeController || activeController.signal.aborted) return;
+    activeController.abort();
+    cancelOcrButton.disabled = true;
+    status.textContent = '문자 인식을 중단하는 중…';
+  }
+
+  async function executeRecognitionSession() {
+    const session = pendingSession;
+    if (!session) return;
+    const remainingPages = session.pages.filter((item) => !session.resultsByPageId.has(item.id));
+    if (!remainingPages.length) return;
+    const completedBefore = session.resultsByPageId.size;
+    const totalSessionPages = session.pages.length;
+    const controller = new AbortController();
+    activeController = controller;
+    clearConfirm();
+    recoveryPanel.hidden = true;
+    sync(true);
+    cancelOcrButton.focus({ preventScroll: true });
+    progress.hidden = false;
+    progress.value = completedBefore / totalSessionPages;
+    status.textContent = completedBefore > 0 ? '남은 페이지 문자를 인식하는 중…' : '문자 인식기를 여는 중…';
+    let completedInRun = 0;
+    let recognitionCompleted = false;
+    try {
+      const { recognizePages } = await import('../output.js');
+      if (controller.signal.aborted) throw new DOMException('문자 인식을 중단했어요.', 'AbortError');
+      await recognizePages(
+        remainingPages.map((item) => item.image),
+        session.language,
+        (value) => {
+          const overall = (completedBefore + value * remainingPages.length) / totalSessionPages;
+          progress.value = overall;
+          status.textContent = `글자를 읽는 중… ${Math.round(overall * 100)}%`;
+        },
+        (index, pageResult) => {
+          const target = remainingPages[index];
+          if (target) {
+            session.resultsByPageId.set(target.id, pageResult);
+            completedInRun = index + 1;
+          }
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) throw new DOMException('문자 인식을 중단했어요.', 'AbortError');
+      if (!dialog.open) return;
+      recognitionCompleted = true;
+      activeController = null;
+      sync(true);
+      status.textContent = '인식 결과를 저장하는 중…';
+      const unappliedPages = session.pages.filter((item) => !session.appliedIds.has(item.id));
+      const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
+      pendingSession = null;
+      status.textContent = completionMessage(session, summary);
+    } catch (error) {
+      if (!dialog.open) return;
+      if (recognitionCompleted) {
+        session.failedPageId = null;
+        session.outcome = 'save-error';
+        status.textContent = '인식은 완료했지만 저장하지 못했어요. 완료한 결과를 적용하거나 다시 저장해 주세요.';
+      } else {
+        const aborted = error?.name === 'AbortError' || controller.signal.aborted;
+        const failedTarget = remainingPages[completedInRun] ?? remainingPages[0];
+        session.failedPageId = failedTarget?.id ?? null;
+        session.outcome = aborted ? 'aborted' : 'error';
+        if (session.resultsByPageId.size === 0) {
+          pendingSession = null;
+          status.textContent = failureMessageWithoutCompleted(session, failedTarget, aborted, error);
+        } else {
+          status.textContent = failureMessageWithCompleted(session, failedTarget, aborted, error);
+        }
+      }
+    } finally {
+      const focusCancel = document.activeElement === cancelOcrButton || document.activeElement === document.body;
+      activeController = null;
+      progress.hidden = true;
+      syncRecoveryPanel();
+      sync();
+      if (dialog.open && focusCancel) {
+        const nextFocus = !resumeButton.hidden && !resumeButton.disabled
+          ? resumeButton
+          : !applyPartialButton.hidden && !applyPartialButton.disabled
+            ? applyPartialButton
+            : submitButton;
+        nextFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function runRecognition(skipEdited) {
+    if (dialog.hasAttribute('aria-busy')) return;
+    if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
+    clearConfirm();
+    const language = form.elements.language.value;
+    const scope = form.elements.scope.value;
+    const targets = targetPages();
+    const pages = skipEdited ? targets.filter((item) => !isEditedOcr(item.ocr)) : targets;
+    if (!pages.length) return;
+    pendingSession = {
+      language,
+      scope,
+      skipEdited,
+      skippedCount: targets.length - pages.length,
+      pages,
+      resultsByPageId: new Map(),
+      appliedIds: new Set(),
+      keptEmptyCount: 0,
+      replacedEditedCount: 0,
+      failedPageId: null,
+      outcome: null,
+    };
+    await executeRecognitionSession();
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (dialog.hasAttribute('aria-busy')) return;
+    if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
+    const scope = form.elements.scope.value;
+    const targets = targetPages();
+    const editedTargets = targets.filter((item) => isEditedOcr(item.ocr));
+    if (editedTargets.length > 0) {
+      showConfirm(scope, editedTargets.length, targets.length - editedTargets.length);
+      return;
+    }
+    await runRecognition(false);
+  });
+
+  cancelOcrButton.addEventListener('click', abortActiveRecognition);
+  resumeButton.addEventListener('click', async () => {
+    if (dialog.hasAttribute('aria-busy') || !pendingSession || hasDraft()) return;
+    await executeRecognitionSession();
+  });
+  applyPartialButton.addEventListener('click', async () => {
+    if (dialog.hasAttribute('aria-busy') || !pendingSession || hasDraft()) return;
+    const session = pendingSession;
+    const unappliedPages = session.pages.filter((item) => session.resultsByPageId.has(item.id) && !session.appliedIds.has(item.id));
+    if (!unappliedPages.length) return;
+    sync(true);
+    try {
+      const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
+      for (const item of unappliedPages) session.appliedIds.add(item.id);
+      session.keptEmptyCount += summary.keptEmptyCount;
+      session.replacedEditedCount += summary.replacedEditedCount;
+      const remainingCount = session.pages.filter((item) => !session.resultsByPageId.has(item.id)).length;
+      if (remainingCount === 0) {
+        pendingSession = null;
+        status.textContent = completionMessage(session, summary);
+      } else {
+        session.outcome = 'applied';
+        const appliedRange = formatPageRanges(unappliedPages.map((item) => docIndexById.get(item.id)).filter(Boolean));
+        status.textContent = summary.keptEmptyCount > 0
+          ? `완료한 ${appliedRange} 결과를 적용했어요. 글자가 없는 페이지의 교정 텍스트는 유지했고, 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`
+          : `완료한 ${appliedRange} 결과를 적용했어요. 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`;
+      }
+    } catch (error) {
+      session.failedPageId = null;
+      session.outcome = 'save-error';
+      status.textContent = message(error, '완료한 결과를 저장하지 못했어요.');
+    } finally {
+      syncRecoveryPanel();
+      sync();
+      if (dialog.open && !resumeButton.hidden && !resumeButton.disabled) {
+        resumeButton.focus({ preventScroll: true });
+      }
+    }
+  });
+  skipEditedButton.addEventListener('click', () => runRecognition(true));
+  replaceEditedButton.addEventListener('click', () => runRecognition(false));
+  cancelConfirmButton.addEventListener('click', () => {
+    clearConfirm();
+    status.textContent = '문자 인식을 취소했어요.';
+    submitButton.focus();
+  });
+  form.elements.scope.addEventListener('change', () => {
+    clearConfirm();
+    clearRecovery();
+  });
+  form.elements.language.addEventListener('change', () => {
+    clearConfirm();
+    clearRecovery();
+    void refreshOcrResourceStatus();
+  });
+  textarea.addEventListener('input', () => {
+    clearConfirm();
+    sync();
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (activeController) {
+      event.preventDefault();
+      abortActiveRecognition();
+      return;
+    }
+    if (event.defaultPrevented || !hasDraft()) return;
+    event.preventDefault();
+    status.textContent = '닫으려면 수정한 텍스트를 저장하거나 수정을 취소해 주세요.';
+    textarea.focus();
+  });
+  discard.addEventListener('click', () => {
+    clearConfirm();
+    textarea.value = text;
+    status.textContent = '저장된 텍스트로 되돌렸어요.';
+    sync();
+  });
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(textarea.value);
+      status.textContent = '텍스트를 복사했어요.';
+    } catch {
+      textarea.focus();
+      textarea.select();
+      status.textContent = '클립보드에 접근하지 못했어요. 선택한 텍스트를 복사해 주세요.';
+    }
+  });
+  saveButton.addEventListener('click', async () => {
+    const next = textarea.value.trim();
+    sync(true);
+    try {
+      const { alignEditedLines } = await import('../output.js');
+      const aligned = alignEditedLines(livePage.ocr?.lines, next);
+      await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]));
+      text = next;
+      textarea.value = text;
+      clearConfirm();
+      syncPreservedPanel();
+      status.textContent = savedTextStatus(aligned.placement, next, '텍스트를 저장했어요.');
+    } catch (error) {
+      status.textContent = message(error, '텍스트를 저장하지 못했어요.');
+    } finally {
+      sync();
+    }
+  });
+  restoreButton.addEventListener('click', async () => {
+    const preserved = livePage.preservedOcr;
+    if (!preserved || hasDraft() || dialog.hasAttribute('aria-busy')) return;
+    sync(true);
+    try {
+      const current = livePage.ocr;
+      const restored = preserved.text ?? '';
+      const { alignEditedLines } = await import('../output.js');
+      const aligned = alignEditedLines(preserved.lines, restored);
+      await applySave(new Map([[page.id, {
+        ocr: { text: restored, lines: aligned.lines, edited: true },
+        preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore') : null,
+      }]]));
+      textarea.value = preserved.text;
+      text = textarea.value.trim();
+      clearConfirm();
+      syncPreservedPanel();
+      status.textContent = savedTextStatus(aligned.placement, restored, '보존된 교정 텍스트를 복구했어요.');
+    } catch (error) {
+      status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
+    } finally {
+      sync();
+    }
+  });
+  dismissButton.addEventListener('click', async () => {
+    if (!livePage.preservedOcr || dialog.hasAttribute('aria-busy')) return;
+    sync(true);
+    try {
+      await applySave(new Map([[page.id, { preservedOcr: null }]]));
+      syncPreservedPanel();
+      status.textContent = '보관된 교정 텍스트를 삭제했어요.';
+    } catch (error) {
+      status.textContent = message(error, '보관된 교정 텍스트를 삭제하지 못했어요.');
+    } finally {
+      sync();
+    }
+  });
+  syncPreservedPanel();
+  sync();
+  void refreshOcrResourceStatus();
+}
