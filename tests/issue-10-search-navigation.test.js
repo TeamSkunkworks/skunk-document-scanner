@@ -132,6 +132,7 @@ test('search excerpts open the matched page for new and legacy summaries', { tim
 
   await modernHit.click();
   await page.getByRole('heading', { name: '새 요약 문서', exact: true }).waitFor();
+  assert.equal(await page.locator('#toast').isVisible(), false);
   assert.equal(await page.locator('.page-counter').textContent(), '2 / 2');
   assert.equal(await page.locator('.page-row').nth(1).getAttribute('aria-current'), 'true');
 
@@ -140,7 +141,50 @@ test('search excerpts open the matched page for new and legacy summaries', { tim
   await legacyCard.getByRole('button', { name: /2페이지/ }).waitFor();
   await legacyCard.getByRole('button', { name: /2페이지/ }).click();
   await page.getByRole('heading', { name: '레거시 문서', exact: true }).waitFor();
+  assert.equal(await page.locator('#toast').isVisible(), false);
   assert.equal(await page.locator('.page-counter').textContent(), '2 / 3');
   assert.equal(await page.locator('.page-row').nth(1).getAttribute('aria-current'), 'true');
   assert.deepEqual(errors, []);
+});
+
+test('missing document links explain local availability while the library remains usable', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  const notice = page.locator('#toast');
+  const expectedNotice = '요청한 문서를 찾을 수 없어요. 이 브라우저의 이 사이트에 저장된 문서만 링크로 열 수 있어요.';
+
+  await page.goto(`${origin}/#doc=missing`);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await notice.waitFor({ state: 'visible' });
+  assert.equal(await notice.textContent(), expectedNotice);
+  assert.equal(new URL(page.url()).hash, '');
+
+  await seedSearchLibrary(page);
+  await page.goto(`${origin}/?library=populated#doc=deleted`);
+  const card = page.locator('.document-card', { hasText: '새 요약 문서' });
+  await card.waitFor();
+  await notice.waitFor({ state: 'visible' });
+  assert.equal(await notice.textContent(), expectedNotice);
+  assert.equal(new URL(page.url()).hash, '');
+  await page.getByRole('searchbox').fill('새 요약');
+  await card.locator('.document-card-open').click();
+  await page.getByRole('heading', { name: '새 요약 문서', exact: true }).waitFor();
+
+  await page.goto(`${origin}/?direct=1#doc=modern-doc`);
+  await page.getByRole('heading', { name: '새 요약 문서', exact: true }).waitFor();
+  assert.equal(await notice.isVisible(), false);
+  await page.locator('.back-link').click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+  assert.equal(await notice.isVisible(), false);
+
+  await page.evaluate(() => {
+    history.pushState(null, '', '#doc=missing-again');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await notice.waitFor({ state: 'visible' });
+  assert.equal(await notice.textContent(), expectedNotice);
+  await card.waitFor();
+  assert.equal(new URL(page.url()).hash, '');
 });
