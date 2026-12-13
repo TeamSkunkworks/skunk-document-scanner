@@ -542,6 +542,55 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     assert.deepEqual(errors, []);
   });
 
+  await t.test('crop after re-recognition restores preserved text without stale line boxes', async (sub) => {
+    const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
+    await importPhotos(page, fixtures.first);
+    await page.getByRole('heading', { name: 'archive' }).waitFor();
+
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const text = dialog.getByLabel('현재 페이지 텍스트');
+    await dialog.getByLabel('언어').selectOption('eng');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor({ timeout: 15_000 });
+    const recognized = await text.inputValue();
+    assert.match(recognized, /ARCHIVE COPY/i);
+    const recognizedLines = recognized.trim().split('\n').map((line) => line.trim()).filter(Boolean);
+    assert.ok(recognizedLines.length >= 2, 'expected at least two recognized lines');
+    recognizedLines[0] = `${recognizedLines[0]}X`;
+    const edited = recognizedLines.join('\n');
+    await text.fill(edited);
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.locator('[data-overwrite-confirm]').waitFor();
+    await dialog.locator('[data-ocr-replace-edited]').click();
+    await dialog.getByText('문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
+    await dialog.locator('[data-preserved-panel]').waitFor({ state: 'visible' });
+    assert.equal(await dialog.locator('[data-preserved-text]').textContent(), edited);
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '자르기 · 보정' }).click();
+    const corner = dialog.locator('[data-corner="0"]');
+    await corner.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await dialog.getByRole('button', { name: '보정 저장' }).click();
+    await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
+
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    await dialog.locator('[data-preserved-panel]').waitFor({ state: 'visible' });
+    assert.equal(await text.inputValue(), '');
+    await dialog.locator('[data-restore-preserved]').click();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    assert.equal(await text.inputValue(), edited);
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
+
   await t.test('book spread single-side erasure isolates preserved OCR and filter-only edit keeps both sides', async (sub) => {
     const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
     await importPhotos(page, fixtures.book, true);

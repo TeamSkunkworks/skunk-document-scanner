@@ -98,7 +98,7 @@ test('buildModeChangePages preserves edited text on the left page only when spli
   assert.deepEqual(made.map((page) => page.side), [0, 1]);
   assert.deepEqual(made.map((page) => page.image), ['left', 'right']);
   assert.deepEqual(made.map((page) => page.ocr), [null, null]);
-  assert.deepEqual(made[0].preservedOcr, { text: '펼친 교정본', reason: 'edit', savedAt: 123, lines: [{ text: '펼친 교정본' }] });
+  assert.deepEqual(made[0].preservedOcr, { text: '펼친 교정본', reason: 'edit', savedAt: 123 });
   assert.equal(made[1].preservedOcr, null);
 });
 
