@@ -219,3 +219,215 @@ test('editor reapplies onto the latest version and preserves edits as a new docu
   await first.goto(deletedDocUrl);
   await first.getByText('요청한 문서를 찾을 수 없어요.').waitFor();
 });
+
+async function createTwoPageDocument(first, photo) {
+  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await importInto(first.getByRole('dialog'), photo, 'shared.png');
+  await first.getByRole('heading', { name: 'shared' }).waitFor();
+  await first.getByRole('button', { name: '사진 추가' }).click();
+  await importInto(first.getByRole('dialog', { name: '사진 가져오기' }), photo, 'shared-2.png');
+  await first.getByRole('button', { name: /^2페이지/ }).waitFor();
+}
+
+async function preserveByRename(first, stale, preservedTitle) {
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '문서 이름 변경' }).click();
+  const staleDialog = stale.getByRole('dialog');
+  await staleDialog.getByLabel('문서 이름').fill(preservedTitle);
+  await first.bringToFront();
+  await first.getByRole('button', { name: '문서 이름 변경' }).click();
+  const firstDialog = first.getByRole('dialog');
+  await firstDialog.getByLabel('문서 이름').fill('먼저 바꾼 이름');
+  await firstDialog.getByRole('button', { name: '이름 저장' }).click();
+  await first.getByRole('heading', { name: '먼저 바꾼 이름' }).waitFor();
+  await stale.bringToFront();
+  await staleDialog.getByRole('button', { name: '이름 저장' }).click();
+  await staleDialog.locator('[data-conflict-panel]').getByText(/문서가 변경됐어요/).waitFor();
+  await staleDialog.getByRole('button', { name: '새 문서로 따로 보관' }).click();
+  await stale.getByRole('heading', { name: preservedTitle }).waitFor();
+  await stale.getByText('수정 내용을 새 문서로 따로 보관했어요.').waitFor();
+  return { firstDialog, staleDialog };
+}
+
+async function deleteCurrentDocument(page, dialog) {
+  await page.getByRole('button', { name: '문서 삭제' }).click();
+  await dialog.getByRole('button', { name: '삭제', exact: true }).click();
+}
+
+async function editCurrentPage(page) {
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const editor = page.getByRole('dialog', { name: '자르기 · 보정' });
+  await editor.getByRole('button', { name: '보정 저장' }).waitFor();
+  await editor.getByRole('button', { name: '오른쪽으로 회전' }).click();
+  await editor.getByRole('button', { name: '보정 저장' }).click();
+  await page.getByText('보정을 저장했어요.').waitFor();
+}
+
+test('preserved copy keeps its own originals after the source document is deleted', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await first.goto(origin);
+  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await importInto(first.getByRole('dialog'), photo, 'shared.png');
+  await first.getByRole('heading', { name: 'shared' }).waitFor();
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+
+  const { firstDialog } = await preserveByRename(first, stale, '보관한 이름');
+
+  await first.bringToFront();
+  await first.getByRole('button', { name: '내 보관함' }).first().click();
+  await first.getByRole('button', { name: /먼저 바꾼 이름/ }).click();
+  await first.getByRole('heading', { name: '먼저 바꾼 이름' }).waitFor();
+  await deleteCurrentDocument(first, firstDialog);
+  await first.getByRole('button', { name: /보관한 이름/ }).waitFor();
+
+  await stale.bringToFront();
+  await editCurrentPage(stale);
+});
+
+test('source document keeps its own originals after the preserved copy is deleted', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await first.goto(origin);
+  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await importInto(first.getByRole('dialog'), photo, 'shared.png');
+  await first.getByRole('heading', { name: 'shared' }).waitFor();
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+
+  const { staleDialog } = await preserveByRename(first, stale, '보관한 이름');
+
+  await stale.bringToFront();
+  await deleteCurrentDocument(stale, staleDialog);
+  await stale.getByRole('button', { name: '내 보관함' }).first().click();
+  await stale.getByRole('button', { name: /먼저 바꾼 이름/ }).click();
+  await stale.getByRole('heading', { name: '먼저 바꾼 이름' }).waitFor();
+  await editCurrentPage(stale);
+});
+
+test('editor preserved copy can edit its other pages after the source document is deleted', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await first.goto(origin);
+  await createTwoPageDocument(first, photo);
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '자르기 · 보정' }).click();
+  const staleEditor = stale.getByRole('dialog', { name: '자르기 · 보정' });
+  await staleEditor.getByRole('button', { name: '오른쪽으로 회전' }).click();
+
+  await first.bringToFront();
+  await deleteCurrentDocument(first, first.getByRole('dialog'));
+
+  await stale.bringToFront();
+  await staleEditor.getByRole('button', { name: '보정 저장' }).click();
+  await staleEditor.locator('[data-conflict-panel]').getByText(/문서가 삭제됐어요/).waitFor();
+  await staleEditor.getByRole('button', { name: '새 문서로 따로 보관' }).click();
+  await stale.getByText('보정을 새 문서로 따로 저장했어요.').waitFor();
+  assert.equal(await stale.locator('.page-row').count(), 2);
+
+  await stale.getByRole('button', { name: /^2페이지/ }).click();
+  await editCurrentPage(stale);
+});
+
+test('OCR reapply reports a page deleted in another tab instead of saving', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await first.goto(origin);
+  await createTwoPageDocument(first, photo);
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '문자 인식', exact: true }).click();
+  const staleDialog = stale.getByRole('dialog');
+  const draft = staleDialog.getByLabel('현재 페이지 텍스트');
+  await draft.fill('삭제될 페이지에 쓴 텍스트');
+
+  await first.bringToFront();
+  await first.getByRole('button', { name: /^1페이지/ }).click();
+  await first.getByRole('button', { name: '페이지 삭제' }).click();
+  await first.getByRole('dialog').getByRole('button', { name: '삭제', exact: true }).click();
+  await first.getByText('페이지를 삭제했어요.').waitFor();
+
+  await stale.bringToFront();
+  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await staleDialog.locator('[data-conflict-panel]').getByText(/문서가 변경됐어요/).waitFor();
+  await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).click();
+  await staleDialog.getByText(/페이지가 삭제되어 적용할 수 없어요/).waitFor();
+  assert.equal(await draft.inputValue(), '삭제될 페이지에 쓴 텍스트');
+  assert.equal(await staleDialog.locator('.inline-message').textContent(), '페이지가 삭제되어 적용할 수 없어요. 수정 내용은 그대로 남아 있어요.');
+  assert.equal(await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).isVisible(), false);
+  assert.equal(await staleDialog.getByText('텍스트를 저장했어요.').count(), 0);
+});
+
+test('editor reapply reports a page deleted in another tab instead of saving', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await first.goto(origin);
+  await createTwoPageDocument(first, photo);
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '자르기 · 보정' }).click();
+  const staleEditor = stale.getByRole('dialog', { name: '자르기 · 보정' });
+  await staleEditor.getByRole('button', { name: '오른쪽으로 회전' }).click();
+
+  await first.bringToFront();
+  await first.getByRole('button', { name: /^1페이지/ }).click();
+  await first.getByRole('button', { name: '페이지 삭제' }).click();
+  await first.getByRole('dialog').getByRole('button', { name: '삭제', exact: true }).click();
+  await first.getByText('페이지를 삭제했어요.').waitFor();
+
+  await stale.bringToFront();
+  await staleEditor.getByRole('button', { name: '보정 저장' }).click();
+  await staleEditor.locator('[data-conflict-panel]').getByText(/문서가 변경됐어요/).waitFor();
+  await staleEditor.getByRole('button', { name: '최신 버전에 다시 적용' }).click();
+  await staleEditor.getByText(/페이지가 삭제되어 적용할 수 없어요/).waitFor();
+  assert.equal(await staleEditor.getByRole('button', { name: '보정 저장' }).isVisible(), true);
+  assert.equal(await stale.getByText('보정을 저장했어요.', { exact: true }).count(), 0);
+});

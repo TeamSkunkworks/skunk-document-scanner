@@ -226,11 +226,12 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
       return { ...doc, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
-    async save(doc, { source, removedSources = [] } = {}) {
+    async save(doc, { source, sources = [], removedSources = [] } = {}) {
       const next = { ...doc, revision: (doc.revision ?? 0) + 1 };
       const summary = summarize(next);
+      const allSources = source ? [source, ...sources] : [...sources];
       const stores = ['documents', 'summaries'];
-      if (source || removedSources.length) stores.push('sources');
+      if (allSources.length || removedSources.length) stores.push('sources');
       await write(stores, doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
         const tailReq = docs.get(tailKey(doc.id));
@@ -241,7 +242,7 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
             tx.objectStore('summaries').put(summary);
             if (stores.length === 3) {
               const originals = tx.objectStore('sources');
-              if (source) originals.put(source);
+              for (const item of allSources) originals.put(item);
               for (const id of removedSources) originals.delete(id);
             }
           } catch (error) {

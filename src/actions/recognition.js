@@ -120,7 +120,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   let ocrResourceRequest = 0;
 
   function loadSavedText() {
-    textarea.value = livePage.ocr?.text ?? '';
+    textarea.value = livePage?.ocr?.text ?? '';
     return normalizeCorrection(textarea.value);
   }
 
@@ -163,7 +163,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       const existing = pagesById.get(id);
       if (existing) pagesById.set(id, applyOcrPatch(existing, patch));
     }
-    livePage = pagesById.get(page.id);
+    livePage = pagesById.get(page.id) ?? livePage;
   }
 
   async function saveUpdates(updates) {
@@ -180,8 +180,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       docIndexById.set(item.id, index + 1);
     });
     livePage = pagesById.get(page.id) ?? livePage;
-    savedText = normalizeCorrection(livePage.ocr?.text ?? '');
-    if (clean) textarea.value = livePage.ocr?.text ?? '';
+    savedText = normalizeCorrection(livePage?.ocr?.text ?? '');
+    if (clean) textarea.value = livePage?.ocr?.text ?? '';
     syncPreservedPanel();
   }
 
@@ -278,7 +278,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   function syncPreservedPanel() {
-    const preserved = livePage.preservedOcr;
+    const preserved = livePage?.preservedOcr;
     preservedPanel.hidden = !preserved;
     if (!preserved) {
       preservedNote.textContent = '';
@@ -696,6 +696,14 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       if (isLibraryConflict(error)) showConflict(error, action);
       status.textContent = message(error, '최신 버전을 불러오지 못했어요.');
       sync();
+      return;
+    }
+    const latestPageIds = new Set(latest.pages.map((item) => item.id));
+    if ([...action.updates.keys()].some((pageId) => !latestPageIds.has(pageId))) {
+      conflictReapplyButton.hidden = true;
+      status.textContent = '페이지가 삭제되어 적용할 수 없어요. 수정 내용은 그대로 남아 있어요.';
+      sync();
+      conflictPreserveButton.focus({ preventScroll: true });
       return;
     }
     reloadSnapshot(latest);

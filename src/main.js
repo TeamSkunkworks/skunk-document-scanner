@@ -201,9 +201,41 @@ async function refreshSummaries() {
   return summaries;
 }
 
-async function saveAsNewDocument(doc, options) {
-  const preserved = { ...doc, id: id(), revision: undefined, createdAt: doc.createdAt ?? Date.now(), updatedAt: Date.now() };
-  const { doc: next, summary } = await library.save(preserved, options);
+async function saveAsNewDocument(doc, options = {}) {
+  const provided = [options.source, ...(options.sources ?? [])].filter(Boolean);
+  const providedIds = new Set(provided.map((item) => item.id));
+  const copiedSources = [];
+  const remappedSources = new Map();
+  const pageSources = new Map();
+  const checkedSources = new Set();
+  for (const page of doc.pages) {
+    const sourceId = page.sourceId;
+    if (!sourceId || providedIds.has(sourceId) || remappedSources.has(sourceId) || pageSources.has(page.id)) continue;
+    if (!checkedSources.has(sourceId)) {
+      checkedSources.add(sourceId);
+      const original = await library.source(sourceId);
+      if (original) {
+        const copyId = id();
+        remappedSources.set(sourceId, copyId);
+        copiedSources.push({ ...original, id: copyId });
+      }
+    }
+    if (!remappedSources.has(sourceId) && page.image) {
+      const copyId = id();
+      pageSources.set(page.id, copyId);
+      copiedSources.push({
+        id: copyId,
+        blob: page.image,
+        settings: { mode: 'document', corners: fullCorners(), split: null, straighten: true, filter: 'color', turns: 0, erasures: [] },
+      });
+    }
+  }
+  const pages = doc.pages.map((page) => {
+    const nextSourceId = pageSources.get(page.id) ?? remappedSources.get(page.sourceId);
+    return nextSourceId ? { ...page, sourceId: nextSourceId } : page;
+  });
+  const preserved = { ...doc, pages, id: id(), revision: undefined, createdAt: doc.createdAt ?? Date.now(), updatedAt: Date.now() };
+  const { doc: next, summary } = await library.save(preserved, { ...options, sources: [...(options.sources ?? []), ...copiedSources] });
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   return next;
@@ -384,6 +416,9 @@ async function editPage(doc, page, isCurrent) {
   let preservedAsNew = false;
   let editorBase = doc;
   async function buildEdited(baseDoc, settings, renderSide) {
+    if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {
+      throw new Error('페이지가 삭제되어 적용할 수 없어요.');
+    }
     if (settings.mode !== originalMode) {
       const renders = [renderSide(0)];
       if (settings.mode === 'book') renders.push(renderSide(1));
@@ -571,6 +606,11 @@ app.addEventListener('click', async (event) => {
           return live;
         }, async saveAsNew(updates) {
           const pages = live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item);
+          for (const [pageId, patch] of updates) {
+            if (pages.some((item) => item.id === pageId)) continue;
+            const missing = doc.pages.find((item) => item.id === pageId);
+            if (missing) pages.push(applyOcrPatch(missing, patch));
+          }
           const next = await saveAsNewDocument({ ...live, pages });
           live = next;
           if (activeDoc?.id === doc.id) {
