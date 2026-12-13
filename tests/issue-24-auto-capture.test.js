@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { build, preview } from 'vite';
 
 async function startVisionHarness(t) {
@@ -65,10 +65,7 @@ async function startVisionHarness(t) {
     preview: { host: '127.0.0.1', port: 0 },
   });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
-  });
+  browser = await launchChromium();
   const page = await browser.newPage();
   await page.goto(origin);
   await page.addScriptTag({ url: `${origin}/assets/${harnessFile}`, type: 'module' });
@@ -215,9 +212,7 @@ test('auto-capture skips lighting/jitter false positives, keeps manual shutter &
   ]);
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
+  browser = await launchChromium({
     args: [
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',

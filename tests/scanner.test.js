@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { extractImages, extractText, extractTextItems, getDocumentProxy } from 'unpdf';
 import { build, preview } from 'vite';
 
@@ -144,9 +144,7 @@ async function startApp(t, camera = false, host = '127.0.0.1') {
   await Promise.all([build({ logLevel: 'error', build: { outDir, emptyOutDir: true } }), feed && videoFixture(feed)]);
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0, allowedHosts: [host] } });
   const origin = `http://${host}:${server.httpServer.address().port}`;
-  browser = await chromium.launch({
-    executablePath: process.env.BROWSER_PATH || undefined,
-    headless: true,
+  browser = await launchChromium({
     args: [
       ...(feed ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`] : []),
       ...(host === '127.0.0.1' ? [] : [`--host-resolver-rules=MAP ${host} 127.0.0.1`, '--no-proxy-server']),

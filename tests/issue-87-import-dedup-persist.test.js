@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
@@ -203,7 +203,7 @@ test('reopening import dialog for the same document skips already-imported files
   const secondPath = join(dir, 'page-2.png');
   await writeFile(firstPath, await pngBuffer('#224466'));
   await writeFile(secondPath, await pngBuffer('#884422'));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   try {
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle' });
@@ -252,7 +252,7 @@ test('different-folder files with identical name, size, and mtime but different 
   const mtime = new Date(1700000000000);
   await utimes(pathA, mtime, mtime);
   await utimes(pathB, mtime, mtime);
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium();
   try {
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle' });

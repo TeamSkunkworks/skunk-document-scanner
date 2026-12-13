@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { launchChromium } from './launch-chromium.js';
 import { build, preview } from 'vite';
 
 async function startApp(t) {
@@ -22,7 +22,7 @@ async function startApp(t) {
   await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || undefined, headless: true });
+  browser = await launchChromium();
   return { browser, origin };
 }
 
