@@ -234,11 +234,13 @@ export function openExport(doc, currentPage = null) {
       <p class="export-progress" aria-live="off"></p>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
+      <p class="share-status" role="status"></p>
     </div>`, () => { if (url) URL.revokeObjectURL(url); });
   const ready = dialog.querySelector('.export-ready');
   const anchor = ready.querySelector('a');
   const share = ready.querySelector('[data-share]');
   const status = dialog.querySelector('.inline-message');
+  const shareStatus = dialog.querySelector('.share-status');
   const progress = dialog.querySelector('.export-progress');
   const formats = [...dialog.querySelectorAll('[data-format]')];
   const scopeRadios = [...dialog.querySelectorAll('input[name="export-scope"]')];
@@ -265,7 +267,9 @@ export function openExport(doc, currentPage = null) {
     anchor.removeAttribute('href');
     anchor.removeAttribute('download');
     share.hidden = true;
+    share.disabled = false;
     status.textContent = '';
+    shareStatus.textContent = '';
   }
 
   function syncSelectionUi(errorMessage = '') {
@@ -395,8 +399,7 @@ export function openExport(doc, currentPage = null) {
   for (const button of formats) button.addEventListener('click', async () => {
     const finishFocus = handoffDialogFocus(dialog, button);
     let focusTarget = button;
-    ready.hidden = true;
-    if (url) { URL.revokeObjectURL(url); url = undefined; }
+    clearReady();
     setBusy(dialog, true);
     syncSelectionUi();
     status.textContent = '이 기기에서 파일을 만드는 중…';
@@ -435,7 +438,17 @@ export function openExport(doc, currentPage = null) {
     }
   });
   share.addEventListener('click', async () => {
-    try { await navigator.share({ files: [file] }); }
-    catch (error) { if (error.name !== 'AbortError') status.textContent = '공유할 수 없어요. 파일 저장을 사용해 주세요.'; }
+    const sharedFile = file;
+    share.disabled = true;
+    shareStatus.textContent = '';
+    try {
+      await navigator.share({ files: [sharedFile] });
+    } catch (error) {
+      if (dialog.open && file === sharedFile && error.name !== 'AbortError') {
+        shareStatus.textContent = '공유할 수 없어요. 파일 저장을 사용해 주세요.';
+      }
+    } finally {
+      if (file === sharedFile) share.disabled = false;
+    }
   });
 }
