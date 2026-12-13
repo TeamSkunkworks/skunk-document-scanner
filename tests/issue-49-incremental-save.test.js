@@ -398,7 +398,9 @@ test('multi-file and book-spread import persists incrementally with constant per
   await stale.getByRole('button', { name: '사진 추가' }).click();
   const staleDialog = stale.getByRole('dialog');
   await staleDialog.locator('input[type=file]').setInputFiles(photo('conflict.png'));
-  await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
+  await staleDialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await staleDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await stale.getByRole('button', { name: /^7페이지/ }).waitFor();
 
   await t.test('import titles preserve whole emoji at the 120-unit boundary', async () => {
     await page.bringToFront();

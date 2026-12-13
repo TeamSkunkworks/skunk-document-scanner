@@ -89,6 +89,14 @@ export function editorMarkup({ book, settings, side }) {
         <button type="button" class="button primary" data-mode-apply aria-describedby="mode-confirm-text">변경하고 저장</button>
       </div>
     </div>
+    <div class="mode-change-confirm" data-conflict-panel role="region" aria-labelledby="conflict-text" hidden>
+      <p id="conflict-text" data-conflict-text></p>
+      <div class="actions-row">
+        <button type="button" class="button secondary" data-conflict-reapply>최신 버전에 다시 적용</button>
+        <button type="button" class="button primary" data-conflict-preserve>새 문서로 따로 보관</button>
+        <button type="button" class="button secondary" data-conflict-cancel>계속 편집</button>
+      </div>
+    </div>
     <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
 }
 
