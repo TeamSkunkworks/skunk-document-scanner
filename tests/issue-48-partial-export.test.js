@@ -11,6 +11,7 @@ import {
   summarizeExportSelection,
   updatePageSelectionOrder,
 } from '../src/actions.js';
+import { resolve as resolveAsset } from './partial-export-asset-loader.js';
 
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
@@ -22,18 +23,10 @@ globalThis.fetch = async (input, init) => {
   return nativeFetch(input, init);
 };
 
-const assetResolve = (specifier, context, nextResolve) => {
-  const query = specifier.indexOf('?');
-  if (query === -1) return nextResolve(specifier, context);
-  const resolved = nextResolve(specifier.slice(0, query), context);
-  return {
-    shortCircuit: true,
-    format: 'module',
-    url: `data:text/javascript,${encodeURIComponent(`export default ${JSON.stringify(resolved.url)}`)}`,
-  };
-};
 if (typeof nodeModule.registerHooks === 'function') {
-  nodeModule.registerHooks({ resolve: assetResolve });
+  nodeModule.registerHooks({ resolve: resolveAsset });
+} else {
+  nodeModule.register(new URL('./partial-export-asset-loader.js', import.meta.url));
 }
 
 const { exportDocument } = await import('../src/output.js');
