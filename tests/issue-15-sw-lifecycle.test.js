@@ -314,7 +314,7 @@ test('corrupted precache response fails skunk:precache-status and is repaired by
     ${raw}
   `;
   const harness = createSwHarness(source, scope, { [`${scope}index.html`]: bodyA });
-  harness.cacheMap.set('skunk-scanner-v1', new Map([
+  harness.cacheMap.set(`skunk-scan:${scope}:v1`, new Map([
     [`${scope}index.html`, {
       ok: true,
       status: 200,

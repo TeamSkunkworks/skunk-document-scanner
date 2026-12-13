@@ -725,13 +725,14 @@ async function syncSwState(registration) {
     return;
   }
   if (registration.installing) {
-    setSwStatus('installing', false);
+    const previousOfflineReady = registration.active ? storageStatus.offlineReady : false;
+    setSwStatus('installing', previousOfflineReady);
     const worker = registration.installing;
     const handleWorkerState = async () => {
       if (generation !== swSyncGeneration) return;
       if (worker.state === 'installed') {
         if (navigator.serviceWorker.controller) {
-          setSwStatus('waiting', storageStatus.offlineReady);
+          setSwStatus('waiting', previousOfflineReady);
         } else {
           await applyPrecacheVerification(registration.active ?? worker, generation);
         }
