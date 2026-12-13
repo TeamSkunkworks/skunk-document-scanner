@@ -6,7 +6,6 @@ import {
   putSample,
   rotatedRaster,
   quarterTurns,
-  rotateImageData,
   spreadAxis,
   rectify,
   grayRegion,
@@ -358,6 +357,17 @@ function resolveRenderCache(option) {
   return option.curves instanceof Map ? option : option.cache;
 }
 
+function spreadWarpSize(geometry, pageLimit, spreadTurns) {
+  const swapAxes = spreadTurns % 2 !== 0;
+  const spreadWidth = swapAxes ? geometry.height : geometry.width;
+  const spreadHeight = swapAxes ? geometry.width : geometry.height;
+  const scale = Math.min(1, pageLimit / spreadHeight, Math.min(MAX_SOURCE_SIDE, 2 * pageLimit) / spreadWidth,
+    Math.sqrt(MAX_PIXELS / (spreadWidth * spreadHeight)));
+  const width = Math.max(2, Math.round(spreadWidth * scale));
+  const height = Math.max(1, Math.round(spreadHeight * scale));
+  return swapAxes ? [height, width] : [width, height];
+}
+
 function spreadForRender(cache, source, geometry, sourceLimit, width, height, spreadTurns) {
   const key = JSON.stringify([geometry.matrix, geometry.roi, geometry.width, geometry.height, geometry.sourceWidth, geometry.sourceHeight, sourceLimit, width, height, spreadTurns]);
   if (cache) {
@@ -370,7 +380,7 @@ function spreadForRender(cache, source, geometry, sourceLimit, width, height, sp
     if (cache.spread?.key === key) return { key, image: cache.spread.image };
   }
   const input = readSource(source, geometry, sourceLimit);
-  const image = rotateImageData(rectify(input, geometry.matrix, width, height), spreadTurns);
+  const image = rectify(input, geometry.matrix, width, height, spreadTurns);
   if (cache) cache.spread = { key, image };
   return { key, image };
 }
@@ -404,10 +414,7 @@ export function erasureToSource(source, settings, side, spot, option) {
   } else {
     const pageLimit = 650;
     const sourceLimit = Math.min(MAX_SOURCE_SIDE, Math.max(ANALYSIS_SIDE, pageLimit * 2));
-    const scale = Math.min(1, pageLimit / geometry.height, Math.min(MAX_SOURCE_SIDE, 2 * pageLimit) / geometry.width,
-      Math.sqrt(MAX_PIXELS / (geometry.width * geometry.height)));
-    const width = Math.max(2, Math.round(geometry.width * scale));
-    const height = Math.max(1, Math.round(geometry.height * scale));
+    const [width, height] = spreadWarpSize(geometry, pageLimit, spreadTurns);
     const orientedWidth = spreadTurns % 2 ? height : width;
     const orientedHeight = spreadTurns % 2 ? width : height;
     const rawSplit = settings.split ?? spreadGutter(source, geometry, spreadTurns);
@@ -542,11 +549,8 @@ export function renderPages(source, settings, maxSide = 2048, option) {
     const raster = rectify(input, geometry.matrix, width, height, turns);
     return [finishPage(raster, settings, 0, (spot) => resolveSpot(geometry, inverse, null, 0, null, turns, 0, raster.width, raster.height, spot))];
   }
-  const scale = Math.min(1, pageLimit / geometry.height, Math.min(MAX_SOURCE_SIDE, 2 * pageLimit) / geometry.width,
-    Math.sqrt(MAX_PIXELS / (geometry.width * geometry.height)));
-  const width = Math.max(2, Math.round(geometry.width * scale));
-  const height = Math.max(1, Math.round(geometry.height * scale));
   const spreadTurns = quarterTurns(settings.spreadTurns);
+  const [width, height] = spreadWarpSize(geometry, pageLimit, spreadTurns);
   const spread = spreadForRender(renderCache, source, geometry, sourceLimit, width, height, spreadTurns);
   const orientedWidth = spread.image.width;
   const split = settings.split ?? spreadGutter(source, geometry, spreadTurns);

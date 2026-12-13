@@ -280,6 +280,17 @@ test('enforces MAX_PAGE_SIDE and MAX_PIXELS caps on full-frame high-res crops an
       erasures: [],
     }, 4096);
 
+    const [rotatedBookLeft] = renderPages(square, {
+      mode: 'book',
+      corners: fullCorners(),
+      split: 0.9,
+      spreadTurns: 1,
+      straighten: false,
+      filter: 'color',
+      turns: 0,
+      erasures: [],
+    }, 4096, 0);
+
     const edgeSource = document.createElement('canvas');
     edgeSource.width = 4800;
     edgeSource.height = 3600;
@@ -330,6 +341,7 @@ test('enforces MAX_PAGE_SIDE and MAX_PIXELS caps on full-frame high-res crops an
       square: { width: squarePage.width, height: squarePage.height },
       bookLeft: { width: bookLeft.width, height: bookLeft.height },
       bookRight: { width: bookRight.width, height: bookRight.height },
+      rotatedBookLeft: { width: rotatedBookLeft.width, height: rotatedBookLeft.height },
       topLeftCrop: { width: topLeftCrop.width, height: topLeftCrop.height, pixel: Array.from(topLeftPixel) },
       bottomRightCrop: { width: bottomRightCrop.width, height: bottomRightCrop.height, pixel: Array.from(bottomRightPixel) },
     };
@@ -344,10 +356,11 @@ test('enforces MAX_PAGE_SIDE and MAX_PIXELS caps on full-frame high-res crops an
   assert.ok(Math.max(result.square.width, result.square.height) <= result.maxPageSide);
   assert.ok(result.square.width * result.square.height <= result.maxPixels);
 
-  assert.ok(Math.max(result.bookLeft.width, result.bookLeft.height) <= result.maxPageSide);
-  assert.ok(result.bookLeft.width * result.bookLeft.height <= result.maxPixels);
-  assert.ok(Math.max(result.bookRight.width, result.bookRight.height) <= result.maxPageSide);
-  assert.ok(result.bookRight.width * result.bookRight.height <= result.maxPixels);
+  for (const { width, height } of [result.bookLeft, result.bookRight, result.rotatedBookLeft]) {
+    assert.ok(Math.max(width, height) <= result.maxPageSide);
+    assert.ok(width * height <= result.maxPixels);
+  }
+  assert.equal(result.rotatedBookLeft.height, result.square.height);
 
   assert.equal(result.topLeftCrop.width, 900);
   assert.equal(result.topLeftCrop.height, 700);
