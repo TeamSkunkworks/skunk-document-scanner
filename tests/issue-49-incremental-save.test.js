@@ -402,4 +402,29 @@ test('multi-file and book-spread import persists incrementally with constant per
   const staleDialog = stale.getByRole('dialog');
   await staleDialog.locator('input[type=file]').setInputFiles(photo('conflict.png'));
   await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
+
+  await t.test('import titles preserve whole emoji at the 120-unit boundary', async () => {
+    await page.bringToFront();
+    const importPhotos = page.getByRole('navigation', { name: '작업 공간' })
+      .getByRole('button', { name: '사진 가져오기', exact: true });
+    const splitPrefix = 'a'.repeat(119);
+    const fittingTitle = `${'b'.repeat(118)}😀`;
+    for (const [name, title] of [
+      [`${splitPrefix}😀.png`, splitPrefix],
+      [`${fittingTitle}x.png`, fittingTitle],
+      ['문서 Scan.png', '문서 Scan'],
+    ]) {
+      await page.goto(origin);
+      await importPhotos.click();
+      await dialog.locator('input[type=file]').setInputFiles(photo(name));
+      await dialog.getByRole('button', { name: '완료 · 1장', exact: true }).click();
+      await page.getByRole('heading', { name: title, exact: true }).waitFor();
+
+      await page.getByRole('button', { name: '내보내기', exact: true }).click();
+      await dialog.getByRole('button', { name: /JPG 이미지/ }).click();
+      const save = dialog.getByRole('link', { name: '파일 저장' });
+      await save.waitFor();
+      assert.equal(await save.getAttribute('download'), `${title}.jpg`);
+    }
+  });
 });
