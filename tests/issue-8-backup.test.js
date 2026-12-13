@@ -346,6 +346,93 @@ test('backup IDs containing a null character are rejected when parsing a backup'
   await assert.rejects(parseBackupBlob(rezip(pageSourceIdEntries)), /손상되어 복원할 수 없어요/);
 });
 
+test('backup corners outside the unit square or degenerate are rejected when creating a backup', async () => {
+  const outOfRange = sampleEntries();
+  outOfRange[0].sources[0].settings.corners[0].x = 2;
+  await assert.rejects(createBackupBlob(outOfRange), /백업을 만들 수 없어요/);
+
+  const degenerate = sampleEntries();
+  degenerate[0].sources[0].settings.corners = [
+    { x: 0.5, y: 0.5 },
+    { x: 0.5, y: 0.5 },
+    { x: 0.5, y: 0.5 },
+    { x: 0.5, y: 0.5 },
+  ];
+  await assert.rejects(createBackupBlob(degenerate), /백업을 만들 수 없어요/);
+
+  const tiny = sampleEntries();
+  tiny[0].sources[0].settings.corners = [
+    { x: 0.5, y: 0.5 },
+    { x: 0.51, y: 0.5 },
+    { x: 0.51, y: 0.51 },
+    { x: 0.5, y: 0.51 },
+  ];
+  await assert.rejects(createBackupBlob(tiny), /백업을 만들 수 없어요/);
+});
+
+test('backup corners outside the unit square or degenerate are rejected when parsing a backup', async () => {
+  const { blob } = await sampleBackup();
+
+  const outOfRange = await entriesOfBlob(blob);
+  replaceManifest(outOfRange, (manifest) => { manifest.documents[0].sources[0].settings.corners[0].x = 2; });
+  await assert.rejects(parseBackupBlob(rezip(outOfRange)), /손상되어 복원할 수 없어요/);
+
+  const bowTie = await entriesOfBlob(blob);
+  replaceManifest(bowTie, (manifest) => {
+    manifest.documents[0].sources[0].settings.corners = [
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+      { x: 1, y: 0 },
+      { x: 0, y: 1 },
+    ];
+  });
+  await assert.rejects(parseBackupBlob(rezip(bowTie)), /손상되어 복원할 수 없어요/);
+
+  const tiny = await entriesOfBlob(blob);
+  replaceManifest(tiny, (manifest) => {
+    manifest.documents[0].sources[0].settings.corners = [
+      { x: 0.5, y: 0.5 },
+      { x: 0.51, y: 0.5 },
+      { x: 0.51, y: 0.51 },
+      { x: 0.5, y: 0.51 },
+    ];
+  });
+  await assert.rejects(parseBackupBlob(rezip(tiny)), /손상되어 복원할 수 없어요/);
+});
+
+test('backup timestamps outside the valid Date range are rejected when creating a backup', async () => {
+  const updatedAtEntry = sampleEntries();
+  updatedAtEntry[0].doc.updatedAt = 1e20;
+  await assert.rejects(createBackupBlob(updatedAtEntry), /백업을 만들 수 없어요/);
+
+  const createdAtEntry = sampleEntries();
+  createdAtEntry[0].doc.createdAt = 1e20;
+  await assert.rejects(createBackupBlob(createdAtEntry), /백업을 만들 수 없어요/);
+
+  await assert.rejects(createBackupBlob(sampleEntries(), { exportedAt: 1e20 }), /백업을 만들 수 없어요/);
+});
+
+test('backup timestamps outside the valid Date range are rejected when parsing a backup', async () => {
+  const { blob } = await sampleBackup();
+
+  const updatedAtEntries = await entriesOfBlob(blob);
+  replaceManifest(updatedAtEntries, (manifest) => { manifest.documents[0].updatedAt = 1e20; });
+  await assert.rejects(parseBackupBlob(rezip(updatedAtEntries)), /손상되어 복원할 수 없어요/);
+
+  const createdAtEntries = await entriesOfBlob(blob);
+  replaceManifest(createdAtEntries, (manifest) => { manifest.documents[0].createdAt = 1e20; });
+  await assert.rejects(parseBackupBlob(rezip(createdAtEntries)), /손상되어 복원할 수 없어요/);
+
+  const exportedAtEntries = await entriesOfBlob(blob);
+  replaceManifest(exportedAtEntries, (manifest) => { manifest.exportedAt = 1e20; });
+  await assert.rejects(parseBackupBlob(rezip(exportedAtEntries)), /손상되어 복원할 수 없어요/);
+
+  const boundaryEntries = await entriesOfBlob(blob);
+  replaceManifest(boundaryEntries, (manifest) => { manifest.documents[0].updatedAt = 8640000000000000; });
+  const parsed = await parseBackupBlob(rezip(boundaryEntries));
+  assert.equal(parsed.documents[0].doc.updatedAt, 8640000000000000);
+});
+
 test('library restore rejects IDs containing a null character before saving', async (t) => {
   const previousIndexedDb = globalThis.indexedDB;
   const transactions = [];

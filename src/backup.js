@@ -71,6 +71,10 @@ function isPositiveInteger(value) {
   return Number.isInteger(value) && value >= 1;
 }
 
+function isValidTimestamp(value) {
+  return isFiniteNumber(value) && value >= 0 && Number.isFinite(new Date(value).getTime());
+}
+
 function isBlobLike(value) {
   return Boolean(value) && typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0 && typeof value.slice === 'function';
 }
@@ -90,7 +94,21 @@ function validateSettings(settings, makeError) {
   if (!Array.isArray(settings.corners) || settings.corners.length !== 4) throw makeError();
   for (const corner of settings.corners) {
     if (!isPlainObject(corner) || !isFiniteNumber(corner.x) || !isFiniteNumber(corner.y)) throw makeError();
+    if (corner.x < 0 || corner.x > 1 || corner.y < 0 || corner.y > 1) throw makeError();
   }
+  for (let index = 0; index < 4; index += 1) {
+    const a = settings.corners[index];
+    const b = settings.corners[(index + 1) % 4];
+    const c = settings.corners[(index + 2) % 4];
+    if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) <= 1e-7) throw makeError();
+  }
+  let twiceArea = 0;
+  for (let index = 0; index < 4; index += 1) {
+    const a = settings.corners[index];
+    const b = settings.corners[(index + 1) % 4];
+    twiceArea += a.x * b.y - a.y * b.x;
+  }
+  if (twiceArea / 2 < 0.0004) throw makeError();
   if ('mode' in settings && typeof settings.mode !== 'string') throw makeError();
   if ('split' in settings && settings.split !== null && !(isFiniteNumber(settings.split) && settings.split >= 0 && settings.split <= 1)) throw makeError();
   for (const key of ['turns', 'spreadTurns']) {
@@ -170,8 +188,8 @@ async function prepareCreationDocuments(documents) {
     if (!isSafeId(doc.id) || typeof doc.title !== 'string') throw creationError();
     if (documentIds.has(doc.id)) throw creationError();
     documentIds.add(doc.id);
-    if (doc.createdAt !== undefined && !(isFiniteNumber(doc.createdAt) && doc.createdAt >= 0)) throw creationError();
-    if (doc.updatedAt !== undefined && !(isFiniteNumber(doc.updatedAt) && doc.updatedAt >= 0)) throw creationError();
+    if (doc.createdAt !== undefined && !isValidTimestamp(doc.createdAt)) throw creationError();
+    if (doc.updatedAt !== undefined && !isValidTimestamp(doc.updatedAt)) throw creationError();
     if (!Array.isArray(doc.pages)) throw creationError();
     const sourceById = new Map();
     const preparedSources = [];
@@ -274,7 +292,7 @@ async function addBytesEntry(archive, entryConstructor, name, bytes) {
 }
 
 export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress } = {}) {
-  if (!isFiniteNumber(exportedAt) || exportedAt < 0) throw creationError();
+  if (!isValidTimestamp(exportedAt)) throw creationError();
   if (filename !== undefined && !isNonEmptyString(filename)) throw creationError();
   const prepared = await prepareCreationDocuments(documents);
   const manifest = {
@@ -401,7 +419,7 @@ function normalizeBackupManifest(manifest) {
   if (!isPlainObject(manifest)) throw corruptError();
   if (manifest.format !== BACKUP_FORMAT) throw corruptError();
   if (manifest.version !== BACKUP_VERSION) throw unsupportedVersionError();
-  if (!isFiniteNumber(manifest.exportedAt) || manifest.exportedAt < 0) throw corruptError();
+  if (!isValidTimestamp(manifest.exportedAt)) throw corruptError();
   if (manifest.includesOriginals !== true) throw corruptError();
   if (!Array.isArray(manifest.documents) || manifest.documents.length === 0) throw corruptError();
   const expectedFiles = new Map();
@@ -412,8 +430,8 @@ function normalizeBackupManifest(manifest) {
     if (!isPlainObject(doc) || !isSafeId(doc.id) || typeof doc.title !== 'string') throw corruptError();
     if (documentIds.has(doc.id)) throw corruptError();
     documentIds.add(doc.id);
-    if (!isFiniteNumber(doc.createdAt) || doc.createdAt < 0) throw corruptError();
-    if (!isFiniteNumber(doc.updatedAt) || doc.updatedAt < 0) throw corruptError();
+    if (!isValidTimestamp(doc.createdAt)) throw corruptError();
+    if (!isValidTimestamp(doc.updatedAt)) throw corruptError();
     if (doc.revision !== undefined && !(Number.isInteger(doc.revision) && doc.revision >= 0)) throw corruptError();
     if (!Array.isArray(doc.sources) || !Array.isArray(doc.pages)) throw corruptError();
     const sourceIds = new Set();
