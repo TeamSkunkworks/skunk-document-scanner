@@ -115,20 +115,24 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
 
     const shareButton = exportDialog.getByRole('button', { name: '공유', exact: true });
     const shareStatus = exportDialog.locator('.share-status');
+    assert.equal(await shareStatus.isVisible(), false);
     const downloadLink = exportDialog.locator('.export-ready a[download]');
     const href = await downloadLink.getAttribute('href');
     const filename = await downloadLink.getAttribute('download');
     await page.evaluate(() => { window.shareResults = ['NotAllowedError', 'AbortError', 'NotAllowedError', null]; });
     await shareButton.click();
     await shareStatus.getByText('공유할 수 없어요. 파일 저장을 사용해 주세요.', { exact: true }).waitFor();
+    assert.equal(await shareStatus.isVisible(), true);
     assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
     await shareButton.click();
-    await page.waitForFunction(() => window.sharedFiles.length === 2 && !document.querySelector('.share-status').textContent);
+    await page.waitForFunction(() => window.sharedFiles.length === 2 && !document.querySelector('[data-share]').disabled && !document.querySelector('.share-status').textContent);
+    assert.equal(await shareStatus.isVisible(), false);
     assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
     await shareButton.click();
     await shareStatus.getByText('공유할 수 없어요. 파일 저장을 사용해 주세요.', { exact: true }).waitFor();
     await shareButton.click();
-    await page.waitForFunction(() => window.sharedFiles.length === 4 && !document.querySelector('.share-status').textContent);
+    await page.waitForFunction(() => window.sharedFiles.length === 4 && !document.querySelector('[data-share]').disabled && !document.querySelector('.share-status').textContent);
+    assert.equal(await shareStatus.isVisible(), false);
     assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
     assert.equal(await downloadLink.getAttribute('href'), href);
     assert.equal(await downloadLink.getAttribute('download'), filename);
