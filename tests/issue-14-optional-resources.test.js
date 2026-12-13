@@ -198,14 +198,17 @@ test('build separates basic precache from OCR and searchable PDF resources', () 
 
   const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.equal(mainSource.includes("privateLabel = '기본 오프라인 준비됨'"), false);
-  assert.match(mainSource, /verifyPrecache/);
-  assert.match(mainSource, /skunk:precache-status/);
+  const storageUiSource = readFileSync(new URL('../src/main/storage-ui.js', import.meta.url), 'utf8');
+  assert.match(storageUiSource, /verifyPrecache/);
+  assert.match(storageUiSource, /skunk:precache-status/);
   assert.match(mainSource, /문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요/);
 
-  const actionsSource = readFileSync(new URL('../src/actions.js', import.meta.url), 'utf8');
-  assert.match(actionsSource, /restoreOptionalResourceFocus\(ownedFocus, ocrResourceStatus, submitButton\)/);
-  assert.match(actionsSource, /restoreOptionalResourceFocus\(ownedFocus, pdfResourceStatus, formats\[0\]\)/);
-  assert.equal(actionsSource.includes('registration?.active ?? registration?.waiting'), false);
+  const recognitionSource = readFileSync(new URL('../src/actions/recognition.js', import.meta.url), 'utf8');
+  const exportSource = readFileSync(new URL('../src/actions/export.js', import.meta.url), 'utf8');
+  const optionalResourcesSource = readFileSync(new URL('../src/actions/optional-resources.js', import.meta.url), 'utf8');
+  assert.match(recognitionSource, /restoreOptionalResourceFocus\(ownedFocus, ocrResourceStatus, submitButton\)/);
+  assert.match(exportSource, /restoreOptionalResourceFocus\(ownedFocus, pdfResourceStatus, formats\[0\]\)/);
+  assert.equal(optionalResourcesSource.includes('registration?.active ?? registration?.waiting'), false);
 
   const entryChunk = readdirSync(new URL('../dist/assets', import.meta.url)).find((file) => /^index-[^/]+\.js$/.test(file));
   const entrySource = readFileSync(new URL(`../dist/assets/${entryChunk}`, import.meta.url), 'utf8');

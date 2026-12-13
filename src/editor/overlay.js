@@ -1,0 +1,93 @@
+import { fraction } from './markup.js';
+
+export function pointerToNormalized(event, bounds) {
+  return {
+    x: fraction((event.clientX - bounds.left) / bounds.width),
+    y: fraction((event.clientY - bounds.top) / bounds.height),
+  };
+}
+
+export function drawOutline({ polygon, handles, corners, selectedCorner, onSelectCorner }) {
+  polygon.setAttribute('points', corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
+  corners.forEach(({ x, y }, index) => {
+    handles[index].style.left = `${x * 100}%`;
+    handles[index].style.top = `${y * 100}%`;
+  });
+  onSelectCorner(selectedCorner, false);
+}
+
+export function erasePercent(input) {
+  if (input.value.trim() === '' || !Number.isFinite(input.valueAsNumber)) return null;
+  const percent = input.valueAsNumber;
+  if (percent < 0 || percent > 100) return null;
+  return percent;
+}
+
+export function eraseCoordsValid(eraseXInput, eraseYInput) {
+  return erasePercent(eraseXInput) != null && erasePercent(eraseYInput) != null;
+}
+
+export function coordLabel(input) {
+  const percent = erasePercent(input);
+  if (percent != null) return `${percent}%`;
+  if (input.value.trim() === '') return '비어 있음';
+  return `${input.value.trim()}%는 사용할 수 없음`;
+}
+
+export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, applyEraseButton, eraserPos, editable, announcePos, announce }) {
+  eraseTarget.hidden = !editable;
+  eraseTarget.style.left = `${eraserPos.x * 100}%`;
+  eraseTarget.style.top = `${eraserPos.y * 100}%`;
+  eraseTarget.setAttribute('aria-description', `가로 ${coordLabel(eraseXInput)}, 세로 ${coordLabel(eraseYInput)}`);
+  eraseXInput.disabled = !editable;
+  eraseYInput.disabled = !editable;
+  applyEraseButton.disabled = !editable || !eraseCoordsValid(eraseXInput, eraseYInput);
+  if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
+}
+
+export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {} }) {
+  let activeDrag = null;
+  handles.forEach((handle, index) => {
+    handle.addEventListener('pointerdown', (event) => {
+      if (getWorking() || event.button !== 0 || isPinchActive()) return;
+      selectCorner(index, true);
+      handle.setPointerCapture(event.pointerId);
+      activeDrag = { handle, pointerId: event.pointerId, index, snapshot: snapshotPoint(index), moved: false };
+    });
+    handle.addEventListener('pointermove', (event) => {
+      if (!getWorking() && !isPinchActive() && activeDrag?.pointerId === event.pointerId && handle.hasPointerCapture(event.pointerId)) {
+        activeDrag.moved = true;
+        setPoint(event, index);
+      }
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
+    });
+    handle.addEventListener('pointercancel', (event) => {
+      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
+    });
+    handle.addEventListener('click', () => {
+      if (!getWorking()) selectCorner(index, true);
+    });
+    handle.addEventListener('keydown', (event) => {
+      const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!direction || getWorking()) return;
+      event.preventDefault();
+      moveCorner(index, direction[0], direction[1], event.shiftKey ? 0.04 : 0.01);
+    });
+  });
+  return {
+    cancelActiveDrag() {
+      if (!activeDrag) return;
+      const drag = activeDrag;
+      activeDrag = null;
+      if (drag.handle.hasPointerCapture?.(drag.pointerId)) {
+        drag.handle.releasePointerCapture(drag.pointerId);
+      }
+      if (drag.moved) restorePoint(drag.index, drag.snapshot);
+    },
+    clearActiveDrag() {
+      activeDrag = null;
+    },
+  };
+}

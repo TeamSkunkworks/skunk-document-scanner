@@ -1,0 +1,206 @@
+import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
+import { storagePanel } from '../views.js';
+
+export function createStorageUI({ app, getNavigation }) {
+  let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
+  let storageMessage = '';
+  let swRegistration = null;
+  let applyingSwUpdate = false;
+  let swSyncGeneration = 0;
+
+  function updatePanel(focusMessage = false) {
+    const panel = app.querySelector('[data-storage-panel]');
+    if (!panel) return;
+    const hadFocus = panel.contains(document.activeElement);
+    panel.outerHTML = storagePanel(storageStatus, storageMessage);
+    if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
+  }
+
+  async function refreshStatus(messageText = '') {
+    const nav = getNavigation();
+    const panel = app.querySelector('[data-storage-panel]');
+    const hadFocus = panel?.contains(document.activeElement) ?? false;
+    if (!messageText) storageMessage = '';
+    const next = await readStorageStatus(undefined, storageStatus.offlineReady);
+    storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
+    if (nav === getNavigation()) storageMessage = messageText;
+    updatePanel(hadFocus);
+  }
+
+  async function requestPersist(button) {
+    const nav = getNavigation();
+    button.disabled = true;
+    button.textContent = '요청하는 중…';
+    const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
+    storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
+    if (nav === getNavigation()) storageMessage = persistRequestMessage(result.granted);
+    updatePanel(true);
+  }
+
+  async function initStatus() {
+    const nextStorage = await readStorageStatus(undefined, storageStatus.offlineReady);
+    storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
+  }
+
+  function setSwStatus(swState, offlineReady) {
+    storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
+    updatePanel();
+  }
+
+  function sendSwMessage(worker, type, timeoutMs = 8000) {
+    if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(null), timeoutMs);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(Boolean(event.data?.complete));
+      };
+      try {
+        worker.postMessage({ type }, [channel.port2]);
+      } catch {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
+  }
+
+  function verifyPrecache(worker) {
+    return sendSwMessage(worker, 'skunk:precache-status');
+  }
+
+  function repairPrecache(worker) {
+    return sendSwMessage(worker, 'skunk:repair-precache', 15000);
+  }
+
+  async function applyPrecacheVerification(worker, generation) {
+    const complete = await verifyPrecache(worker);
+    if (generation !== swSyncGeneration) return;
+    if (complete === null) {
+      setSwStatus('unknown', null);
+    } else {
+      setSwStatus(complete ? 'ready' : 'failed', complete);
+    }
+  }
+
+  async function syncSwState(registration) {
+    if (!registration) return;
+    const generation = ++swSyncGeneration;
+    if (registration.waiting) {
+      const complete = registration.active ? await verifyPrecache(registration.active) : false;
+      if (generation !== swSyncGeneration) return;
+      setSwStatus('waiting', complete === null ? null : complete);
+      return;
+    }
+    if (registration.installing) {
+      const previousOfflineReady = registration.active ? storageStatus.offlineReady : false;
+      setSwStatus('installing', previousOfflineReady);
+      const worker = registration.installing;
+      const handleWorkerState = async () => {
+        if (generation !== swSyncGeneration) return;
+        if (worker.state === 'installed') {
+          if (navigator.serviceWorker.controller) {
+            setSwStatus('waiting', previousOfflineReady);
+          } else {
+            await applyPrecacheVerification(registration.active ?? worker, generation);
+          }
+        } else if (worker.state === 'redundant') {
+          if (registration.active) {
+            await applyPrecacheVerification(registration.active, generation);
+          } else {
+            setSwStatus('failed', false);
+          }
+        }
+      };
+      worker.addEventListener('statechange', handleWorkerState);
+      if (worker.state === 'installed' || worker.state === 'redundant') {
+        await handleWorkerState();
+      }
+      return;
+    }
+    if (registration.active) {
+      await applyPrecacheVerification(registration.active, generation);
+    }
+  }
+
+  async function registerServiceWorker() {
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+    const generation = ++swSyncGeneration;
+    setSwStatus('installing', false);
+    try {
+      const registration = await navigator.serviceWorker.register(new URL('./sw.js', document.baseURI));
+      swRegistration = registration;
+      if (!registration._skunkUpdateBound) {
+        registration._skunkUpdateBound = true;
+        registration.addEventListener('updatefound', () => {
+          void syncSwState(registration);
+        });
+      }
+      await syncSwState(registration);
+    } catch {
+      if (generation === swSyncGeneration) {
+        setSwStatus('failed', false);
+      }
+    }
+  }
+
+  async function retryServiceWorker(button) {
+    button.disabled = true;
+    const generation = ++swSyncGeneration;
+    setSwStatus('installing', false);
+    if (swRegistration?.active) {
+      const repaired = await repairPrecache(swRegistration.active);
+      if (generation !== swSyncGeneration) return;
+      if (repaired === true) {
+        setSwStatus(swRegistration.waiting ? 'waiting' : 'ready', true);
+      } else {
+        await registerServiceWorker();
+      }
+    } else {
+      await registerServiceWorker();
+    }
+  }
+
+  function applyServiceWorkerUpdate(button) {
+    if (swRegistration?.waiting) {
+      applyingSwUpdate = true;
+      button.disabled = true;
+      swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    }
+  }
+
+  function startServiceWorkerLifecycle() {
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+    let hadSwController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (applyingSwUpdate) {
+        window.location.reload();
+        return;
+      }
+      if (!hadSwController) {
+        hadSwController = Boolean(navigator.serviceWorker.controller);
+        if (swRegistration) void syncSwState(swRegistration);
+        return;
+      }
+      hadSwController = Boolean(navigator.serviceWorker.controller);
+      storageMessage = '다른 탭에서 새 버전이 적용되었어요. 현재 작업을 마친 뒤 새로고침하면 새 버전으로 전환돼요.';
+      updatePanel();
+      if (swRegistration) void syncSwState(swRegistration);
+    });
+    void registerServiceWorker();
+  }
+
+  return {
+    getStatus: () => storageStatus,
+    getMessage: () => storageMessage,
+    clearMessage: () => { storageMessage = ''; },
+    updatePanel,
+    refreshStatus,
+    requestPersist,
+    initStatus,
+    syncServiceWorker: () => (swRegistration ? syncSwState(swRegistration) : Promise.resolve()),
+    retryServiceWorker,
+    applyServiceWorkerUpdate,
+    startServiceWorkerLifecycle,
+  };
+}
