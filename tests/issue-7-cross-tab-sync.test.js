@@ -394,6 +394,21 @@ test('OCR reapply reports a page deleted in another tab instead of saving', { ti
   assert.equal(await staleDialog.locator('.inline-message').textContent(), '페이지가 삭제되어 적용할 수 없어요. 수정 내용은 그대로 남아 있어요.');
   assert.equal(await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).isVisible(), false);
   assert.equal(await staleDialog.getByText('텍스트를 저장했어요.').count(), 0);
+
+  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await staleDialog.getByText('페이지가 삭제되어 적용할 수 없어요.', { exact: true }).waitFor();
+  assert.equal(await draft.inputValue(), '삭제될 페이지에 쓴 텍스트');
+  assert.equal(await staleDialog.locator('.inline-message').textContent(), '페이지가 삭제되어 적용할 수 없어요.');
+  assert.equal(await staleDialog.getByRole('button', { name: '최신 버전에 다시 적용' }).isVisible(), false);
+  assert.equal(await staleDialog.getByRole('button', { name: '새 문서로 따로 보관' }).isVisible(), true);
+  assert.equal(await staleDialog.getByText('텍스트를 저장했어요.').count(), 0);
+
+  await staleDialog.getByRole('button', { name: '계속 편집' }).click();
+  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await staleDialog.getByText('페이지가 삭제되어 적용할 수 없어요.', { exact: true }).waitFor();
+  assert.equal(await draft.inputValue(), '삭제될 페이지에 쓴 텍스트');
+  assert.equal(await staleDialog.locator('.inline-message').textContent(), '페이지가 삭제되어 적용할 수 없어요.');
+  assert.equal(await staleDialog.getByText('텍스트를 저장했어요.').count(), 0);
 });
 
 test('editor reapply reports a page deleted in another tab instead of saving', { timeout: 90_000 }, async (t) => {

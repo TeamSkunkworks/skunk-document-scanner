@@ -600,6 +600,9 @@ app.addEventListener('click', async (event) => {
       case 'ocr': {
         let live = doc;
         openRecognition({ doc, page, async save(updates) {
+          if ([...updates.keys()].some((pageId) => !live.pages.some((item) => item.id === pageId))) {
+            throw new Error('페이지가 삭제되어 적용할 수 없어요.');
+          }
           live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item) });
         }, async reload() {
           live = await reloadDocument(doc.id);
