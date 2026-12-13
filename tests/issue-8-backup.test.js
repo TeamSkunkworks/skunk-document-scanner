@@ -400,6 +400,28 @@ test('backup corners outside the unit square or degenerate are rejected when par
   await assert.rejects(parseBackupBlob(rezip(tiny)), /손상되어 복원할 수 없어요/);
 });
 
+test('backup book split at the 0 or 1 boundary is rejected when creating a backup', async () => {
+  const zeroSplit = sampleEntries();
+  zeroSplit[0].sources[0].settings.split = 0;
+  await assert.rejects(createBackupBlob(zeroSplit), /백업을 만들 수 없어요/);
+
+  const fullSplit = sampleEntries();
+  fullSplit[0].sources[0].settings.split = 1;
+  await assert.rejects(createBackupBlob(fullSplit), /백업을 만들 수 없어요/);
+});
+
+test('backup book split at the 0 or 1 boundary is rejected when parsing a backup', async () => {
+  const { blob } = await sampleBackup();
+
+  const zeroSplit = await entriesOfBlob(blob);
+  replaceManifest(zeroSplit, (manifest) => { manifest.documents[0].sources[0].settings.split = 0; });
+  await assert.rejects(parseBackupBlob(rezip(zeroSplit)), /손상되어 복원할 수 없어요/);
+
+  const fullSplit = await entriesOfBlob(blob);
+  replaceManifest(fullSplit, (manifest) => { manifest.documents[0].sources[0].settings.split = 1; });
+  await assert.rejects(parseBackupBlob(rezip(fullSplit)), /손상되어 복원할 수 없어요/);
+});
+
 test('backup timestamps outside the valid Date range are rejected when creating a backup', async () => {
   const updatedAtEntry = sampleEntries();
   updatedAtEntry[0].doc.updatedAt = 1e20;

@@ -110,7 +110,7 @@ function validateSettings(settings, makeError) {
   }
   if (twiceArea / 2 < 0.0004) throw makeError();
   if ('mode' in settings && typeof settings.mode !== 'string') throw makeError();
-  if ('split' in settings && settings.split !== null && !(isFiniteNumber(settings.split) && settings.split >= 0 && settings.split <= 1)) throw makeError();
+  if ('split' in settings && settings.split !== null && !(isFiniteNumber(settings.split) && settings.split > 0 && settings.split < 1)) throw makeError();
   for (const key of ['turns', 'spreadTurns']) {
     if (key in settings && settings[key] !== undefined && !(Number.isInteger(settings[key]) && settings[key] >= 0 && settings[key] <= 3)) throw makeError();
   }
