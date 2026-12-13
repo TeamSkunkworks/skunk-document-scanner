@@ -40,37 +40,34 @@ export function normalized(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase();
 }
 
-function mapNormIndex(original, normIndex) {
-  if (normIndex <= 0) return 0;
-  let low = 1;
+function foldOcrWhitespace(text) {
+  return text.replace(/\s{2,}|[^\S ]/g, ' ');
+}
+
+function normalizedOcr(value) {
+  return foldOcrWhitespace(normalized(value));
+}
+
+function mapNormIndex(original, normIndex, roundUp = false) {
+  let low = 0;
   let high = original.length;
-  let exact = -1;
-  let exceeded = -1;
-  while (low <= high) {
-    const index = Math.floor((low + high) / 2);
-    const length = normalized(original.slice(0, index)).length;
-    if (length === normIndex) {
-      exact = index;
-      high = index - 1;
-    } else if (length < normIndex) {
-      low = index + 1;
+  let exact = normIndex === 0;
+  while (low < high) {
+    const index = Math.ceil((low + high) / 2);
+    const length = normalizedOcr(original.slice(0, index)).length;
+    if (length <= normIndex) {
+      low = index;
+      exact = length === normIndex;
     } else {
-      exceeded = index;
       high = index - 1;
     }
   }
-  if (exact >= 0) return exact;
-  if (exceeded >= 0) return exceeded - 1;
-  return -1;
+  return roundUp && !exact ? low + 1 : low;
 }
 
 function excerptFor(original, normIndex, normLength) {
   const start = mapNormIndex(original, normIndex);
-  const end = mapNormIndex(original, normIndex + normLength);
-  if (start < 0 || end < 0 || end < start) {
-    const head = original.slice(0, 72);
-    return head.length < original.length ? `${head}…` : head;
-  }
+  const end = mapNormIndex(original, normIndex + normLength, true);
   const from = Math.max(0, start - 36);
   const to = Math.min(original.length, end + 36);
   return `${from > 0 ? '…' : ''}${original.slice(from, to)}${to < original.length ? '…' : ''}`;
@@ -79,23 +76,24 @@ function excerptFor(original, normIndex, normLength) {
 export const SEARCH_EXCERPT_LIMIT = 5;
 
 export function ocrMatches(summary, needle) {
-  if (!needle || !String(needle).trim()) return false;
+  const foldedNeedle = foldOcrWhitespace(String(needle ?? '')).trim();
+  if (!foldedNeedle) return false;
   if (Array.isArray(summary?.ocrPages) && summary.ocrPages.length > 0) {
-    return summary.ocrPages.some((page) => normalized(page?.text).includes(needle));
+    return summary.ocrPages.some((page) => normalizedOcr(page?.text).includes(foldedNeedle));
   }
   if (!Array.isArray(summary?.ocrTexts)) return false;
-  return summary.ocrTexts.some((text) => normalized(text).includes(needle));
+  return summary.ocrTexts.some((text) => normalizedOcr(text).includes(foldedNeedle));
 }
 
 export function searchExcerpts(summary, query) {
-  const needle = normalized(String(query ?? '').trim());
+  const needle = normalizedOcr(query).trim();
   if (!needle || !summary?.ocrPages) return [];
   const hits = [];
   const extraHits = [];
   let total = 0;
   for (const page of summary.ocrPages) {
     const text = String(page.text ?? '');
-    const at = normalized(text).indexOf(needle);
+    const at = normalizedOcr(text).indexOf(needle);
     if (at < 0) continue;
     total += 1;
     const entry = { pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) };

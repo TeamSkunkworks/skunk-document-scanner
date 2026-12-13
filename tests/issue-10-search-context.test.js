@@ -110,6 +110,18 @@ test('match near the end of a long page maps to the original context', () => {
   assert.equal(hits[0].excerpt, `…${text.slice(at - 36, at + '끝검색어'.length + 36)}…`);
 });
 
+test('cross-line phrase excerpts keep original whitespace and page metadata', () => {
+  const before = `ﬀ 앞 문맥 ${' \t'.repeat(1000)}`;
+  const phrase = '가나다\r\n \t라마바';
+  const after = ` ${'뒤'.repeat(40)}`;
+  const text = `${before}${phrase}${after}`;
+  const summary = collectOcrPages([page('blank', null), page('phrase', text)]);
+  const expected = [{ pageId: 'phrase', pageNumber: 2, excerpt: `…${before.slice(-36)}${phrase}${after.slice(0, 36)}…` }];
+  assert.deepEqual(summary.ocrTexts, [text]);
+  assert.deepEqual(searchExcerpts(summary, '가나다 라마바'), expected);
+  assert.deepEqual(searchExcerpts(summary, '가나다  \t 라마바'), expected);
+});
+
 test('matches after compatibility expansions map back to original text', () => {
   const ligature = searchExcerpts({ ocrPages: [{ id: 'l', number: 1, text: 'ﬀ 앞뒤 검색어' }] }, '검색어');
   assert.equal(ligature[0].excerpt, 'ﬀ 앞뒤 검색어');
