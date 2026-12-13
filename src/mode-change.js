@@ -133,6 +133,7 @@ export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, s
     width: render.width,
     height: render.height,
     image: render.image,
+    ...(render.thumbnail ? { thumbnail: render.thumbnail } : {}),
     ocr: null,
     preservedOcr: preservedList[side] ?? null,
     ...(importedFileKey ? { importedFileKey } : {}),
