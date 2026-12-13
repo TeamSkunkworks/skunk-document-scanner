@@ -104,7 +104,7 @@ test('createPinchController ignores third pointer and reset clears active pinch 
   assert.equal(applies, 1);
 });
 
-async function startTouchApp(t) {
+async function startTouchApp(t, viewport = { width: 390, height: 844 }) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-issue-97-'));
   const outDir = join(work, 'site');
   let server;
@@ -125,11 +125,7 @@ async function startTouchApp(t) {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await launchChromium();
 
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    hasTouch: true,
-    isMobile: true,
-  });
+  const context = await browser.newContext({ viewport, hasTouch: true, isMobile: true });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors = [];
@@ -139,7 +135,7 @@ async function startTouchApp(t) {
   return { page, cdp, errors };
 }
 
-async function importSingleMarker(page) {
+async function importMarkers(page, count = 1) {
   const base64 = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 800;
@@ -154,10 +150,11 @@ async function importSingleMarker(page) {
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
-  await importDialog.locator('input[type=file]').setInputFiles([
-    { name: 'pinch-test.png', mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') },
-  ]);
-  await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  const buffer = Buffer.from(base64, 'base64');
+  await importDialog.locator('input[type=file]').setInputFiles(Array.from({ length: count }, (_, index) => ({
+    name: `pinch-test-${index + 1}.png`, mimeType: 'image/png', buffer,
+  })));
+  await importDialog.getByRole('button', { name: `완료 · ${count}장` }).click();
   await importDialog.waitFor({ state: 'hidden' });
   await page.locator('[data-page-viewport] img').waitFor();
 }
@@ -177,33 +174,64 @@ async function dispatchPinch(cdp, cx, cy, startHalf, endHalf) {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
-test('touch pinch zooms document view and allows one-finger pan afterwards', async (t) => {
-  const { page, cdp, errors } = await startTouchApp(t);
-  await importSingleMarker(page);
+async function dispatchVerticalSwipe(cdp, x, startY, endY) {
+  const points = (y) => [{ x: Math.round(x), y: Math.round(y), id: 1 }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(startY) });
+  for (const step of [0.2, 0.4, 0.6, 0.8, 1]) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: points(startY + (endY - startY) * step),
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+test('on a 320×640 screen, a swipe pans the zoomed image and scrolls the document at 100%', async (t) => {
+  const { page, cdp, errors } = await startTouchApp(t, { width: 320, height: 640 });
+  await importMarkers(page, 2);
 
   const viewport = page.locator('[data-page-viewport]');
-  const box = await viewport.boundingBox();
+  const image = viewport.locator('img');
+  const zoomLevel = page.locator('[data-zoom-level]');
+  const box = await image.boundingBox();
   assert.ok(box);
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
 
   await dispatchPinch(cdp, cx, cy, 40, 120);
-  const zoomText = await page.locator('[data-zoom-level]').textContent();
+  const zoomText = await zoomLevel.textContent();
   const zoomPercent = Number.parseInt(zoomText || '100', 10);
   assert.ok(zoomPercent > 150, `expected zoom > 150%, got ${zoomText}`);
 
-  const beforePan = await viewport.locator('img').evaluate((img) => img.style.transform);
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(cx), y: Math.round(cy), id: 1 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(cx + 45), y: Math.round(cy + 20), id: 1 }] });
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  const afterPan = await viewport.locator('img').evaluate((img) => img.style.transform);
-  assert.notEqual(afterPan, beforePan);
+  const scrollBeforePan = await page.evaluate(() => window.scrollY);
+  const topBeforePan = (await image.boundingBox()).y;
+  await dispatchVerticalSwipe(cdp, cx, cy, cy - 45);
+  const topAfterPan = (await image.boundingBox()).y;
+  assert.ok(topAfterPan < topBeforePan - 30, 'the swipe should move the enlarged image up');
+  assert.equal(await page.evaluate(() => window.scrollY), scrollBeforePan);
+
+  await viewport.press('0');
+  assert.equal(await zoomLevel.textContent(), '100%');
+  const fitBox = await image.boundingBox();
+  assert.ok(fitBox);
+  const scrollBeforeSwipe = await page.evaluate(() => window.scrollY);
+  await dispatchVerticalSwipe(cdp, fitBox.x + fitBox.width / 2, fitBox.y + fitBox.height / 2, 24);
+  await page.waitForFunction((startY) => {
+    if (window.scrollY <= startY) return false;
+    return ['.page-toolbar button[data-action="edit"]', '.page-list > button[data-action="page"]:last-child'].every((selector) => {
+      const button = document.querySelector(selector);
+      if (!button) return false;
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+  }, scrollBeforeSwipe);
+  assert.equal(await zoomLevel.textContent(), '100%');
   assert.deepEqual(errors, []);
 });
 
 test('touch pinch zooms editor crop stage without moving handles and fit resets to 100%', async (t) => {
   const { page, cdp, errors } = await startTouchApp(t);
-  await importSingleMarker(page);
+  await importMarkers(page);
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
   const dialog = page.getByRole('dialog');
@@ -236,7 +264,7 @@ test('touch pinch zooms editor crop stage without moving handles and fit resets 
 
 test('two-finger pinch starting on a corner handle zooms without moving the handle', async (t) => {
   const { page, cdp, errors } = await startTouchApp(t);
-  await importSingleMarker(page);
+  await importMarkers(page);
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
   const dialog = page.getByRole('dialog');
@@ -286,7 +314,7 @@ test('two-finger pinch starting on a corner handle zooms without moving the hand
 
 test('two-finger pinch still works after first finger moves at 100% zoom', async (t) => {
   const { page, cdp, errors } = await startTouchApp(t);
-  await importSingleMarker(page);
+  await importMarkers(page);
 
   const viewport = page.locator('[data-page-viewport]');
   const box = await viewport.boundingBox();
