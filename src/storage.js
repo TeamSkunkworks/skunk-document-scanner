@@ -24,6 +24,8 @@ export function isQuotaError(error) {
   return /quota/i.test(`${error.name ?? ''} ${error.message ?? ''}`);
 }
 
+const SW_STATES = new Set(['unknown', 'installing', 'failed', 'waiting', 'ready']);
+
 export function summarizeStorage(input = {}) {
   const estimate = input.estimate ?? null;
   const usage = nonNegativeFinite(input.usage ?? estimate?.usage);
@@ -33,6 +35,7 @@ export function summarizeStorage(input = {}) {
   const remaining = usage !== null && quota !== null ? Math.max(0, quota - usage) : null;
   const percentUsed = usage !== null && quota > 0 ? Math.min(100, usage / quota * 100) : null;
   const offlineReady = typeof input.offlineReady === 'boolean' ? input.offlineReady : null;
+  const swState = typeof input.swState === 'string' && SW_STATES.has(input.swState) ? input.swState : 'unknown';
   return {
     usage,
     quota,
@@ -42,6 +45,7 @@ export function summarizeStorage(input = {}) {
     persistSupported,
     canRequestPersist: persistSupported && persisted !== true,
     offlineReady,
+    swState,
     supported: Boolean(estimate || usage !== null || quota !== null || persisted !== null || persistSupported),
     nearFull: percentUsed !== null && Math.round(percentUsed) >= 90,
   };
@@ -70,11 +74,17 @@ export function storageStatusCopy(input = {}) {
     : status.persisted === false
       ? '브라우저가 오래 쓰지 않은 데이터를 자동으로 지울 수 있어요.'
       : '자동으로 지워질 수 있다고 보고 중요한 문서는 파일로 내보내 백업하세요.';
-  const offlineLabel = status.offlineReady === true
-    ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
-    : status.offlineReady === false
-      ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
-      : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
+  const offlineLabel = status.swState === 'waiting'
+    ? '새 버전이 준비됐어요. 현재 작업을 마친 뒤 원하는 시점에 적용할 수 있어요.'
+    : status.swState === 'installing'
+      ? '오프라인 앱 파일을 설치하는 중이에요…'
+      : status.swState === 'failed'
+        ? '오프라인 앱 파일 설치에 실패했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
+        : status.offlineReady === true
+          ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
+          : status.offlineReady === false
+            ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
+            : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
   const compactUsage = status.remaining !== null
     ? `남은 공간 약 ${formatStorageBytes(status.remaining)}`
     : status.quota !== null
@@ -94,6 +104,8 @@ export function storageStatusCopy(input = {}) {
       ? '공간이 부족해지면 새 사진이 저장되지 않을 수 있어요. 중요한 문서는 먼저 내보내 백업하고, 백업이 끝난 문서만 삭제하세요.'
       : '',
     canRequestPersist: status.canRequestPersist,
+    canRetrySw: status.swState === 'failed',
+    swUpdateWaiting: status.swState === 'waiting',
     exportGuidance: '중요한 문서는 문서마다 내보내기로 PDF나 JPG 파일로 백업하세요. 브라우저에서 사이트 데이터를 직접 지우면 백업한 파일이 없으면 문서가 사라질 수 있어요.',
   };
 }

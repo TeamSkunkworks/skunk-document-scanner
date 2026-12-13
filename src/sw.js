@@ -173,7 +173,72 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('message', (event) => {
   const data = event.data;
-  if (!data || (data.type !== 'skunk:prepare-optional-resources' && data.type !== 'skunk:optional-resources-status')) return;
+  if (!data) return;
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (data.type === 'skunk:precache-status') {
+    const port = event.ports?.[0];
+    const reply = (payload) => {
+      try {
+        port?.postMessage(payload);
+      } catch {}
+    };
+    const task = (async () => {
+      const cache = await caches.open(cacheName);
+      const missing = [];
+      for (const url of urls) {
+        const cached = await cacheMatch(cache, url);
+        if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(fileByUrl.get(url) ?? url);
+      }
+      reply({
+        type: 'skunk:precache-status',
+        complete: missing.length === 0,
+        missing,
+      });
+    })().catch(() => {
+      reply({ type: 'skunk:precache-status', complete: false, missing: [...FILES] });
+    });
+    if (typeof event.waitUntil === 'function') event.waitUntil(task);
+    return;
+  }
+  if (data.type === 'skunk:repair-precache') {
+    const port = event.ports?.[0];
+    const reply = (payload) => {
+      try {
+        port?.postMessage(payload);
+      } catch {}
+    };
+    const task = (async () => {
+      const cache = await caches.open(cacheName);
+      const missing = [];
+      for (const url of urls) {
+        const cached = await cacheMatch(cache, url);
+        if (cached && await hasExpectedHash(cached, expectedHashValues(url))) continue;
+        try {
+          const response = await fetch(new Request(url, { cache: 'no-store' }));
+          if (!response.ok || !await hasExpectedHash(response, expectedHashValues(url))) {
+            missing.push(fileByUrl.get(url) ?? url);
+            continue;
+          }
+          await cache.put(url, response.clone());
+        } catch {
+          missing.push(fileByUrl.get(url) ?? url);
+        }
+      }
+      reply({
+        type: 'skunk:repair-precache',
+        complete: missing.length === 0,
+        missing,
+      });
+    })().catch(() => {
+      reply({ type: 'skunk:repair-precache', complete: false, missing: [...FILES] });
+    });
+    if (typeof event.waitUntil === 'function') event.waitUntil(task);
+    return;
+  }
+  if (data.type !== 'skunk:prepare-optional-resources' && data.type !== 'skunk:optional-resources-status') return;
   const port = event.ports?.[0];
   const reply = (payload) => {
     try {
