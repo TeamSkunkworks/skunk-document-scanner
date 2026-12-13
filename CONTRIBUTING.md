@@ -15,10 +15,10 @@ AI 코딩 에이전트를 사용해 작업하는 경우 [`AGENTS.md`](AGENTS.md)
 npm ci
 npm run dev     # 로컬 개발 서버
 npm run build   # 프로덕션 빌드 (dist/ 생성)
-npm test        # 전체 테스트 실행 (node --test tests/*.test.js)
+npm test        # 빌드 후 전체 테스트 실행
 ```
 
-> **참고**: `tests/scanner.test.js` 등 E2E/서비스 워커 테스트는 빌드된 `dist/`를 기준으로 실행됩니다. 코드 변경 후에는 반드시 `npm run build` 후 `npm test`를 실행하세요.
+개별 파일을 실행하려면 `node --test tests/scanner.test.js`처럼 파일 경로를 지정하세요. E2E/서비스 워커 테스트는 빌드된 `dist/`를 사용하므로, 이러한 테스트를 개별 실행할 때는 먼저 `npm run build`를 실행하세요.
 
 ---
 
