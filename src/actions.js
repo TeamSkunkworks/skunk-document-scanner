@@ -2,6 +2,7 @@ export {
   isEditedOcr,
   applyOcrPatch,
   preservedEditedOcr,
+  mergePreservedOcr,
   savedTextStatus,
 } from './actions/ocr-state.js';
 
