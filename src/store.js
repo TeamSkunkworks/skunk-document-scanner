@@ -24,6 +24,25 @@ function result(request) {
   });
 }
 
+export const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
+
+export class LibraryConflictError extends Error {
+  constructor(messageText, { docId, code } = {}) {
+    super(messageText);
+    this.name = 'LibraryConflictError';
+    this.docId = docId;
+    this.code = code;
+  }
+}
+
+export function isLibraryConflict(error) {
+  return error instanceof LibraryConflictError
+    || (error?.name === 'LibraryConflictError' && typeof error?.code === 'string');
+}
+
+export const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
+export const LIBRARY_CONFLICT_DELETED_MESSAGE = '다른 탭에서 문서가 삭제됐어요. 수정 내용을 새 문서로 따로 보관할 수 있어요.';
+
 export function collectOcrPages(pages) {
   const ocrTexts = [];
   const ocrPages = [];
@@ -110,7 +129,7 @@ function summarize({ id, title, updatedAt, pages, revision = 0 }) {
   return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, ocrPages, revision };
 }
 
-export async function openLibrary({ onBlocked } = {}) {
+export async function openLibrary({ onBlocked, onChange } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
     if (oldVersion >= 2) return;
@@ -133,7 +152,21 @@ export async function openLibrary({ onBlocked } = {}) {
     onBlocked?.();
   };
   const db = await result(request);
-  db.onversionchange = () => db.close();
+  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(LIBRARY_CHANGE_CHANNEL) : null;
+  channel?.unref?.();
+  const notifyChange = (change) => {
+    try {
+      channel?.postMessage({ type: 'library-changed', ...change });
+    } catch {
+    }
+  };
+  channel?.addEventListener('message', ({ data }) => {
+    if (data?.type === 'library-changed') onChange?.(data);
+  });
+  db.onversionchange = () => {
+    channel?.close();
+    db.close();
+  };
 
   function read(store, key) {
     const data = db.transaction(store).objectStore(store);
@@ -157,9 +190,10 @@ export async function openLibrary({ onBlocked } = {}) {
           const current = check.result;
           const revision = current ? current.revision ?? 0 : undefined;
           if (revision !== doc.revision) {
-            throw new Error(current
-              ? '다른 탭에서 문서가 변경됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.'
-              : '다른 탭에서 문서가 삭제됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.');
+            throw new LibraryConflictError(current ? LIBRARY_CONFLICT_CHANGED_MESSAGE : LIBRARY_CONFLICT_DELETED_MESSAGE, {
+              docId: doc.id,
+              code: current ? 'changed' : 'deleted',
+            });
           }
           enqueue(tx, current, fail);
         } catch (error) {
@@ -215,6 +249,7 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: next.revision, deleted: false });
       return { doc: next, summary };
     },
     async appendPages(doc, pages, { source } = {}) {
@@ -295,10 +330,11 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
     },
-    remove(doc) {
-      return write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
+    async remove(doc) {
+      await write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
         const tailReq = docs.get(tailKey(doc.id));
         tailReq.onsuccess = () => {
@@ -314,6 +350,7 @@ export async function openLibrary({ onBlocked } = {}) {
           }
         };
       });
+      notifyChange({ docId: doc.id, revision: (doc.revision ?? 0) + 1, deleted: true });
     },
   };
 }

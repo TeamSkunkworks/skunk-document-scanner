@@ -3,7 +3,7 @@ import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, o
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { collectOcrPages, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
 import { message, requestDialogClose } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -30,6 +30,8 @@ const legacyOcrPages = new Map();
 const legacyLoads = new Map();
 const expandedSearchDocs = new Set();
 let reordering = false;
+let syncDeferred = false;
+let syncRunning = null;
 let pendingEditor;
 let historyPop = false;
 let explicitClose = false;
@@ -168,19 +170,123 @@ async function openDocument(docId, replace = false, page) {
   }
 }
 
-async function saveDoc(doc, options) {
-  const { doc: next, summary } = await library.save({ ...doc, updatedAt: Date.now() }, options);
-  summaries.set(next.id, summary);
-  dropLegacyOcrPages(next.id);
+async function saveDoc(doc, options, rebase) {
+  try {
+    const { doc: next, summary } = await library.save({ ...doc, updatedAt: Date.now() }, options);
+    summaries.set(next.id, summary);
+    dropLegacyOcrPages(next.id);
+    if (activeDoc?.id === next.id) activeDoc = next;
+    return next;
+  } catch (error) {
+    if (!rebase || !isLibraryConflict(error) || error.code !== 'changed') throw error;
+    const latest = await library.get(doc.id);
+    if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+    const rebased = await rebase(latest, doc);
+    if (!rebased) throw error;
+    return saveDoc(rebased, options);
+  }
+}
+
+async function appendDoc(doc, pages, options) {
+  const { doc: appended, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
+  summaries.set(appended.id, summary);
+  dropLegacyOcrPages(appended.id);
+  const next = await library.get(appended.id) ?? appended;
   if (activeDoc?.id === next.id) activeDoc = next;
   return next;
 }
 
-async function appendDoc(doc, pages, options) {
-  const { doc: next, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
+async function refreshSummaries() {
+  summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+  return summaries;
+}
+
+async function saveAsNewDocument(doc, options) {
+  const preserved = { ...doc, id: id(), revision: undefined, createdAt: doc.createdAt ?? Date.now(), updatedAt: Date.now() };
+  const { doc: next, summary } = await library.save(preserved, options);
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   return next;
+}
+
+async function reloadDocument(docId) {
+  const latest = await library.get(docId);
+  if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId, code: 'deleted' });
+  dropLegacyOcrPages(latest.id);
+  await refreshSummaries();
+  return latest;
+}
+
+function hasOpenDialog() {
+  return Boolean(document.querySelector('dialog[open]'));
+}
+
+async function syncLibrary(change) {
+  if (!library || !summaries) return;
+  if (hasOpenDialog()) {
+    syncDeferred = true;
+    if (change?.docId && change.docId === activeDoc?.id) toast('다른 탭에서 문서가 변경됐어요. 편집이 끝나면 최신 내용을 불러옵니다.');
+    return;
+  }
+  if (syncRunning) return syncRunning;
+  syncRunning = (async () => {
+    try {
+      syncDeferred = false;
+      const nav = navigation;
+      const previous = new Map(summaries);
+      await refreshSummaries();
+      if (nav !== navigation) return;
+      if (activeDoc) {
+        const summary = summaries.get(activeDoc.id);
+        if (!summary) {
+          dropLegacyOcrPages(activeDoc.id);
+          go(null, undefined, true);
+          toast('다른 탭에서 이 문서를 삭제했어요.');
+          return;
+        }
+        if ((summary.revision ?? 0) === (activeDoc.revision ?? 0)) return;
+        const latest = await library.get(activeDoc.id);
+        if (nav !== navigation) return;
+        if (!latest) {
+          dropLegacyOcrPages(activeDoc.id);
+          go(null, undefined, true);
+          toast('다른 탭에서 이 문서를 삭제했어요.');
+          return;
+        }
+        dropLegacyOcrPages(latest.id);
+        const top = app.querySelector('.page-list')?.scrollTop;
+        activeDoc = latest;
+        render();
+        if (top != null) app.querySelector('.page-list').scrollTop = top;
+        toast('다른 탭에서 문서가 변경되어 최신 내용을 불러왔어요.');
+        return;
+      }
+      const changedList = previous.size !== summaries.size
+        || [...summaries].some(([docId, summary]) => {
+          const before = previous.get(docId);
+          return !before || before.revision !== summary.revision || before.title !== summary.title || before.updatedAt !== summary.updatedAt || before.pageCount !== summary.pageCount;
+        });
+      if (!changedList) return;
+      const search = app.querySelector('#document-search');
+      const focused = document.activeElement === search;
+      const start = search?.selectionStart;
+      const end = search?.selectionEnd;
+      render();
+      if (focused) {
+        const next = app.querySelector('#document-search');
+        next?.focus({ preventScroll: true });
+        try {
+          next.setSelectionRange(start, end);
+        } catch {
+        }
+      }
+    } catch {
+    } finally {
+      syncRunning = null;
+      if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+    }
+  })();
+  return syncRunning;
 }
 
 function newTitle(blob) {
@@ -191,6 +297,7 @@ function newTitle(blob) {
 function scan(doc, importOnly) {
   let target = doc;
   let newest;
+  let preservedAsNew = false;
   const added = [];
   const noteExplicit = (event) => {
     const scanner = document.querySelector('dialog.scanner-dialog[open]');
@@ -216,7 +323,19 @@ function scan(doc, importOnly) {
         ...(importedFileKey ? { importedFileKey } : {}),
       })));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-      target = await appendDoc(receiving, pages, { source });
+      try {
+        target = await appendDoc(receiving, pages, { source });
+      } catch (error) {
+        if (!isLibraryConflict(error)) throw error;
+        if (error.code === 'changed') {
+          const latest = await library.get(receiving.id);
+          if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
+          target = await appendDoc(latest, pages, { source });
+        } else {
+          target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+          preservedAsNew = true;
+        }
+      }
       added.push(...pages);
       newest = pages[0].id;
       return pages.length;
@@ -231,15 +350,19 @@ function scan(doc, importOnly) {
     const quotaOnly = failureSummary ? failureSummary.other === 0 && failureSummary.quota > 0 : true;
     if (count) {
       storageUI.clearMessage();
-      const next = { ...target, pages: [...(doc?.pages ?? []), ...added] };
+      const next = target;
       if (activeDoc?.id === next.id) activeDoc = next;
-      if (!historyPop && closedExplicitly) go(next, newest);
+      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest);
       else if (!historyPop && !routeId()) render();
       toast(pending
-        ? quotaOnly
-          ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
-          : `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.`
-        : `${count}장을 보관함에 저장했어요.`);
+        ? preservedAsNew
+          ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요.`
+          : quotaOnly
+            ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
+            : `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.`
+        : preservedAsNew
+          ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
+          : `${count}장을 보관함에 저장했어요.`);
     } else if (pending) {
       if (!historyPop && !routeId()) render();
       toast(quotaOnly
@@ -258,67 +381,99 @@ async function editPage(doc, page, isCurrent) {
   const modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, originalMode === 'book' ? 'document' : 'book');
   let preservedCount = 0;
   let modeChangeSaved = false;
+  let preservedAsNew = false;
+  let editorBase = doc;
+  async function buildEdited(baseDoc, settings, renderSide) {
+    if (settings.mode !== originalMode) {
+      const renders = [renderSide(0)];
+      if (settings.mode === 'book') renders.push(renderSide(1));
+      const rendered = await Promise.all(renders.map(async (canvas) => ({
+        image: await canvasBlob(canvas),
+        width: canvas.width,
+        height: canvas.height,
+      })));
+      const replacements = buildModeChangePages({
+        pages: baseDoc.pages,
+        sourceId: original.id,
+        mode: settings.mode,
+        renders: rendered,
+        makeId: id,
+        savedAt: Date.now(),
+      });
+      const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
+      return { nextDoc: { ...baseDoc, pages }, replacements };
+    }
+    const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
+    const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
+    const filterChanged = oldFilter !== newFilter;
+    const spatialChanged = JSON.stringify(oldSpatial) !== JSON.stringify(newSpatial);
+    let nextPreservedCount = 0;
+    const changed = await Promise.all(baseDoc.pages.map(async (item) => {
+      if (item.sourceId !== original.id) return item;
+      const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
+      const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
+      if (!filterChanged && !spatialChanged && !spotsChanged) return item;
+      const image = renderSide(item.side);
+      if (!spatialChanged && !spotsChanged) {
+        return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
+      }
+      const edited = isEditedOcr(item.ocr);
+      if (edited) nextPreservedCount += 1;
+      return {
+        ...item,
+        image: await canvasBlob(image),
+        width: image.width,
+        height: image.height,
+        ocr: null,
+        preservedOcr: edited ? { text: item.ocr.text, reason: 'edit', savedAt: Date.now() } : (item.preservedOcr ?? null),
+      };
+    }));
+    return { nextDoc: { ...baseDoc, pages: changed }, nextPreservedCount };
+  }
+  function noteBuilt(built) {
+    if (built.replacements) {
+      pageId = built.replacements[0]?.id;
+      preservedCount = modeChangePlan.editedPageNumbers.length + (modeChangePlan.hasPreserved ? 1 : 0);
+      modeChangeSaved = true;
+    } else {
+      preservedCount = built.nextPreservedCount;
+      modeChangeSaved = false;
+    }
+  }
   await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
     async save(settings, renderSide) {
-      if (settings.mode !== originalMode) {
-        const renders = [renderSide(0)];
-        if (settings.mode === 'book') renders.push(renderSide(1));
-        const rendered = await Promise.all(renders.map(async (canvas) => ({
-          image: await canvasBlob(canvas),
-          width: canvas.width,
-          height: canvas.height,
-        })));
-        const replacements = buildModeChangePages({
-          pages: doc.pages,
-          sourceId: original.id,
-          mode: settings.mode,
-          renders: rendered,
-          makeId: id,
-          savedAt: Date.now(),
-        });
-        const pages = restructurePagesForModeChange(doc.pages, original.id, replacements);
-        await saveDoc({ ...doc, pages }, { source: { ...original, settings } });
-        pageId = replacements[0]?.id;
-        preservedCount = modeChangePlan.editedPageNumbers.length + (modeChangePlan.hasPreserved ? 1 : 0);
-        modeChangeSaved = true;
-        return;
+      const built = await buildEdited(editorBase, settings, renderSide);
+      editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
+      noteBuilt(built);
+    },
+    async reload() {
+      editorBase = await reloadDocument(doc.id);
+      return editorBase;
+    },
+    async saveAsNew(settings, renderSide) {
+      const built = await buildEdited(editorBase, settings, renderSide);
+      const newSourceId = id();
+      const pages = built.nextDoc.pages.map((item) => item.sourceId === original.id ? { ...item, sourceId: newSourceId } : item);
+      const next = await saveAsNewDocument({ ...built.nextDoc, pages }, { source: { ...original, id: newSourceId, settings } });
+      editorBase = next;
+      preservedAsNew = true;
+      if (activeDoc?.id === doc.id) {
+        activeDoc = next;
+        setRoute(next.id, true);
       }
-      const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
-      const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
-      const filterChanged = oldFilter !== newFilter;
-      const spatialChanged = JSON.stringify(oldSpatial) !== JSON.stringify(newSpatial);
-      let nextPreservedCount = 0;
-      const changed = await Promise.all(doc.pages.map(async (item) => {
-        if (item.sourceId !== original.id) return item;
-        const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
-        const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
-        if (!filterChanged && !spatialChanged && !spotsChanged) return item;
-        const image = renderSide(item.side);
-        if (!spatialChanged && !spotsChanged) {
-          return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
-        }
-        const edited = isEditedOcr(item.ocr);
-        if (edited) nextPreservedCount += 1;
-        return {
-          ...item,
-          image: await canvasBlob(image),
-          width: image.width,
-          height: image.height,
-          ocr: null,
-          preservedOcr: edited ? { text: item.ocr.text, reason: 'edit', savedAt: Date.now() } : (item.preservedOcr ?? null),
-        };
-      }));
-      await saveDoc({ ...doc, pages: changed }, { source: { ...original, settings } });
-      preservedCount = nextPreservedCount;
+      noteBuilt(built);
+      if (!built.replacements) pageId = pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
     }, onSaved() {
       render();
-      toast(modeChangeSaved
-        ? (preservedCount > 0
-          ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-          : '스캔 유형을 바꿔 저장했어요.')
-        : preservedCount > 0
-          ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-          : '보정을 저장했어요.');
+      toast(preservedAsNew
+        ? '보정을 새 문서로 따로 저장했어요.'
+        : modeChangeSaved
+          ? (preservedCount > 0
+            ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+            : '스캔 유형을 바꿔 저장했어요.')
+          : preservedCount > 0
+            ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+            : '보정을 저장했어요.');
     },
   });
 }
@@ -411,34 +566,117 @@ app.addEventListener('click', async (event) => {
         let live = doc;
         openRecognition({ doc, page, async save(updates) {
           live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item) });
+        }, async reload() {
+          live = await reloadDocument(doc.id);
+          return live;
+        }, async saveAsNew(updates) {
+          const pages = live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item);
+          const next = await saveAsNewDocument({ ...live, pages });
+          live = next;
+          if (activeDoc?.id === doc.id) {
+            activeDoc = next;
+            setRoute(next.id, true);
+          }
+          return next;
         }, onSaved: render });
         break;
       }
-      case 'rename': openRename(doc, (title) => saveDoc({ ...doc, title }), () => saved('문서 이름을 바꿨어요.')); break;
+      case 'rename': {
+        let base = doc;
+        openRename(doc, async (title) => {
+          base = await saveDoc({ ...base, title });
+        }, (path) => saved(path === 'preserved' ? '수정 내용을 새 문서로 따로 보관했어요.' : '문서 이름을 바꿨어요.'), {
+          async reload() {
+            base = await reloadDocument(doc.id);
+            return base;
+          },
+          async saveAsNew(title) {
+            const next = await saveAsNewDocument({ ...base, title });
+            base = next;
+            if (activeDoc?.id === doc.id) {
+              activeDoc = next;
+              setRoute(next.id, true);
+            }
+            return next;
+          },
+        });
+        break;
+      }
       case 'delete-doc': openConfirm({
         title: '문서를 삭제할까요?', description: `‘${doc.title}’과 원본 사진이 이 기기에서 삭제됩니다.`,
-        async confirm() { await library.remove(doc); summaries.delete(doc.id); dropLegacyOcrPages(doc.id); },
+        async confirm() {
+          try {
+            await library.remove(doc);
+          } catch (error) {
+            if (!isLibraryConflict(error)) throw error;
+            if (error.code !== 'deleted') {
+              const latest = await library.get(doc.id);
+              if (latest) await library.remove(latest);
+            }
+          }
+          summaries.delete(doc.id);
+          dropLegacyOcrPages(doc.id);
+        },
         onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
       }); break;
       case 'delete-page': openConfirm({
         title: '이 페이지를 삭제할까요?', description: '이 페이지와 인식한 텍스트가 삭제됩니다.',
         async confirm() {
-          const pages = doc.pages.filter((item) => item.id !== page.id);
-          const removedSources = pages.some((item) => item.sourceId === page.sourceId) ? [] : [page.sourceId];
-          await saveDoc({ ...doc, pages }, { removedSources });
-          pageId = pages[Math.min(doc.pages.indexOf(page), pages.length - 1)]?.id;
+          const build = (base) => {
+            const pages = base.pages.filter((item) => item.id !== page.id);
+            const removedSources = pages.some((item) => item.sourceId === page.sourceId) ? [] : [page.sourceId];
+            return { nextDoc: { ...base, pages }, removedSources, index: base.pages.findIndex((item) => item.id === page.id) };
+          };
+          try {
+            const built = build(doc);
+            await saveDoc(built.nextDoc, { removedSources: built.removedSources });
+            pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
+          } catch (error) {
+            if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
+            const latest = await library.get(doc.id);
+            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            if (!latest.pages.some((item) => item.id === page.id)) {
+              await refreshSummaries();
+              activeDoc = latest;
+              pageId = latest.pages[0]?.id;
+              return;
+            }
+            const built = build(latest);
+            await saveDoc(built.nextDoc, { removedSources: built.removedSources });
+            pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
+          }
         }, onSaved() { saved('페이지를 삭제했어요.'); },
       }); break;
       case 'move-before':
       case 'move-after': {
-        const index = doc.pages.indexOf(page);
-        const next = index + (action === 'move-before' ? -1 : 1);
-        if (next < 0 || next >= doc.pages.length) break;
+        const swapIn = (base) => {
+          const pages = base.pages.slice();
+          const from = pages.findIndex((item) => item.id === page.id);
+          const to = from + (action === 'move-before' ? -1 : 1);
+          if (from < 0 || to < 0 || to >= pages.length) return null;
+          [pages[from], pages[to]] = [pages[to], pages[from]];
+          return { ...base, pages };
+        };
+        let target = swapIn(doc);
+        if (!target) break;
         reordering = true;
         try {
-          const pages = doc.pages.slice();
-          [pages[index], pages[next]] = [pages[next], pages[index]];
-          await saveDoc({ ...doc, pages });
+          try {
+            await saveDoc(target);
+          } catch (error) {
+            if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
+            const latest = await library.get(doc.id);
+            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            target = swapIn(latest);
+            if (!target) {
+              await refreshSummaries();
+              activeDoc = latest;
+              render();
+              toast('다른 탭에서 페이지가 변경되어 최신 순서를 불러왔어요. 순서는 바꾸지 않았어요.');
+              break;
+            }
+            await saveDoc(target);
+          }
           pageId = page.id;
           saved('페이지 순서를 바꿨어요.');
         } finally {
@@ -462,6 +700,13 @@ app.addEventListener('change', (event) => {
     sort = event.target.value;
     refreshResults();
   }
+});
+new MutationObserver(() => {
+  if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+}).observe(document.body, { childList: true });
+window.addEventListener('focus', () => { void syncLibrary(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void syncLibrary();
 });
 window.addEventListener('popstate', async () => {
   if (!summaries) return;
@@ -509,7 +754,7 @@ function showStartupError() {
 async function boot() {
   app.innerHTML = '<main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>';
   try {
-    library = await openLibrary({ onBlocked: showBlocked });
+    library = await openLibrary({ onBlocked: showBlocked, onChange: (change) => { void syncLibrary(change); } });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
     await storageUI.initStatus();
     await openDocument(routeId(), true);

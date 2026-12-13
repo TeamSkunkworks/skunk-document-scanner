@@ -1,6 +1,7 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
+import { isLibraryConflict } from './store.js';
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -367,6 +368,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null }, quota: true });
         updateRetryButton();
         say(quotaFailureGuidance('capture'));
+      } else if (isLibraryConflict(error) && blob) {
+        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null }, quota: false });
+        updateRetryButton();
+        say(`${message(error, '촬영한 사진을 저장하지 못했어요.')} 실패한 사진 다시 저장으로 이어서 저장할 수 있어요.`);
       } else {
         say(message(error, '촬영한 사진을 저장하지 못했어요.'));
       }

@@ -3,8 +3,9 @@ import { message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi, zoomPanStep } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
+import { isLibraryConflict } from './store.js';
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan }) {
+export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan, reload, saveAsNew }) {
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
     pixels.close?.();
@@ -71,6 +72,11 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const modeConfirmText = dialog.querySelector('[data-mode-confirm-text]');
   const modeCancelButton = dialog.querySelector('[data-mode-cancel]');
   const modeApplyButton = dialog.querySelector('[data-mode-apply]');
+  const conflictPanel = dialog.querySelector('[data-conflict-panel]');
+  const conflictText = dialog.querySelector('[data-conflict-text]');
+  const conflictReapply = dialog.querySelector('[data-conflict-reapply]');
+  const conflictPreserve = dialog.querySelector('[data-conflict-preserve]');
+  const conflictCancel = dialog.querySelector('[data-conflict-cancel]');
   const zoomLevel = dialog.querySelector('[data-zoom-level]');
   const zoomOutButton = dialog.querySelector('[data-zoom-out]');
   const zoomInButton = dialog.querySelector('[data-zoom-in]');
@@ -468,7 +474,24 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     confirmingDiscard = false;
     dialog.close();
   });
-  async function performSave() {
+  let conflictError = null;
+  function showConflict(error) {
+    conflictError = error;
+    conflictText.textContent = message(error, '보정을 저장하지 못했어요.');
+    conflictPanel.hidden = false;
+    conflictReapply.hidden = error.code !== 'changed' || typeof reload !== 'function';
+    conflictPreserve.hidden = typeof saveAsNew !== 'function';
+    saveButton.hidden = true;
+    warning.textContent = '';
+    (conflictReapply.hidden ? conflictPreserve : conflictReapply).focus({ preventScroll: true });
+  }
+  function clearConflict(restoreSave = true) {
+    conflictError = null;
+    conflictPanel.hidden = true;
+    conflictText.textContent = '';
+    if (restoreSave && modeConfirm.hidden) saveButton.hidden = false;
+  }
+  async function attemptSave(saveFn) {
     if (working) return;
     working = true;
     setBusy(dialog, true);
@@ -478,13 +501,16 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     discardChangesButton.disabled = true;
     modeCancelButton.disabled = true;
     modeApplyButton.disabled = true;
+    conflictReapply.disabled = true;
+    conflictPreserve.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
-      await save(settings, (side) => renderEditedPages(2048, side)[side]);
+      await saveFn(settings, (side) => renderEditedPages(2048, side)[side]);
       changed = true;
       dialog.close();
     } catch (error) {
-      warning.textContent = message(error, '보정을 저장하지 못했어요.');
+      if (isLibraryConflict(error) && (reload || saveAsNew)) showConflict(error);
+      else warning.textContent = message(error, '보정을 저장하지 못했어요.');
     } finally {
       working = false;
       controls.inert = false;
@@ -494,8 +520,46 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
       modeApplyButton.disabled = false;
+      conflictReapply.disabled = false;
+      conflictPreserve.disabled = false;
+      if (conflictPanel.hidden) saveButton.hidden = false;
     }
   }
+  async function performSave() {
+    await attemptSave(save);
+  }
+  conflictCancel.addEventListener('click', () => {
+    if (working) return;
+    clearConflict();
+    warning.textContent = '보정 내용은 그대로 남아 있어요.';
+    saveButton.focus();
+  });
+  conflictReapply.addEventListener('click', async () => {
+    if (working || !conflictError || typeof reload !== 'function') return;
+    working = true;
+    setBusy(dialog, true);
+    controls.inert = true;
+    warning.textContent = '최신 버전을 불러오는 중…';
+    try {
+      await reload();
+    } catch (error) {
+      if (isLibraryConflict(error)) showConflict(error);
+      warning.textContent = message(error, '최신 버전을 불러오지 못했어요.');
+      return;
+    } finally {
+      working = false;
+      controls.inert = false;
+      setBusy(dialog, false);
+    }
+    clearConflict(false);
+    await performSave();
+    if (!dialog.open && conflictPanel.hidden) saveButton.hidden = false;
+  });
+  conflictPreserve.addEventListener('click', async () => {
+    if (working || !conflictError || typeof saveAsNew !== 'function') return;
+    clearConflict(false);
+    await attemptSave(saveAsNew);
+  });
   saveButton.addEventListener('click', async () => {
     if (!hasChanges()) { dialog.close(); return; }
     if (modeChanged()) {
