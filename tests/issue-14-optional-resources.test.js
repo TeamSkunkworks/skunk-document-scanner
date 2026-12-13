@@ -198,7 +198,9 @@ test('build separates basic precache from OCR and searchable PDF resources', () 
 
   const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.equal(mainSource.includes("privateLabel = '기본 오프라인 준비됨'"), false);
-  assert.match(mainSource, /offlineReady: true/);
+  const storageUiSource = readFileSync(new URL('../src/main/storage-ui.js', import.meta.url), 'utf8');
+  assert.match(storageUiSource, /verifyPrecache/);
+  assert.match(storageUiSource, /skunk:precache-status/);
   assert.match(mainSource, /문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요/);
 
   const recognitionSource = readFileSync(new URL('../src/actions/recognition.js', import.meta.url), 'utf8');

@@ -122,6 +122,7 @@ export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, s
   const bySide = pages
     .filter((page) => page.sourceId === sourceId)
     .sort((a, b) => (a.side ?? 0) - (b.side ?? 0));
+  const importedFileKey = bySide.find((page) => page.importedFileKey)?.importedFileKey;
   const preservedList = mode === 'book'
     ? [splitPreserved(bySide[0], savedAt), null]
     : [combinedPreserved(bySide, savedAt)];
@@ -134,6 +135,7 @@ export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, s
     image: render.image,
     ocr: null,
     preservedOcr: preservedList[side] ?? null,
+    ...(importedFileKey ? { importedFileKey } : {}),
   }));
 }
 

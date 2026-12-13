@@ -129,6 +129,7 @@ function showLocal() {
 }
 
 function render() {
+  pageZoom.resetPinch();
   const { doc, page } = current();
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
@@ -198,7 +199,7 @@ function scan(doc, importOnly) {
   };
   document.addEventListener('click', noteExplicit, true);
   document.addEventListener('keydown', noteExplicit, true);
-  openScanner({ importOnly, storageStatus: storageUI.getStatus(), async append(blob, { mode, pixels, corners }) {
+  openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (doc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
       const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -206,8 +207,10 @@ function scan(doc, importOnly) {
         id: id(), blob,
         settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
       };
+      const importedFileKey = pixels ? undefined : fileKey;
       const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
         id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+        ...(importedFileKey ? { importedFileKey } : {}),
       })));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
       target = await appendDoc(receiving, pages, { source });
@@ -348,10 +351,19 @@ app.addEventListener('click', async (event) => {
         button.disabled = true;
         button.textContent = '확인하는 중…';
         await storageUI.refreshStatus('저장 상태를 다시 확인했어요.');
+        await storageUI.syncServiceWorker();
         break;
       }
       case 'request-persist': {
         await storageUI.requestPersist(button);
+        break;
+      }
+      case 'retry-sw': {
+        await storageUI.retryServiceWorker(button);
+        break;
+      }
+      case 'apply-sw-update': {
+        storageUI.applyServiceWorkerUpdate(button);
         break;
       }
       case 'clear-search': {
@@ -391,7 +403,7 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
-      case 'export': openExport(doc); break;
+      case 'export': openExport(doc, page); break;
       case 'ocr': {
         let live = doc;
         openRecognition({ doc, page, async save(updates) {
@@ -505,10 +517,4 @@ async function boot() {
 
 await boot();
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
-    storageUI.setOfflineReady({ offlineReady: true });
-  }).catch(() => {
-    storageUI.setOfflineReady({ offlineReady: false });
-  });
-}
+storageUI.startServiceWorkerLifecycle();

@@ -1,10 +1,23 @@
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
+import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
 
 export function createPageZoomController({ app, getCurrentPage }) {
   let pageZoom = { scale: 1, x: 0, y: 0 };
   let pageZoomPageId;
   let pagePanDrag = null;
   const pagePanStep = 56;
+  const pagePinch = createPinchController({
+    getState: () => pageZoom,
+    getCenter: () => {
+      const rect = app.querySelector('[data-page-viewport]')?.getBoundingClientRect();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
+    apply: ({ scale, x, y }) => {
+      pageZoom.scale = scale;
+      pageZoom.x = x;
+      pageZoom.y = y;
+      applyPageZoom();
+    },
+  });
 
   function applyPageZoom() {
     const viewport = app.querySelector('[data-page-viewport]');
@@ -64,6 +77,7 @@ export function createPageZoomController({ app, getCurrentPage }) {
   }
 
   function endPagePan(event) {
+    pagePinch.up(event);
     if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
     pagePanDrag.viewport.classList.remove('dragging');
     pagePanDrag = null;
@@ -97,15 +111,23 @@ export function createPageZoomController({ app, getCurrentPage }) {
   }, { passive: false });
 
   app.addEventListener('pointerdown', (event) => {
-    if (pageZoom.scale <= 1 || event.button !== 0) return;
     const viewport = event.target.closest?.('[data-page-viewport]');
     if (!viewport || event.target.closest('button')) return;
+    if (pagePinch.down(event)) {
+      if (pagePanDrag) {
+        pagePanDrag.viewport.classList.remove('dragging');
+        pagePanDrag = null;
+      }
+      return;
+    }
+    if (pagePinch.active() || pageZoom.scale <= 1 || event.button !== 0) return;
     pagePanDrag = { pointerId: event.pointerId, viewport, startX: event.clientX, startY: event.clientY, originX: pageZoom.x, originY: pageZoom.y };
     viewport.setPointerCapture?.(event.pointerId);
     viewport.classList.add('dragging');
   });
 
   app.addEventListener('pointermove', (event) => {
+    if (pagePinch.move(event)) return;
     if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
     pageZoom.x = pagePanDrag.originX + event.clientX - pagePanDrag.startX;
     pageZoom.y = pagePanDrag.originY + event.clientY - pagePanDrag.startY;
@@ -127,5 +149,6 @@ export function createPageZoomController({ app, getCurrentPage }) {
     zoomOut: () => setPageZoom(nextZoom(pageZoom.scale, -1)),
     zoomFit: () => setPageZoom(1),
     panStep: pagePanStep,
+    resetPinch: () => pagePinch.reset(),
   };
 }

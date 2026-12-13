@@ -45,15 +45,26 @@ export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, applyE
   if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
 }
 
-export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner }) {
+export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {} }) {
+  let activeDrag = null;
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
-      if (getWorking() || event.button !== 0) return;
+      if (getWorking() || event.button !== 0 || isPinchActive()) return;
       selectCorner(index, true);
       handle.setPointerCapture(event.pointerId);
+      activeDrag = { handle, pointerId: event.pointerId, index, snapshot: snapshotPoint(index), moved: false };
     });
     handle.addEventListener('pointermove', (event) => {
-      if (!getWorking() && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
+      if (!getWorking() && !isPinchActive() && activeDrag?.pointerId === event.pointerId && handle.hasPointerCapture(event.pointerId)) {
+        activeDrag.moved = true;
+        setPoint(event, index);
+      }
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
+    });
+    handle.addEventListener('pointercancel', (event) => {
+      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
     });
     handle.addEventListener('click', () => {
       if (!getWorking()) selectCorner(index, true);
@@ -65,4 +76,18 @@ export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, 
       moveCorner(index, direction[0], direction[1], event.shiftKey ? 0.04 : 0.01);
     });
   });
+  return {
+    cancelActiveDrag() {
+      if (!activeDrag) return;
+      const drag = activeDrag;
+      activeDrag = null;
+      if (drag.handle.hasPointerCapture?.(drag.pointerId)) {
+        drag.handle.releasePointerCapture(drag.pointerId);
+      }
+      if (drag.moved) restorePoint(drag.index, drag.snapshot);
+    },
+    clearActiveDrag() {
+      activeDrag = null;
+    },
+  };
 }

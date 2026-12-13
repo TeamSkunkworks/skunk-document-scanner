@@ -146,6 +146,26 @@ test('preserves newer offlineReady across refreshStorageStatus, request-persist,
     let resolveBootGate;
     let resolveSwReady;
     const swReady = new Promise((resolve) => { resolveSwReady = resolve; });
+    const swListeners = new Map();
+    const registrationListeners = new Map();
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: null,
+      active: null,
+      addEventListener: (type, fn) => {
+        const list = registrationListeners.get(type) ?? [];
+        list.push(fn);
+        registrationListeners.set(type, list);
+      },
+    };
 
     window.__gateNextEstimate = () => new Promise((resolve) => { resolveEstimateGate = resolve; });
     window.__gateNextPersist = () => new Promise((resolve) => { resolvePersistGate = resolve; });
@@ -153,13 +173,23 @@ test('preserves newer offlineReady across refreshStorageStatus, request-persist,
     window.__releaseEstimate = () => { const r = resolveEstimateGate; resolveEstimateGate = null; r?.(); };
     window.__releasePersist = () => { const r = resolvePersistGate; resolvePersistGate = null; r?.(); };
     window.__releaseBoot = () => { const r = resolveBootGate; resolveBootGate = null; r?.(); };
-    window.__markOfflineReady = () => resolveSwReady?.({ active: {} });
+    window.__markOfflineReady = () => {
+      registration.active = activeWorker;
+      resolveSwReady?.(registration);
+      for (const fn of registrationListeners.get('updatefound') ?? []) fn();
+    };
 
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
       value: {
-        register: async () => ({}),
+        controller: null,
+        register: async () => registration,
         ready: swReady,
+        addEventListener: (type, fn) => {
+          const list = swListeners.get(type) ?? [];
+          list.push(fn);
+          swListeners.set(type, list);
+        },
       },
     });
     Object.defineProperty(navigator, 'storage', {
@@ -184,7 +214,7 @@ test('preserves newer offlineReady across refreshStorageStatus, request-persist,
   page.setDefaultTimeout(7000);
   await page.goto(origin);
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
-  await page.waitForFunction(() => document.querySelector('[data-storage-panel]')?.textContent.includes('알 수 없어요'));
+  await page.waitForFunction(() => document.querySelector('[data-storage-panel]')?.textContent.includes('설치하는 중이에요'));
 
   await page.evaluate(() => { window.__pendingEstimate = window.__gateNextEstimate(); });
   await page.getByRole('button', { name: '저장 상태 다시 확인' }).click();
@@ -210,10 +240,33 @@ test('preserves newer offlineReady across refreshStorageStatus, request-persist,
     const swReady = new Promise((resolve) => { resolveSwReady = resolve; });
     window.__gatePersist = () => new Promise((resolve) => { releasePersist = resolve; });
     window.__releasePersist = () => { const r = releasePersist; releasePersist = null; r?.(); };
-    window.__markOfflineReady = () => resolveSwReady?.({ active: {} });
+    const registrationListeners = new Map();
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: null,
+      active: null,
+      addEventListener: (type, fn) => {
+        const list = registrationListeners.get(type) ?? [];
+        list.push(fn);
+        registrationListeners.set(type, list);
+      },
+    };
+    window.__markOfflineReady = () => {
+      registration.active = activeWorker;
+      resolveSwReady?.(registration);
+      for (const fn of registrationListeners.get('updatefound') ?? []) fn();
+    };
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { register: async () => ({}), ready: swReady },
+      value: { controller: null, register: async () => registration, ready: swReady, addEventListener: () => {} },
     });
     Object.defineProperty(navigator, 'storage', {
       configurable: true,
@@ -265,10 +318,33 @@ test('preserves newer offlineReady across refreshStorageStatus, request-persist,
       window.__pendingBootEstimate = new Promise((resolve) => { releaseEstimate = resolve; });
     };
     window.__releaseBootEstimate = () => { const r = releaseEstimate; releaseEstimate = null; r?.(); };
-    window.__markOfflineReady = () => resolveSwReady?.({ active: {} });
+    const registrationListeners = new Map();
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: null,
+      active: null,
+      addEventListener: (type, fn) => {
+        const list = registrationListeners.get(type) ?? [];
+        list.push(fn);
+        registrationListeners.set(type, list);
+      },
+    };
+    window.__markOfflineReady = () => {
+      registration.active = activeWorker;
+      resolveSwReady?.(registration);
+      for (const fn of registrationListeners.get('updatefound') ?? []) fn();
+    };
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { register: async () => ({}), ready: swReady },
+      value: { controller: null, register: async () => registration, ready: swReady, addEventListener: () => {} },
     });
     Object.defineProperty(navigator, 'storage', {
       configurable: true,

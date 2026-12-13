@@ -18,6 +18,9 @@ export { openRecognition } from './actions/recognition.js';
 export {
   summarizeExportOcr,
   formatPageRanges,
+  updatePageSelectionOrder,
+  parsePageSelectionInput,
+  summarizeExportSelection,
   describeExportFormats,
   formatPdfFontWarning,
   openExport,

@@ -198,7 +198,7 @@ test('insecure HTTP camera fallback saves photos and keeps multi-file import', {
   ]);
   assert.equal(chooserCount, 2);
   assert.equal(await picker.element().getAttribute('capture'), null);
-  await picker.setFiles([photo, { ...photo, name: 'second.png' }]);
+  await picker.setFiles([{ ...photo, name: 'first.png' }, { ...photo, name: 'second.png' }]);
   await dialog.getByRole('button', { name: '완료 · 3장' }).click();
   await page.getByRole('heading', { name: 'capture' }).waitFor();
   assert.equal(await page.locator('.page-row').count(), 3);
@@ -286,7 +286,7 @@ test('generic image imports and cross-tab document conflicts', { timeout: 30_000
   await firstDialog.getByRole('button', { name: '닫기' }).click();
   await first.getByText('텍스트 있음', { exact: true }).waitFor();
   await first.getByRole('button', { name: '사진 추가' }).click();
-  await firstDialog.locator('input[type=file]').setInputFiles(photo);
+  await firstDialog.locator('input[type=file]').setInputFiles({ ...photo, name: 'shared-2.png' });
   await firstDialog.getByRole('button', { name: '완료 · 1장' }).click();
   await first.getByRole('button', { name: /^2페이지/ }).waitFor();
 

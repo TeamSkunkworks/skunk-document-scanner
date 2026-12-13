@@ -60,7 +60,7 @@ export function yieldToPaint() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-export async function makePdf(doc, fitA4, onProgress) {
+export async function makePdf(doc, fitA4, onProgress, pageNumbers) {
   assertPdfExportSize(doc.pages);
   const {
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
@@ -134,7 +134,7 @@ export async function makePdf(doc, fitA4, onProgress) {
               unsupportedChars.add(ch);
               recordedUnsupported = true;
             }
-            if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
+            if (recordedUnsupported) unsupportedPages.add(pageNumbers?.[pageIndex] ?? (pageIndex + 1));
           }
         }
         if (!lineHasSupported) continue;

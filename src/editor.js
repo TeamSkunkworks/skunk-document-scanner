@@ -77,6 +77,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const zoomFitButton = dialog.querySelector('[data-zoom-fit]');
   const panButtons = [...dialog.querySelectorAll('[data-pan]')];
 
+  let handleDragController = null;
   const zoomPan = createZoomPanController({
     crop,
     sourceSheet,
@@ -90,6 +91,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     getTab: () => tab,
     getWorking: () => working,
     getErase: () => erase,
+    onCropPinchStart: () => handleDragController?.cancelActiveDrag(),
   });
 
   const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
@@ -279,6 +281,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function showTab(next) {
+    zoomPan.resetPinches();
+    handleDragController?.clearActiveDrag();
     tab = next;
     crop.hidden = next !== 'crop';
     cropControls.hidden = next !== 'crop';
@@ -297,7 +301,22 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     refresh();
   }
 
-  bindHandleEvents({ handles, getWorking: () => working, selectCorner, setPoint, moveCorner });
+  handleDragController = bindHandleEvents({
+    handles,
+    getWorking: () => working,
+    selectCorner,
+    setPoint,
+    moveCorner,
+    isPinchActive: () => zoomPan.pinchActive('crop'),
+    snapshotPoint: (index) => ({ corner: { ...settings.corners[index] }, autoSplit }),
+    restorePoint: (index, snapshot) => {
+      if (!snapshot) return;
+      settings.corners[index] = snapshot.corner;
+      autoSplit = snapshot.autoSplit;
+      refresh();
+    },
+  });
+  dialog.addEventListener('close', () => handleDragController?.clearActiveDrag(), { once: true });
 
   eraseTarget.addEventListener('keydown', (event) => {
     const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];

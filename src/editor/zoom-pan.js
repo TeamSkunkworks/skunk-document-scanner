@@ -1,4 +1,4 @@
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
+import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
 import { zoomPanStep } from './markup.js';
 
 export function createZoomPanController({
@@ -14,6 +14,7 @@ export function createZoomPanController({
   getTab,
   getWorking,
   getErase,
+  onCropPinchStart,
 }) {
   let editorPanDrag = null;
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
@@ -25,6 +26,21 @@ export function createZoomPanController({
   function sheetForZoom(name) {
     return name === 'crop' ? sourceSheet : resultSheet;
   }
+
+  const createStagePinch = (name) => createPinchController({
+    getState: () => zooms[name],
+    getCenter: () => {
+      const rect = stageForZoom(name)?.getBoundingClientRect();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
+    apply: ({ scale, x, y }) => {
+      zooms[name].scale = scale;
+      zooms[name].x = x;
+      zooms[name].y = y;
+      applyEditorZoom(name);
+    },
+  });
+  const pinches = { crop: createStagePinch('crop'), result: createStagePinch('result') };
 
   function updateZoomToolbar() {
     const state = zooms[getTab()];
@@ -109,7 +125,16 @@ export function createZoomPanController({
   }
 
   function startStagePan(event, name) {
-    if (getWorking() || zooms[name].scale <= 1 || event.button !== 0) return;
+    if (getWorking()) return;
+    if (!event.target.closest?.('button:not(.corner-handle)') && pinches[name].down(event)) {
+      if (editorPanDrag) {
+        editorPanDrag.stage.classList.remove('dragging');
+        editorPanDrag = null;
+      }
+      if (name === 'crop') onCropPinchStart?.();
+      return;
+    }
+    if (pinches[name].active() || zooms[name].scale <= 1 || event.button !== 0) return;
     if (event.target.closest?.('button')) return;
     if (name === 'result' && getErase()) return;
     editorPanDrag = { name, pointerId: event.pointerId, stage: stageForZoom(name), startX: event.clientX, startY: event.clientY, originX: zooms[name].x, originY: zooms[name].y };
@@ -118,6 +143,7 @@ export function createZoomPanController({
   }
 
   function moveStagePan(event) {
+    if (pinches.crop.move(event) || pinches.result.move(event)) return;
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     const state = zooms[editorPanDrag.name];
     state.x = editorPanDrag.originX + event.clientX - editorPanDrag.startX;
@@ -126,6 +152,8 @@ export function createZoomPanController({
   }
 
   function endStagePan(event) {
+    pinches.crop.up(event);
+    pinches.result.up(event);
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     editorPanDrag.stage.classList.remove('dragging');
     editorPanDrag = null;
@@ -151,7 +179,11 @@ export function createZoomPanController({
       }, { passive: false });
     }
     window.addEventListener('resize', applyEditorZooms);
-    dialog.addEventListener('close', () => window.removeEventListener('resize', applyEditorZooms), { once: true });
+    dialog.addEventListener('close', () => {
+      pinches.crop.reset();
+      pinches.result.reset();
+      window.removeEventListener('resize', applyEditorZooms);
+    }, { once: true });
   }
 
   return {
@@ -161,5 +193,10 @@ export function createZoomPanController({
     panEditorZoom,
     fitEditorZoom,
     bindZoomEvents,
+    pinchActive: (name) => pinches[name].active(),
+    resetPinches() {
+      pinches.crop.reset();
+      pinches.result.reset();
+    },
   };
 }
