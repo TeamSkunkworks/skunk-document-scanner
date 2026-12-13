@@ -187,8 +187,8 @@ dialog::backdrop { background: #12251db0; }
 .dialog-header .icon-button { margin: -4px -5px -4px 0; }
 .dialog-footer { justify-content: flex-end; align-items: center; border-top: 1px solid var(--line); }
 .dialog-footer .inline-message { margin-right: auto; }
-.inline-message, .export-progress { color: var(--muted); font-size: 13px; line-height: 1.5; }
-.inline-message:empty, .export-progress:empty { display: none; }
+.inline-message, .export-progress, .share-status { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.inline-message:empty, .export-progress:empty, .share-status:empty { display: none; }
 
 .scanner-dialog { width: 670px; }
 .scanner-body { padding: 14px 17px 17px; }

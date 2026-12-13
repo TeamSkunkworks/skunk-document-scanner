@@ -70,6 +70,18 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
   try {
     const fixture = await createSampleImage(browser);
     const context = await browser.newContext({ acceptDownloads: true });
+    await context.addInitScript(() => {
+      window.shareResults = [];
+      window.sharedFiles = [];
+      Object.defineProperty(navigator, 'canShare', { value: () => true });
+      Object.defineProperty(navigator, 'share', {
+        value: async ({ files }) => {
+          window.sharedFiles.push(files[0]);
+          const result = window.shareResults.shift();
+          if (result) throw new DOMException(result, result);
+        },
+      });
+    });
     const page = await context.newPage();
     await page.goto(origin, { waitUntil: 'networkidle' });
 
@@ -100,6 +112,32 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
     assert.match(statusText, /「𠮷」/);
     assert.match(statusText, /지원되는 한글·영문·기본 기호만 PDF에서 검색할 수 있어요/);
     assert.match(statusText, /텍스트 파일\(TXT\)/);
+
+    const shareButton = exportDialog.getByRole('button', { name: '공유', exact: true });
+    const shareStatus = exportDialog.locator('.share-status');
+    assert.equal(await shareStatus.isVisible(), false);
+    const downloadLink = exportDialog.locator('.export-ready a[download]');
+    const href = await downloadLink.getAttribute('href');
+    const filename = await downloadLink.getAttribute('download');
+    await page.evaluate(() => { window.shareResults = ['NotAllowedError', 'AbortError', 'NotAllowedError', null]; });
+    await shareButton.click();
+    await shareStatus.getByText('공유할 수 없어요. 파일 저장을 사용해 주세요.', { exact: true }).waitFor();
+    assert.equal(await shareStatus.isVisible(), true);
+    assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
+    await shareButton.click();
+    await page.waitForFunction(() => window.sharedFiles.length === 2 && !document.querySelector('[data-share]').disabled && !document.querySelector('.share-status').textContent);
+    assert.equal(await shareStatus.isVisible(), false);
+    assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
+    await shareButton.click();
+    await shareStatus.getByText('공유할 수 없어요. 파일 저장을 사용해 주세요.', { exact: true }).waitFor();
+    await shareButton.click();
+    await page.waitForFunction(() => window.sharedFiles.length === 4 && !document.querySelector('[data-share]').disabled && !document.querySelector('.share-status').textContent);
+    assert.equal(await shareStatus.isVisible(), false);
+    assert.equal(await exportDialog.locator('.inline-message').textContent(), statusText);
+    assert.equal(await downloadLink.getAttribute('href'), href);
+    assert.equal(await downloadLink.getAttribute('download'), filename);
+    assert.equal(await downloadLink.isVisible(), true);
+    assert.equal(await page.evaluate(() => window.sharedFiles.every((file) => file === window.sharedFiles[0])), true);
 
     const extracted = await extractText(await getDocumentProxy(new Uint8Array(pdfBytes)), { mergePages: false });
     const pageText = extracted.text[0];

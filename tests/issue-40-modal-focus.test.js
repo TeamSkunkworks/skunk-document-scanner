@@ -152,7 +152,7 @@ test('pending modal actions only hand off focus when the user stayed with the ac
     const format = dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ });
     const txt = dialog.getByRole('button', { name: /텍스트 파일/ });
     const download = dialog.getByRole('link', { name: '파일 저장' });
-    const status = dialog.getByRole('status', { includeHidden: true });
+    const status = dialog.getByRole('status', { includeHidden: true }).and(dialog.locator('.inline-message'));
     const failure = dialog.getByText('파일을 만들지 못했어요.', { exact: true });
     await status.evaluate((el) => { el.tabIndex = -1; });
 
