@@ -4,8 +4,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { gzipSync } from 'node:zlib';
+import viteConfig from '../vite.config.js';
 
 const swSource = readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8');
+const releaseScope = 'https://example.com/app/';
 
 function createMockSw(source, scope) {
   const listeners = new Map();
@@ -201,10 +204,11 @@ function createRelease(version, htmlContent, chunkContent) {
     [chunkFile]: sha256(chunkContent),
   };
   const revision = sha256(`${version}:${hashes['index.html']}:${hashes[chunkFile]}`).slice(0, 16);
-  return { revision, files, hashes, contents: { 'index.html': htmlContent, [chunkFile]: chunkContent } };
+  const source = `const REVISION = ${JSON.stringify(revision)};\nconst FILES = ${JSON.stringify(files)};\nconst HASHES = ${JSON.stringify(hashes)};\n${swSource}`;
+  return { revision, source, contents: { 'index.html': htmlContent, [chunkFile]: chunkContent } };
 }
 
-function createSwEnv(release, fetchHandler, store = new Map()) {
+function createSwEnv(source, fetchHandler, store = new Map()) {
   const listeners = new Map();
   const caches = {
     async open(name) {
@@ -228,15 +232,14 @@ function createSwEnv(release, fetchHandler, store = new Map()) {
   };
 
   const self = {
-    registration: { scope: 'https://example.com/app/' },
+    registration: { scope: releaseScope },
     clients: { async claim() {} },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
   };
 
-  const code = `const REVISION = ${JSON.stringify(release.revision)};\nconst FILES = ${JSON.stringify(release.files)};\nconst HASHES = ${JSON.stringify(release.hashes)};\n${swSource}`;
-  vm.runInNewContext(code, {
+  vm.runInNewContext(source, {
     self,
     caches,
     fetch: fetchHandler,
@@ -251,11 +254,15 @@ function createSwEnv(release, fetchHandler, store = new Map()) {
   });
 
   return {
-    store,
     async dispatch(type) {
       const fn = listeners.get(type);
       let promise;
       fn({ waitUntil(p) { promise = p; } });
+      return promise;
+    },
+    async fetch(request) {
+      let promise;
+      listeners.get('fetch')({ request, respondWith(p) { promise = p; } });
       return promise;
     },
   };
@@ -270,7 +277,7 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   const releaseB = createRelease('B', '<html><script src="assets/index-B.js"></script></html>', 'console.log("B")');
   const store = new Map();
 
-  const envA = createSwEnv(releaseA, async (req) => {
+  const envA = createSwEnv(releaseA.source, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     return makeResponse(releaseA.contents[path]);
   }, store);
@@ -281,7 +288,7 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   assert.equal(store.has(cacheKeyA), true);
   assert.equal(store.get(cacheKeyA).size, 2);
 
-  const envBMixed = createSwEnv(releaseB, async (req) => {
+  const envBMixed = createSwEnv(releaseB.source, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     if (path === 'index.html') return makeResponse(releaseA.contents['index.html']);
     return makeResponse(releaseB.contents[path]);
@@ -293,7 +300,7 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   assert.equal(store.has(cacheKeyB), false, 'partial cache for failed install must be deleted');
   assert.equal(store.has(cacheKeyA), true, 'existing release A cache must be preserved');
 
-  const envB = createSwEnv(releaseB, async (req) => {
+  const envB = createSwEnv(releaseB.source, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     return makeResponse(releaseB.contents[path]);
   }, store);
@@ -302,4 +309,104 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
 
   assert.equal(store.has(cacheKeyB), true);
   assert.equal(store.has(cacheKeyA), false);
+});
+
+function createPolicyBundle() {
+  return {
+    'index.html': { type: 'asset', source: '<script type="module" src="./assets/main.js"></script>' },
+    'assets/main.js': { type: 'chunk', code: 'console.log("app")' },
+    'assets/extension.js': {
+      type: 'chunk',
+      code: 'export const extension = true;',
+      facadeModuleId: '/node_modules/pdf-lib/extension.js',
+    },
+    'assets/font.ttf': { type: 'asset', name: 'GowunDodum_400Regular.ttf', source: 'font' },
+    'assets/model-1.gz': { type: 'asset', name: 'kor.traineddata.gz', source: gzipSync('model 1') },
+    'assets/model-2.gz': { type: 'asset', name: 'eng.traineddata.gz', source: gzipSync('model 2') },
+  };
+}
+
+function buildPolicyRelease(bundle) {
+  const plugin = viteConfig.plugins.find((entry) => entry.name === 'scanner-offline');
+  const emitted = new Map();
+  plugin.generateBundle.handler.call({
+    emitFile({ fileName, source }) {
+      emitted.set(fileName, source);
+    },
+  }, {}, bundle);
+
+  const source = emitted.get('sw.js');
+  return {
+    source,
+    constant(name) {
+      return JSON.parse(source.match(new RegExp(`^const ${name} = (.+);$`, 'm'))[1]);
+    },
+    async fetch(request) {
+      const file = request.url.slice(releaseScope.length);
+      const output = bundle[file];
+      const body = output?.source ?? output?.code ?? emitted.get(file)
+        ?? await readFile(new URL(`../public/${file}`, import.meta.url));
+      return makeResponse(body);
+    },
+  };
+}
+
+test('sw revision tracks group membership without changing required or optional files', () => {
+  const bundle = createPolicyBundle();
+  const a = buildPolicyRelease(bundle);
+  const reordered = buildPolicyRelease(Object.fromEntries(Object.entries(bundle).reverse()));
+  const b = buildPolicyRelease({
+    ...bundle,
+    'assets/model-1.gz': { ...bundle['assets/model-1.gz'], name: 'eng.traineddata.gz' },
+    'assets/model-2.gz': { ...bundle['assets/model-2.gz'], name: 'kor.traineddata.gz' },
+  });
+
+  assert.equal(reordered.constant('REVISION'), a.constant('REVISION'));
+  assert.deepEqual(b.constant('HASHES'), a.constant('HASHES'));
+  assert.deepEqual(b.constant('FILES'), a.constant('FILES'));
+  assert.deepEqual(b.constant('OPTIONAL_FILES'), a.constant('OPTIONAL_FILES'));
+  assert.deepEqual(a.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-1.gz']);
+  assert.deepEqual(b.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-2.gz']);
+  assert.notEqual(b.constant('REVISION'), a.constant('REVISION'));
+});
+
+test('sw install failure after a policy-only change leaves A usable offline', async () => {
+  const bundle = createPolicyBundle();
+  const extension = 'assets/extension.js';
+  const a = buildPolicyRelease(bundle);
+  const b = buildPolicyRelease({
+    ...bundle,
+    [extension]: { ...bundle[extension], facadeModuleId: '/src/extension.js' },
+  });
+
+  assert.deepEqual(b.constant('HASHES'), a.constant('HASHES'));
+  assert.ok(a.constant('OPTIONAL_FILES').includes(extension));
+  assert.ok(b.constant('FILES').includes(extension));
+  const cacheA = `skunk-scan:${releaseScope}:${a.constant('REVISION')}`;
+  const cacheB = `skunk-scan:${releaseScope}:${b.constant('REVISION')}`;
+  assert.notEqual(cacheB, cacheA);
+
+  const store = new Map();
+  const active = createSwEnv(a.source, a.fetch, store);
+  await active.dispatch('install');
+  await active.dispatch('activate');
+
+  const failed = createSwEnv(b.source, async (request) => (
+    request.url === `${releaseScope}${extension}` ? makeResponse('', 503) : b.fetch(request)
+  ), store);
+  await assert.rejects(() => failed.dispatch('install'), /Failed to fetch .*extension\.js: 503/);
+  assert.equal(store.has(cacheB), false);
+
+  const restarted = createSwEnv(a.source, async () => { throw new Error('offline'); }, store);
+  const shell = await restarted.fetch({ method: 'GET', mode: 'navigate', url: releaseScope });
+  const script = await restarted.fetch({ method: 'GET', url: `${releaseScope}assets/main.js` });
+  assert.equal(await shell.text(), bundle['index.html'].source);
+  assert.equal(await script.text(), bundle['assets/main.js'].code);
+
+  const recovered = createSwEnv(b.source, b.fetch, store);
+  await recovered.dispatch('install');
+  assert.equal(store.has(cacheA), true);
+  await recovered.dispatch('activate');
+  assert.equal(store.has(cacheA), false);
+  assert.equal(store.has(cacheB), true);
 });

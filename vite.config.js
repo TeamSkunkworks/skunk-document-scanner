@@ -379,14 +379,16 @@ export default defineConfig({
             } catch {}
           }
         }
+        const cachePolicy = `const FILES = ${JSON.stringify(files)};\nconst OPTIONAL_FILES = ${JSON.stringify(optionalFiles)};\nconst OPTIONAL_GROUPS = ${JSON.stringify(optionalGroups)};\n`;
         const revision = createHash('sha256');
         const worker = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8');
         revision.update(worker).update(fontNotice).update(thirdPartyNotices).update(names.join('\0'));
         for (const file of allFiles) if (hashes[file]) revision.update(hashes[file]);
+        revision.update(cachePolicy);
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\nconst OPTIONAL_FILES = ${JSON.stringify(optionalFiles)};\nconst OPTIONAL_GROUPS = ${JSON.stringify(optionalGroups)};\nconst DECODED_HASHES = ${JSON.stringify(decodedHashes)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
+          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\n${cachePolicy}const DECODED_HASHES = ${JSON.stringify(decodedHashes)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
         });
       },
     },
