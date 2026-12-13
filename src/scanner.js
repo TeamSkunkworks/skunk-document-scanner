@@ -155,6 +155,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let observer;
   let detachStreamListeners;
   let activeTracks = [];
+  let mutedVideoTracks = new Set();
+  let mutedPaused = false;
   let lastFrame;
   let lastCapture;
   let stableFrames = 0;
@@ -224,6 +226,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
+  const mutedMessage = '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.';
+  const unmutedMessage = '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.';
   const noteSaved = (count) => {
     saved += count;
     done.textContent = `완료 · ${saved}장`;
@@ -235,6 +239,44 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   function hasLiveVideo(media = stream) {
     const tracks = media?.getVideoTracks?.() ?? [];
     return tracks.length > 0 && tracks.some((track) => track.readyState === 'live');
+  }
+
+  function hasUsableVideo(media = stream) {
+    const tracks = media?.getVideoTracks?.() ?? [];
+    return tracks.some((track) => track.readyState === 'live' && track.muted !== true && !mutedVideoTracks.has(track));
+  }
+
+  function isVideoMuted(media = stream) {
+    const tracks = (media?.getVideoTracks?.() ?? []).filter((track) => track.readyState === 'live');
+    return tracks.length > 0 && tracks.every((track) => track.muted === true || mutedVideoTracks.has(track));
+  }
+
+  function syncMutedVideoState(media = stream) {
+    if (ended || stream !== media || !hasLiveVideo(media)) return;
+    if (isVideoMuted(media)) {
+      const shutterFocused = document.activeElement === shutter;
+      if (shutter) shutter.disabled = true;
+      if (!mutedPaused) {
+        mutedPaused = true;
+        stableFrames = 0;
+        lastFrame = null;
+        if (outline) outline.hidden = true;
+        say(mutedMessage);
+        if (shutterFocused && !busy) {
+          const fallback = dialog.querySelector('[data-file]');
+          if (fallback && !fallback.disabled) fallback.focus();
+          else if (done && !done.disabled) done.focus();
+        }
+      }
+      return;
+    }
+    if (mutedPaused) {
+      mutedPaused = false;
+      stableFrames = 0;
+      lastFrame = null;
+      say(unmutedMessage);
+      if (shutter && !busy) shutter.disabled = starting;
+    }
   }
 
   function showCurrentCamera(deviceId = '', label = '연결된 카메라 없음') {
@@ -291,6 +333,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     video?.removeEventListener('resize', fitOverlay);
     detachStreamListeners?.();
     detachStreamListeners = undefined;
+    mutedVideoTracks.clear();
+    mutedPaused = false;
     const tracks = new Set([
       ...(stream?.getTracks?.() ?? stream?.getVideoTracks?.() ?? []),
       ...activeTracks,
@@ -330,7 +374,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     busy = value;
     setBusy(dialog, value);
     for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save]')) input.disabled = value;
-    if (shutter) shutter.disabled = value || starting || !hasLiveVideo();
+    if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
   }
@@ -350,6 +394,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       return;
     }
     if (busy || video.readyState < 2) return;
+    syncMutedVideoState();
+    if (!hasUsableVideo()) {
+      say(mutedMessage);
+      return;
+    }
     lock(true);
     say('스캔을 보정하는 중…');
     let blob;
@@ -361,7 +410,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
       lastCapture = observation;
       stableFrames = 0;
-      say(hasLiveVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
+      syncMutedVideoState();
+      say(hasUsableVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : mutedPaused ? mutedMessage : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
       if (auto) auto.checked = false;
       if (isQuotaError(error) && blob) {
@@ -386,7 +436,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       handleCameraEnded();
       return;
     }
-    if (!busy && video.readyState >= 2) {
+    syncMutedVideoState();
+    if (!isVideoMuted() && !busy && video.readyState >= 2) {
       const frame = detectDocument(video, mode);
       outline.toggleAttribute('hidden', !frame);
       if (frame) {
@@ -453,10 +504,28 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       const onVideoLost = () => {
         if (stream === media && !hasLiveVideo(media)) handleCameraEnded();
       };
-      for (const track of tracks) track.addEventListener?.('ended', onVideoLost);
+      const detachTrackListeners = [];
+      for (const track of tracks) {
+        const onMute = () => {
+          mutedVideoTracks.add(track);
+          syncMutedVideoState(media);
+        };
+        const onUnmute = () => {
+          mutedVideoTracks.delete(track);
+          syncMutedVideoState(media);
+        };
+        track.addEventListener?.('ended', onVideoLost);
+        track.addEventListener?.('mute', onMute);
+        track.addEventListener?.('unmute', onUnmute);
+        detachTrackListeners.push(() => {
+          track.removeEventListener?.('ended', onVideoLost);
+          track.removeEventListener?.('mute', onMute);
+          track.removeEventListener?.('unmute', onUnmute);
+        });
+      }
       media.addEventListener?.('removetrack', onVideoLost);
       detachStreamListeners = () => {
-        for (const track of tracks) track.removeEventListener?.('ended', onVideoLost);
+        for (const detachTrackListener of detachTrackListeners) detachTrackListener();
         media.removeEventListener?.('removetrack', onVideoLost);
       };
       video.srcObject = media;
@@ -478,7 +547,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       video.addEventListener('resize', fitOverlay);
       fitOverlay();
       tick();
-      say('촬영 버튼을 누르거나 자동 촬영을 켜세요.');
+      if (!isVideoMuted(media)) say('촬영 버튼을 누르거나 자동 촬영을 켜세요.');
       void refreshCameras(media, track, requestedId);
     } catch (error) {
       if (media && stream !== media) return;
@@ -492,8 +561,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       startButton.disabled = busy;
       cameraPicker.disabled = busy;
       const live = hasLiveVideo();
-      shutter.disabled = busy || !live;
-      finishFocus?.(switching && !cameraPicker.hidden ? cameraPicker : live ? shutter : startButton);
+      const usable = hasUsableVideo();
+      shutter.disabled = busy || !usable;
+      finishFocus?.(switching && !cameraPicker.hidden ? cameraPicker : usable ? shutter : live ? done : startButton);
     }
   }
 
@@ -630,11 +700,15 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       stableFrames = 0;
       const center = dialog.querySelector('.camera-guides b');
       if (center) center.hidden = mode !== 'book';
-      if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
+      syncMutedVideoState();
+      if (isVideoMuted()) say(mutedMessage);
+      else if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
     }
     if (event.target === auto) {
       stableFrames = 0;
-      if (hasLiveVideo()) say(auto.checked ? '종이 테두리가 보이도록 카메라를 맞춰 주세요.' : '자동 촬영을 껐어요. 촬영 버튼으로 스캔하세요.');
+      syncMutedVideoState();
+      if (isVideoMuted()) say(mutedMessage);
+      else if (hasLiveVideo()) say(auto.checked ? '종이 테두리가 보이도록 카메라를 맞춰 주세요.' : '자동 촬영을 껐어요. 촬영 버튼으로 스캔하세요.');
       else say(auto.checked ? '카메라가 연결되면 자동으로 촬영합니다.' : '자동 촬영을 껐어요.');
     }
   });

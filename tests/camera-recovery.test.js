@@ -128,11 +128,12 @@ async function installCameraMock(page, {
       ctx.fillRect(150, 270, 220, 14);
     }
 
-    function makeCanvasStream(label, camera) {
+    function makeCanvasStream(initialLabel, camera) {
       const canvas = document.createElement('canvas');
       canvas.width = 640;
       canvas.height = 480;
       let pulse = false;
+      let label = initialLabel;
       drawSheet(canvas, label, pulse);
       const pump = window.setInterval(() => {
         pulse = !pulse;
@@ -150,6 +151,12 @@ async function installCameraMock(page, {
         endedRemoves: 0,
         activeEndedListeners: new Set(),
         maxEndedListeners: 0,
+        muteAdds: 0,
+        muteRemoves: 0,
+        activeMuteListeners: new Set(),
+        unmuteAdds: 0,
+        unmuteRemoves: 0,
+        activeUnmuteListeners: new Set(),
         track,
       };
       const origStop = track.stop.bind(track);
@@ -166,12 +173,28 @@ async function installCameraMock(page, {
           trackInfo.activeEndedListeners.add(listener);
           trackInfo.maxEndedListeners = Math.max(trackInfo.maxEndedListeners, trackInfo.activeEndedListeners.size);
         }
+        if (type === 'mute') {
+          trackInfo.muteAdds += 1;
+          trackInfo.activeMuteListeners.add(listener);
+        }
+        if (type === 'unmute') {
+          trackInfo.unmuteAdds += 1;
+          trackInfo.activeUnmuteListeners.add(listener);
+        }
         return origTrackAdd(type, listener, options);
       };
       track.removeEventListener = (type, listener, options) => {
         if (type === 'ended') {
           trackInfo.endedRemoves += 1;
           trackInfo.activeEndedListeners.delete(listener);
+        }
+        if (type === 'mute') {
+          trackInfo.muteRemoves += 1;
+          trackInfo.activeMuteListeners.delete(listener);
+        }
+        if (type === 'unmute') {
+          trackInfo.unmuteRemoves += 1;
+          trackInfo.activeUnmuteListeners.delete(listener);
         }
         return origTrackRemove(type, listener, options);
       };
@@ -185,6 +208,10 @@ async function installCameraMock(page, {
         trackInfo,
         canvas,
         pump,
+        setLabel(nextLabel) {
+          label = nextLabel;
+          drawSheet(canvas, label, pulse);
+        },
       };
       const origStreamAdd = stream.addEventListener.bind(stream);
       const origStreamRemove = stream.removeEventListener.bind(stream);
@@ -261,6 +288,25 @@ async function installCameraMock(page, {
         if (dispatchEnded) track.dispatchEvent(new Event('ended'));
         return { readyStateAfterStop };
       },
+      setLatestLabel(nextLabel) {
+        state.streams.at(-1)?.setLabel(nextLabel);
+      },
+      muteLatestTrack() {
+        const current = state.streams.at(-1);
+        if (!current) return null;
+        const { track } = current.trackInfo;
+        Object.defineProperty(track, 'muted', { configurable: true, value: true });
+        track.dispatchEvent(new Event('mute'));
+        return { readyState: track.readyState, muted: track.muted, status: document.querySelector('.scan-status')?.textContent ?? '' };
+      },
+      unmuteLatestTrack() {
+        const current = state.streams.at(-1);
+        if (!current) return null;
+        const { track } = current.trackInfo;
+        Object.defineProperty(track, 'muted', { configurable: true, value: false });
+        track.dispatchEvent(new Event('unmute'));
+        return { readyState: track.readyState, muted: track.muted, status: document.querySelector('.scan-status')?.textContent ?? '' };
+      },
       removeLatestTrack() {
         const current = state.streams.at(-1);
         if (!current) return;
@@ -284,6 +330,12 @@ async function installCameraMock(page, {
             endedRemoves: entry.trackInfo.endedRemoves,
             activeEndedListeners: entry.trackInfo.activeEndedListeners.size,
             maxEndedListeners: entry.trackInfo.maxEndedListeners,
+            muteAdds: entry.trackInfo.muteAdds,
+            muteRemoves: entry.trackInfo.muteRemoves,
+            activeMuteListeners: entry.trackInfo.activeMuteListeners.size,
+            unmuteAdds: entry.trackInfo.unmuteAdds,
+            unmuteRemoves: entry.trackInfo.unmuteRemoves,
+            activeUnmuteListeners: entry.trackInfo.activeUnmuteListeners.size,
             removeTrackAdds: entry.removeTrackAdds,
             removeTrackRemoves: entry.removeTrackRemoves,
             activeRemoveTrackListeners: entry.activeRemoveTrackListeners.size,
@@ -614,6 +666,114 @@ test('camera handles stream removetrack, file import while disconnected, silent 
     assert.equal(streamStats.readyState, 'ended');
     assert.equal(streamStats.activeEndedListeners, 0);
     assert.equal(streamStats.activeRemoveTrackListeners, 0);
+  }
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('camera pauses manual and auto capture while muted, resumes after unmute, and keeps ended recovery', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  const externalRequests = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  context.on('request', (request) => {
+    const url = request.url();
+    if (!isAllowedRequestUrl(url, origin)) externalRequests.push(url);
+  });
+
+  await installCameraMock(page);
+  await page.goto(origin);
+  await page.getByRole('button', { name: '새 스캔' }).click();
+
+  const dialog = page.getByRole('dialog');
+  const startButton = dialog.locator('[data-start]');
+  const shutter = dialog.getByRole('button', { name: '촬영', exact: true });
+  const auto = dialog.getByLabel('자동 촬영');
+  const files = dialog.getByRole('button', { name: '사진 선택' });
+  const video = dialog.locator('video');
+
+  await startButton.click();
+  await dialog.locator('.camera-outline:not([hidden])').waitFor();
+  assert.equal(await shutter.isDisabled(), false);
+  await auto.check();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+
+  await shutter.focus();
+  assert.equal(await shutter.evaluate((el) => document.activeElement === el), true);
+  const mutedResult = await page.evaluate(() => window.__cameraMock.muteLatestTrack());
+  assert.deepEqual(mutedResult, {
+    readyState: 'live',
+    muted: true,
+    status: '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.',
+  });
+  assert.equal(await shutter.isDisabled(), true);
+  assert.equal(await auto.isChecked(), true);
+  assert.equal(await files.evaluate((el) => document.activeElement === el), true);
+  assert.equal(await video.evaluate((el) => !el.hidden && el.srcObject !== null), true);
+  assert.equal(await dialog.locator('.camera-outline').evaluate((el) => el.hidden), true);
+  const mutedStats = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.equal(mutedStats.streamCount, 1);
+  assert.equal(mutedStats.streams[0].readyState, 'live');
+  assert.equal(mutedStats.streams[0].stopCalls, 0);
+
+  await page.evaluate(() => {
+    document.querySelector('[data-shutter]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await page.evaluate(() => window.__cameraMock.setLatestLabel('PAGE TWO'));
+  await page.waitForTimeout(900);
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  assert.equal(await dialog.locator('.scan-status').textContent(), '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.');
+
+  const unmutedResult = await page.evaluate(() => window.__cameraMock.unmuteLatestTrack());
+  assert.deepEqual(unmutedResult, {
+    readyState: 'live',
+    muted: false,
+    status: '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.',
+  });
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  assert.equal(await shutter.isDisabled(), false);
+  const resumedStats = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.equal(resumedStats.streamCount, 1);
+
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 3장' }).waitFor();
+
+  await page.evaluate(() => window.__cameraMock.endLatestTrack(true));
+  await dialog.getByRole('button', { name: '카메라 다시 켜기' }).waitFor();
+  assert.equal(await auto.isChecked(), false);
+  assert.equal(await shutter.isDisabled(), true);
+  await dialog.getByText('카메라 연결이 끊어졌어요. 카메라를 다시 켜거나 사진을 가져오세요.').waitFor();
+
+  await startButton.click();
+  await dialog.locator('.camera-outline:not([hidden])').waitFor();
+  await video.waitFor({ state: 'visible' });
+  assert.equal(await shutter.isDisabled(), false);
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 4장' }).waitFor();
+  await dialog.getByRole('button', { name: '완료 · 4장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /^4페이지/ }).waitFor();
+  assert.equal(await page.locator('.page-row').count(), 4);
+
+  const stats = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.equal(stats.streamCount, 2);
+  assert.equal(stats.activeTickTimerCount, 0);
+  for (const streamStats of stats.streams) {
+    assert.equal(streamStats.readyState, 'ended');
+    assert.ok(streamStats.stopCalls >= 1);
+    assert.equal(streamStats.muteAdds, 1);
+    assert.equal(streamStats.muteRemoves, 1);
+    assert.equal(streamStats.activeMuteListeners, 0);
+    assert.equal(streamStats.unmuteAdds, 1);
+    assert.equal(streamStats.unmuteRemoves, 1);
+    assert.equal(streamStats.activeUnmuteListeners, 0);
+    assert.equal(streamStats.endedAdds, 1);
+    assert.equal(streamStats.endedRemoves, 1);
+    assert.equal(streamStats.activeEndedListeners, 0);
   }
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
