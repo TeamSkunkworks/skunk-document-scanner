@@ -55,6 +55,6 @@ body:
       value: |
         - [ ] 문제가 재현되지 않고 기대 동작을 수행한다.
         - [ ] 기존 정상 흐름과 데이터 호환성을 유지한다.
-        - [ ] 회귀 테스트를 추가하고 `npm run build` 및 `npm test`가 통과한다.
+        - [ ] 회귀 테스트를 추가하고, `npm test` 또는 `npm run build` 후 `npm run test:built`로 빌드와 테스트가 통과하는지 확인한다.
     validations:
       required: true

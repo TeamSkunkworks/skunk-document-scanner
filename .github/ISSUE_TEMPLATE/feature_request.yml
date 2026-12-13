@@ -43,7 +43,7 @@ body:
       value: |
         - [ ] 제안된 동작이 정상적으로 작동한다.
         - [ ] 기존 기능 및 보관함 호환성을 유지한다.
-        - [ ] 관련 테스트를 추가하고 `npm run build` 및 `npm test`가 통과한다.
+        - [ ] 관련 테스트를 추가하고, `npm test` 또는 `npm run build` 후 `npm run test:built`로 빌드와 테스트가 통과하는지 확인한다.
     validations:
       required: true
 

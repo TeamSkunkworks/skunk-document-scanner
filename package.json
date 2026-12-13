@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vite build && node scripts/run-tests.js"
+    "test": "npm run build && npm run test:built",
+    "test:built": "node scripts/run-tests.js"
   },
   "dependencies": {
     "@expo-google-fonts/gowun-dodum": "0.4.1",

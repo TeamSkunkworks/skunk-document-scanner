@@ -14,9 +14,10 @@ AI 코딩 에이전트를 사용해 작업하는 경우 [`AGENTS.md`](AGENTS.md)
 ```bash
 npm ci
 npm run dev     # 로컬 개발 서버
-npm run build   # 프로덕션 빌드 (dist/ 생성)
 npm test        # 빌드 후 전체 테스트 실행
 ```
+
+현재 코드의 `dist/`를 이미 생성했다면 `npm run test:built`로 다시 빌드하지 않고 전체 테스트를 실행할 수 있습니다. CI에서는 빌드 실패와 테스트 실패를 구분할 수 있도록 `npm run build`와 `npm run test:built`를 별도 단계로 실행합니다.
 
 개별 파일을 실행하려면 `node --test tests/scanner.test.js`처럼 파일 경로를 지정하세요. E2E/서비스 워커 테스트는 빌드된 `dist/`를 사용하므로, 이러한 테스트를 개별 실행할 때는 먼저 `npm run build`를 실행하세요.
 
@@ -94,14 +95,14 @@ PR을 생성할 때는 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST
 ### 필수 본문 항목
 1. **관련 이슈**: 이슈를 해결하는 PR이면 `Closes #<번호>`를 포함합니다. 부분 해결이면 `Refs #<번호>`를 사용합니다.
 2. **변경 요약**: 무엇을 왜 변경했는지 항목별로 간결하게 정리합니다.
-3. **검증 결과**: 실제로 실행한 명령어(`npm run build`, `npm test`)와 결과를 기재합니다. 테스트를 생략했다면 그 이유를 명확히 적습니다.
+3. **검증 결과**: 실제로 실행한 명령어(`npm test` 또는 `npm run build`와 `npm run test:built`)와 결과를 기재합니다. 테스트를 생략했다면 그 이유를 명확히 적습니다.
 4. **UI / PWA / 오프라인 영향**:
    - 화면 변경이 있으면 전/후 스크린샷 또는 핵심 시각 변화를 설명합니다.
    - `manifest.webmanifest`, `src/sw.js`, IndexedDB 스키마 변경 등 기존 설치 사용자에게 영향이 있으면 마이그레이션 또는 주의사항을 명시합니다.
 
 ### 리뷰 및 머지 전 체크리스트
 - [ ] 연결된 이슈의 모든 완료 조건을 충족했습니다.
-- [ ] `npm run build` 및 `npm test`가 통과합니다(코드 변경 시).
+- [ ] 코드 변경 시 `npm test` 또는 `npm run build`와 `npm run test:built`로 빌드와 테스트가 통과했는지 확인했습니다.
 - [ ] 외부 네트워크 요청, 서브경로(`./`) 호환성, 오프라인 동작을 훼손하지 않습니다.
 - [ ] 필요한 테스트와 문서(`README.md`, `AGENTS.md` 등)를 함께 업데이트했습니다.
 - [ ] `dist/` 등 빌드 산출물이나 불필요한 임시 파일이 포함되지 않았습니다.
