@@ -139,12 +139,14 @@ export function renderImportFailures(failures) {
 
 
 export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [] }) {
-  const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
+  const mediaDevices = navigator.mediaDevices;
+  const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let saved = 0;
   const savedKeys = new Set(initialSavedKeys);
   let latestFailures = [];
   let stream;
+  let preferredCameraId = '';
   let ended = false;
   let starting = false;
   let busy = false;
@@ -165,7 +167,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
           <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
-        ${liveCamera ? '<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>' : ''}
+        ${liveCamera ? `<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>
+          <select aria-label="카메라 선택" data-camera hidden disabled><option value="" disabled>연결된 카메라 없음</option></select>` : ''}
       </div>
       ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
@@ -193,7 +196,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
-    teardownCamera({ stopTracks: true });
+    teardownCamera();
     const quota = pendingRetry.filter((item) => item.quota).length + latestFailures.filter((item) => item.quota).length;
     const other = pendingRetry.filter((item) => !item.quota).length;
     onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
@@ -206,6 +209,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const startOverlay = dialog.querySelector('.camera-start');
   const startButton = dialog.querySelector('[data-start]');
   const startHint = startOverlay?.querySelector('small');
+  const cameraPicker = dialog.querySelector('[data-camera]');
+  const currentCamera = cameraPicker?.options[0];
   const files = dialog.querySelector('#scan-files');
   const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
@@ -231,7 +236,53 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     return tracks.length > 0 && tracks.some((track) => track.readyState === 'live');
   }
 
-  function teardownCamera({ stopTracks = true } = {}) {
+  function showCurrentCamera(deviceId = '', label = '연결된 카메라 없음') {
+    if (!currentCamera) return;
+    currentCamera.textContent = label;
+    cameraPicker.value = deviceId;
+    if (cameraPicker.selectedIndex < 0) cameraPicker.selectedIndex = 0;
+    currentCamera.hidden = Boolean(cameraPicker.value);
+  }
+
+  async function refreshCameras(media, track, requestedId) {
+    const deviceId = track.getSettings?.()?.deviceId || requestedId;
+    const label = track.label;
+    showCurrentCamera(deviceId, label || '현재 카메라');
+
+    let devices;
+    try {
+      devices = await mediaDevices.enumerateDevices?.();
+    } catch {
+      return;
+    }
+    if (!devices || !dialog.open || stream !== media) return;
+
+    const cameras = new Map();
+    for (const device of devices) {
+      if (device.kind === 'videoinput' && device.deviceId) cameras.set(device.deviceId, device.label);
+    }
+    if (cameras.size < 2) {
+      if (document.activeElement === cameraPicker && !shutter.disabled) shutter.focus();
+      cameraPicker.hidden = true;
+      return;
+    }
+
+    const labelCounts = new Map();
+    for (const name of cameras.values()) labelCounts.set(name, (labelCounts.get(name) ?? 0) + 1);
+    const options = [currentCamera];
+    let matchedId = deviceId;
+    for (const [id, name] of cameras) {
+      const number = options.length;
+      const unique = labelCounts.get(name) === 1;
+      if (!deviceId && name && name === label && unique) matchedId = id;
+      options.push(new Option(name ? (unique ? name : `${name} (${number})`) : `카메라 ${number}`, id));
+    }
+    cameraPicker.replaceChildren(...options);
+    showCurrentCamera(matchedId, label || '현재 카메라');
+    cameraPicker.hidden = false;
+  }
+
+  function teardownCamera() {
     clearTimeout(timer);
     timer = undefined;
     observer?.disconnect();
@@ -244,8 +295,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       ...activeTracks,
     ]);
     activeTracks = [];
-    if (stopTracks) for (const track of tracks) track.stop?.();
+    for (const track of tracks) track.stop?.();
     stream = undefined;
+    showCurrentCamera();
     if (video) {
       video.srcObject = null;
       video.hidden = true;
@@ -257,26 +309,29 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (shutter) shutter.disabled = true;
   }
 
+  function showReconnect() {
+    startOverlay.hidden = false;
+    startButton.textContent = '카메라 다시 켜기';
+    startButton.disabled = busy || starting;
+    startHint.textContent = '다시 연결하거나 아래에서 사진을 가져올 수 있어요.';
+  }
+
   function handleCameraEnded() {
     if (ended || !stream) return;
     const shutterFocused = document.activeElement === shutter;
-    teardownCamera({ stopTracks: true });
-    if (startOverlay) startOverlay.hidden = false;
-    if (startButton) {
-      startButton.textContent = '카메라 다시 켜기';
-      startButton.disabled = busy || starting;
-    }
-    if (startHint) startHint.textContent = '다시 연결하거나 아래에서 사진을 가져올 수 있어요.';
+    teardownCamera();
+    showReconnect();
     say('카메라 연결이 끊어졌어요. 카메라를 다시 켜거나 사진을 가져오세요.');
-    if (shutterFocused && startButton && !startButton.disabled) startButton.focus();
+    if (shutterFocused && !startButton.disabled) startButton.focus();
   }
 
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
     for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save]')) input.disabled = value;
-    if (shutter) shutter.disabled = value || !hasLiveVideo();
+    if (shutter) shutter.disabled = value || starting || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
+    if (cameraPicker) cameraPicker.disabled = value || starting;
   }
 
   function fitOverlay() {
@@ -348,67 +403,92 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (!ended && hasLiveVideo()) timer = setTimeout(tick, 190);
   }
 
-  async function startCamera() {
-    if (ended || starting || hasLiveVideo()) return;
-    if (stream) teardownCamera({ stopTracks: true });
-    const finishFocus = handoffDialogFocus(dialog, startButton);
+  function requestCamera(deviceId) {
+    return mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
+        width: { ideal: 1920 },
+        height: { ideal: 1440 },
+      },
+    });
+  }
+
+  async function startCamera(switchTo) {
+    const switching = switchTo !== undefined;
+    if (ended || starting || busy || (!switching && hasLiveVideo())) return;
+    const finishFocus = handoffDialogFocus(dialog, switching ? cameraPicker : startButton);
     starting = true;
-    if (startButton) startButton.disabled = true;
-    say('카메라를 여는 중…');
+    startButton.disabled = true;
+    cameraPicker.disabled = true;
+    if (stream) teardownCamera();
+    if (switching) {
+      preferredCameraId = switchTo;
+      showReconnect();
+    }
+    say(switching ? '카메라를 바꾸는 중…' : '카메라를 여는 중…');
+    let requestedId = preferredCameraId;
     let media;
     try {
-      media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
+      try {
+        media = await requestCamera(requestedId);
+      } catch (error) {
+        const missing = error?.name === 'NotFoundError' || error?.name === 'OverconstrainedError';
+        if (switching || !requestedId || !missing || !dialog.open) throw error;
+        requestedId = preferredCameraId = '';
+        media = await requestCamera(requestedId);
+      }
       if (!dialog.open) {
-        (media.getTracks?.() ?? media.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
+        for (const track of media.getTracks?.() ?? media.getVideoTracks?.() ?? []) track.stop?.();
         return;
       }
+      stream = media;
       const tracks = media.getVideoTracks?.() ?? [];
       activeTracks = media.getTracks?.() ?? tracks;
-      const onTrackEnded = () => {
+      const onVideoLost = () => {
         if (stream === media && !hasLiveVideo(media)) handleCameraEnded();
       };
-      const onRemoveTrack = () => {
-        if (stream === media && !hasLiveVideo(media)) handleCameraEnded();
-      };
-      for (const track of tracks) track.addEventListener?.('ended', onTrackEnded);
-      media.addEventListener?.('removetrack', onRemoveTrack);
+      for (const track of tracks) track.addEventListener?.('ended', onVideoLost);
+      media.addEventListener?.('removetrack', onVideoLost);
       detachStreamListeners = () => {
-        for (const track of tracks) track.removeEventListener?.('ended', onTrackEnded);
-        media.removeEventListener?.('removetrack', onRemoveTrack);
+        for (const track of tracks) track.removeEventListener?.('ended', onVideoLost);
+        media.removeEventListener?.('removetrack', onVideoLost);
       };
-      stream = media;
       video.srcObject = media;
       await video.play();
       if (!dialog.open) {
-        teardownCamera({ stopTracks: true });
+        teardownCamera();
         return;
       }
-      if (!hasLiveVideo(media)) {
+      if (stream !== media) return;
+      const track = media.getVideoTracks().find((item) => item.readyState === 'live');
+      if (!track) {
         handleCameraEnded();
         return;
       }
       video.hidden = false;
-      if (startOverlay) startOverlay.hidden = true;
-      if (shutter) shutter.disabled = busy;
+      startOverlay.hidden = true;
       observer = new ResizeObserver(fitOverlay);
       observer.observe(stage);
       video.addEventListener('resize', fitOverlay);
       fitOverlay();
       tick();
       say('촬영 버튼을 누르거나 자동 촬영을 켜세요.');
+      void refreshCameras(media, track, requestedId);
     } catch (error) {
-      teardownCamera({ stopTracks: true });
-      (media?.getTracks?.() ?? media?.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
+      if (media && stream !== media) return;
+      teardownCamera();
       if (!dialog.open) return;
-      if (startOverlay) startOverlay.hidden = false;
+      startOverlay.hidden = false;
       const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
       say(denied ? '카메라 권한이 거부됐어요. 브라우저 설정에서 허용하거나 사진을 가져오세요.' : '카메라를 열 수 없어요. 다른 앱에서 사용 중인지 확인하거나 사진을 가져오세요.');
     } finally {
       starting = false;
-      if (startButton) startButton.disabled = busy;
+      startButton.disabled = busy;
+      cameraPicker.disabled = busy;
       const live = hasLiveVideo();
-      if (shutter) shutter.disabled = busy || !live;
-      finishFocus?.(live ? shutter : startButton);
+      shutter.disabled = busy || !live;
+      finishFocus?.(switching && !cameraPicker.hidden ? cameraPicker : live ? shutter : startButton);
     }
   }
 
@@ -577,7 +657,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       next();
     });
   }
-  startButton?.addEventListener('click', liveCamera ? startCamera : () => acknowledgeTrust(() => capture.click()));
+  startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => capture.click()));
+  cameraPicker?.addEventListener('change', () => {
+    if (cameraPicker.value) void startCamera(cameraPicker.value);
+  });
   shutter?.addEventListener('click', () => void shoot());
   retryButton.addEventListener('click', () => void retryPending());
   dialog.querySelector('[data-file]')?.addEventListener('click', () => acknowledgeTrust(() => files.click()));

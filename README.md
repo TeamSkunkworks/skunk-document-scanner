@@ -53,11 +53,15 @@ This is verified in `tests/scanner.test.js` using local fixtures while asserting
 
 Previously, `id` was set to `./`, which resolved to the origin root. Because omitting `id` changes the computed app ID for subpath deployments (for example, from `/` to `/beta/`), users who installed the PWA from a subpath before this change may need to uninstall the existing app and reinstall it from the subpath URL to pick up the updated app ID.
 
+## Camera Scanning
+
+Open **새 스캔** (New Scan), choose **카메라 켜기** (Turn on camera), and grant camera permission. If the browser makes multiple cameras available, **카메라 선택** (Choose camera) shows the current lens and lets you switch in the same scan. If the browser does not name a camera, the list shows a numbered label. Switching cameras keeps the pages you have already captured. If live preview is unavailable or permission is denied, you can still choose photos.
+
 ## Mobile PWA Release Checklist
 
 Automated PR checks cover the build, core engine, and Chromium-emulated flows. Before cutting a release, verify the following real-device platform contracts on iOS Safari and Android Chrome over HTTPS:
 
 - [ ] **Home Screen Install**: Install the PWA from the browser prompt/share sheet (including subpath URLs) and launch in standalone mode.
-- [ ] **Camera Switching & Permission Recovery**: Grant/deny camera permission, recover from denied state, and switch between front/back cameras.
+- [ ] **Camera Switching & Permission Recovery**: Grant/deny camera permission, recover from denied state, and confirm pages captured before and after switching between front and back cameras are saved in the same scan.
 - [ ] **OS File Sharing**: Export and share PDF, image, and text files via the native OS share sheet (`navigator.share`).
 - [ ] **Offline Launch**: Enable airplane mode after initial load, relaunch from the home screen icon, and verify scanning works offline. Prepare the OCR language and searchable-PDF resources online first if you need those features offline.
