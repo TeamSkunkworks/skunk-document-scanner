@@ -148,8 +148,8 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .document-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 232px); align-items: start; gap: 14px; }
 .page-view, .page-stack { min-width: 0; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .page-view > .empty-state { border: 0; }
-.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; overflow: hidden; background: #e8ede7; }
-.page-preview.zoomed { cursor: grab; touch-action: none; }
+.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; overflow: hidden; background: #e8ede7; touch-action: none; }
+.page-preview.zoomed { cursor: grab; }
 .page-preview.dragging { cursor: grabbing; }
 .page-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 3px 15px #192e2338; }
 .zoom-tools { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
@@ -247,8 +247,8 @@ dialog::backdrop { background: #12251db0; }
 .editor-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 237px); gap: 16px; min-height: 0; padding: 13px 17px; overflow: auto; }
 .editor-display { min-width: 0; }
 .edit-tabs { margin-bottom: 9px; }
-.crop-stage, .result-stage { display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; overflow: hidden; border-radius: 11px; background: #e7ede6; }
-.crop-stage.zoomed, .result-stage.zoomed { cursor: grab; touch-action: none; }
+.crop-stage, .result-stage { display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; overflow: hidden; border-radius: 11px; background: #e7ede6; touch-action: none; }
+.crop-stage.zoomed, .result-stage.zoomed { cursor: grab; }
 .crop-stage.dragging, .result-stage.dragging { cursor: grabbing; }
 .editor-zoom-tools { margin-bottom: 9px; }
 .source-sheet, .result-sheet { position: relative; max-width: 100%; max-height: 100%; }

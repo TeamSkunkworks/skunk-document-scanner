@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
+import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -40,7 +40,22 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const renderCache = createRenderCache();
   let previewGeneration = 0;
   let editorPanDrag = null;
+  let handleDrag = null;
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
+  const createStagePinch = (name) => createPinchController({
+    getState: () => zooms[name],
+    getCenter: () => {
+      const rect = stageForZoom(name)?.getBoundingClientRect();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
+    apply: ({ scale, x, y }) => {
+      zooms[name].scale = scale;
+      zooms[name].x = x;
+      zooms[name].y = y;
+      applyEditorZoom(name);
+    },
+  });
+  const pinches = { crop: createStagePinch('crop'), result: createStagePinch('result') };
 
   const dialog = openDialog('editor-dialog', `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -256,7 +271,26 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function startStagePan(event, name) {
-    if (working || zooms[name].scale <= 1 || event.button !== 0) return;
+    if (working) return;
+    if (!event.target.closest?.('button:not(.corner-handle)') && pinches[name].down(event)) {
+      if (editorPanDrag) {
+        editorPanDrag.stage.classList.remove('dragging');
+        editorPanDrag = null;
+      }
+      if (name === 'crop' && handleDrag) {
+        if (handleDrag.handle.hasPointerCapture?.(handleDrag.pointerId)) {
+          handleDrag.handle.releasePointerCapture(handleDrag.pointerId);
+        }
+        if (handleDrag.moved) {
+          settings.corners[handleDrag.index] = handleDrag.origin;
+          autoSplit = handleDrag.autoSplit;
+          refresh();
+        }
+        handleDrag = null;
+      }
+      return;
+    }
+    if (pinches[name].active() || zooms[name].scale <= 1 || event.button !== 0) return;
     if (event.target.closest?.('button')) return;
     if (name === 'result' && erase) return;
     editorPanDrag = { name, pointerId: event.pointerId, stage: stageForZoom(name), startX: event.clientX, startY: event.clientY, originX: zooms[name].x, originY: zooms[name].y };
@@ -265,6 +299,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function moveStagePan(event) {
+    if (pinches.crop.move(event) || pinches.result.move(event)) return;
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     const state = zooms[editorPanDrag.name];
     state.x = editorPanDrag.originX + event.clientX - editorPanDrag.startX;
@@ -273,6 +308,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function endStagePan(event) {
+    pinches.crop.up(event);
+    pinches.result.up(event);
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     editorPanDrag.stage.classList.remove('dragging');
     editorPanDrag = null;
@@ -519,6 +556,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function showTab(next) {
+    pinches.crop.reset();
+    pinches.result.reset();
+    handleDrag = null;
     tab = next;
     crop.hidden = next !== 'crop';
     cropControls.hidden = next !== 'crop';
@@ -540,12 +580,29 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
 
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
-      if (working || event.button !== 0) return;
+      if (working || event.button !== 0 || pinches.crop.active()) return;
       selectCorner(index, true);
       handle.setPointerCapture(event.pointerId);
+      handleDrag = {
+        handle,
+        pointerId: event.pointerId,
+        index,
+        origin: { ...settings.corners[index] },
+        autoSplit,
+        moved: false,
+      };
     });
     handle.addEventListener('pointermove', (event) => {
-      if (!working && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
+      if (!working && !pinches.crop.active() && handleDrag?.pointerId === event.pointerId && handle.hasPointerCapture(event.pointerId)) {
+        handleDrag.moved = true;
+        setPoint(event, index);
+      }
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (handleDrag?.pointerId === event.pointerId) handleDrag = null;
+    });
+    handle.addEventListener('pointercancel', (event) => {
+      if (handleDrag?.pointerId === event.pointerId) handleDrag = null;
     });
     handle.addEventListener('click', () => {
       if (!working) selectCorner(index, true);
@@ -591,7 +648,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     }, { passive: false });
   }
   window.addEventListener('resize', applyEditorZooms);
-  dialog.addEventListener('close', () => window.removeEventListener('resize', applyEditorZooms), { once: true });
+  dialog.addEventListener('close', () => {
+    pinches.crop.reset();
+    pinches.result.reset();
+    handleDrag = null;
+    window.removeEventListener('resize', applyEditorZooms);
+  }, { once: true });
 
   dialog.addEventListener('click', (event) => {
     const button = event.target.closest('button');
