@@ -41,7 +41,7 @@ function hasNonSpaceCharacter(text) {
   return false;
 }
 
-const PDF_EXPORT_BYTE_LIMIT = 96 * 1024 * 1024;
+const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024;
 const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
 const PDF_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
 
