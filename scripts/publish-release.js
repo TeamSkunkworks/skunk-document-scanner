@@ -16,9 +16,12 @@ export function publishRelease({ repo, tag, archive, sha, pageUrl }, gh = runGh)
   const api = (...args) => JSON.parse(gh('api', ...args));
   const list = (endpoint) => api('--paginate', '--slurp', endpoint).flat();
   const findRelease = () => {
-    const matches = list(releases).filter((release) => release.tag_name === tag);
+    const filter = `.[] | select(.tag_name == ${JSON.stringify(tag)}) | {id, draft}`;
+    const output = gh('api', '--paginate', '--jq', filter, releases).trim();
+    if (!output) return undefined;
+    const matches = output.split('\n');
     if (matches.length > 1) throw new Error(`Multiple releases match ${tag}.`);
-    return matches[0];
+    return JSON.parse(matches[0]);
   };
 
   let release = findRelease();

@@ -25,14 +25,16 @@ function scenario(t, steps) {
     assert.ok(next, `Unexpected GitHub call: ${args.join(' ')}`);
     assert.deepEqual(args, next[0]);
     if (next[1] instanceof Error) throw next[1];
-    return JSON.stringify(next[1]);
+    return typeof next[1] === 'string' ? next[1] : JSON.stringify(next[1]);
   });
   t.after(() => assert.deepEqual(remaining, []));
   return run;
 }
 
 const list = (path, result) => [['api', '--paginate', '--slurp', path], result];
-const releases = (...values) => list(listing, [[], values]);
+const releaseLookup = (result) => [['api', '--paginate', '--jq',
+  '.[] | select(.tag_name == "v1.0.0-123") | {id, draft}', listing], result];
+const releases = (...values) => releaseLookup(values.map(({ id, draft }) => JSON.stringify({ id, draft }) + '\n').join(''));
 const assets = (...values) => list(`${endpoint}/assets`, [[], values]);
 const getRelease = (value) => [['api', endpoint], value];
 const publish = (value) => [['api', '--method', 'PATCH', endpoint, '-F', 'draft=false'], value];
@@ -62,9 +64,13 @@ test('adds a missing asset to an already published release', (t) => {
   scenario(t, (archive) => [releases(published), assets(), upload(archive), assets(asset), getRelease(published), assets(asset)])();
 });
 
+test('rejects duplicate tag matches returned on separate pages without mutation', (t) => {
+  assert.throws(scenario(t, () => [releases(draft, { ...draft, id: 43 })]), /Multiple releases match/);
+});
+
 const failure = new Error('GitHub request failed');
 for (const [operation, steps] of [
-  ['release lookup', () => [list(listing, failure)]],
+  ['release lookup', () => [releaseLookup(failure)]],
   ['asset lookup', () => [releases(draft), list(`${endpoint}/assets`, failure)]],
   ['upload', (archive) => [releases(draft), assets(), upload(archive, failure)]],
   ['publish', () => [releases(draft), assets(asset), publish(failure)]],
