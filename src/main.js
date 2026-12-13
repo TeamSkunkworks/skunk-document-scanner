@@ -4,7 +4,7 @@ import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
-import { message, requestDialogClose } from './ui.js';
+import { captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -345,8 +345,37 @@ function showLocal() {
   for (const node of app.querySelectorAll('[data-local]')) node.textContent = privateLabel;
 }
 
-function render() {
+function applyFocusTarget(target) {
+  const element = typeof target === 'function' ? target() : app.querySelector(target);
+  if (element === true) return true;
+  if (!element?.focus || element.disabled) return false;
+  element.focus({ preventScroll: true });
+  return document.activeElement === element;
+}
+
+function ensurePageRowVisible(row) {
+  const list = row?.closest('.page-list');
+  if (!list) return;
+  const listRect = list.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  if (rowRect.right > listRect.right) list.scrollLeft += rowRect.right - listRect.right;
+  else if (rowRect.left < listRect.left) list.scrollLeft -= listRect.left - rowRect.left;
+  if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
+  else if (rowRect.top < listRect.top) list.scrollTop -= listRect.top - rowRect.top;
+}
+
+function focusPageRow() {
+  const row = app.querySelector('[data-action="page"][aria-current="true"]');
+  if (!row) return applyFocusTarget('[data-document-title]');
+  row.focus({ preventScroll: true });
+  ensurePageRowVisible(row);
+  return document.activeElement === row;
+}
+
+function render(focusTarget) {
   pageZoom.resetPinch();
+  const active = document.activeElement;
+  const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
   const { doc, page } = current();
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
@@ -360,6 +389,7 @@ function render() {
     refreshResults();
   }
   showLocal();
+  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
 }
 
 function setRoute(next, replace = false) {
@@ -367,14 +397,24 @@ function setRoute(next, replace = false) {
   if (hash !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash || `${location.pathname}${location.search}`);
 }
 
-function go(doc, selected, replace = false) {
+function go(doc, selected, replace = false, focusTarget) {
   ++navigation;
-  const moved = activeDoc?.id !== doc?.id;
+  const previousDocId = activeDoc?.id;
+  const moved = previousDocId !== doc?.id;
+  const active = document.activeElement;
+  const userInitiated = Boolean(active && app.contains(active));
   activeDoc = doc;
   pageId = selected;
   if (moved) storageUI.clearMessage();
   setRoute(doc?.id, replace);
-  render();
+  if (focusTarget !== undefined) render(focusTarget);
+  else if (moved && userInitiated) {
+    render(doc
+      ? '[data-document-title]'
+      : () => (previousDocId
+        ? app.querySelector(`.document-card-open[data-id="${CSS.escape(previousDocId)}"]`)
+        : null) ?? app.querySelector('[data-library-title]'));
+  } else render();
   if (moved) window.scrollTo(0, 0);
 }
 
@@ -609,7 +649,7 @@ function scan(doc, importOnly) {
       storageUI.clearMessage();
       const next = target;
       if (activeDoc?.id === next.id) activeDoc = next;
-      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest);
+      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]');
       else if (!historyPop && !routeId()) render();
       toast(pending
         ? preservedAsNew
@@ -729,7 +769,7 @@ async function editPage(doc, page, isCurrent) {
       noteBuilt(built);
       if (!built.replacements) pageId = pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
     }, onSaved() {
-      render();
+      render('[data-action="edit"]');
       toast(preservedAsNew
         ? '보정을 새 문서로 따로 저장했어요.'
         : modeChangeSaved
@@ -743,7 +783,7 @@ async function editPage(doc, page, isCurrent) {
   });
 }
 
-function saved(text) { render(); toast(text); }
+function saved(text, focusTarget) { render(focusTarget); toast(text); }
 
 function help() {
   openHelpDialog('문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요');
@@ -761,10 +801,16 @@ app.addEventListener('click', async (event) => {
       case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
         pageId = selected;
-        const oldTop = app.querySelector('.page-list').scrollTop;
-        render();
-        app.querySelector('.page-list').scrollTop = oldTop;
-        app.querySelector('[data-action="page"][aria-current="true"]').focus({ preventScroll: true });
+        const oldList = app.querySelector('.page-list');
+        const oldTop = oldList?.scrollTop ?? 0;
+        const oldLeft = oldList?.scrollLeft ?? 0;
+        render(focusPageRow);
+        const nextList = app.querySelector('.page-list');
+        if (nextList) {
+          nextList.scrollTop = oldTop;
+          nextList.scrollLeft = oldLeft;
+        }
+        ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
       case 'scan': scan(doc, false); break;
@@ -851,14 +897,14 @@ app.addEventListener('click', async (event) => {
             setRoute(next.id, true);
           }
           return next;
-        }, onSaved: render });
+        }, onSaved: () => render('[data-action="ocr"]') });
         break;
       }
       case 'rename': {
         let base = doc;
         openRename(doc, async (title) => {
           base = await saveDoc({ ...base, title });
-        }, (path) => saved(path === 'preserved' ? '수정 내용을 새 문서로 따로 보관했어요.' : '문서 이름을 바꿨어요.'), {
+        }, (path) => saved(path === 'preserved' ? '수정 내용을 새 문서로 따로 보관했어요.' : '문서 이름을 바꿨어요.', '[data-action="rename"]'), {
           async reload() {
             base = await reloadDocument(doc.id);
             return base;
@@ -892,7 +938,7 @@ app.addEventListener('click', async (event) => {
           dropLegacyOcrPages(doc.id);
           pruneLibraryUrls();
         },
-        onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
+        onSaved() { go(null, undefined, true, '[data-library-title]'); toast('문서를 삭제했어요.'); },
       }); break;
       case 'delete-page': openConfirm({
         title: '이 페이지를 삭제할까요?', description: '이 페이지와 인식한 텍스트가 삭제됩니다.',
@@ -920,7 +966,7 @@ app.addEventListener('click', async (event) => {
             await saveDoc(built.nextDoc, { removedSources: built.removedSources });
             pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
           }
-        }, onSaved() { saved('페이지를 삭제했어요.'); },
+        }, onSaved() { saved('페이지를 삭제했어요.', focusPageRow); },
       }); break;
       case 'move-before':
       case 'move-after': {
@@ -953,7 +999,7 @@ app.addEventListener('click', async (event) => {
             await saveDoc(target);
           }
           pageId = page.id;
-          saved('페이지 순서를 바꿨어요.');
+          saved('페이지 순서를 바꿨어요.', focusPageRow);
         } finally {
           reordering = false;
         }

@@ -83,7 +83,7 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
 
 export function libraryView(query, sort, storageStatus, storageMessage = '') {
   return `<header class="workspace-header">
-      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
+      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
       ${local}
     </header>
     ${storagePanel(storageStatus, storageMessage)}
@@ -152,7 +152,7 @@ export function documentView(doc, selected, imageURL) {
   const count = doc.pages.length;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
-      <div><div class="title-row"><h1>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
+      <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
         <p>${count}장 · ${date(doc.updatedAt)}</p></div>
       <div class="document-actions"><button type="button" class="icon-button soft-danger" aria-label="문서 삭제" data-action="delete-doc">${icon('trash')}</button>
         <button type="button" class="button primary" data-action="export"${!count ? ' disabled' : ''}>${icon('download')}내보내기</button></div>
