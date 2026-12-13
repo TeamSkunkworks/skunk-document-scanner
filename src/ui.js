@@ -55,8 +55,46 @@ export function requestDialogClose(dialog) {
 
 let dialogTitleSerial = 0;
 
+function focusCandidates({ action, targetId, elementId, label, viewport }) {
+  const pool = action
+    ? document.querySelectorAll('[data-action]')
+    : viewport
+      ? document.querySelectorAll('[data-page-viewport]')
+      : document.querySelectorAll('*');
+  return [...pool].filter((element) =>
+    (element.dataset?.action ?? '') === action
+    && (element.dataset?.id ?? '') === targetId
+    && (element.id ?? '') === elementId
+    && (element.getAttribute?.('aria-label') ?? '') === label
+    && element.hasAttribute?.('data-page-viewport') === viewport);
+}
+
+export function captureFocusDescriptor(element = document.activeElement) {
+  if (!element || element === document.body || !element.isConnected || typeof element.getAttribute !== 'function') return null;
+  const descriptor = {
+    action: element.dataset?.action ?? '',
+    targetId: element.dataset?.id ?? '',
+    elementId: element.id ?? '',
+    label: element.getAttribute('aria-label') ?? '',
+    viewport: element.hasAttribute('data-page-viewport'),
+  };
+  if (!descriptor.action && !descriptor.targetId && !descriptor.elementId && !descriptor.label && !descriptor.viewport) return null;
+  const index = focusCandidates(descriptor).indexOf(element);
+  return index < 0 ? null : { ...descriptor, index };
+}
+
+export function restoreFocusDescriptor(descriptor) {
+  if (!descriptor) return false;
+  const candidates = focusCandidates(descriptor);
+  const target = candidates[descriptor.index] ?? candidates[0];
+  if (!target || target.disabled) return false;
+  target.focus({ preventScroll: true });
+  return document.activeElement === target;
+}
+
 export function openDialog(className, content, onClose) {
   const previous = document.activeElement;
+  const previousDescriptor = captureFocusDescriptor(previous);
   const dialog = document.createElement('dialog');
   const titleId = document.getElementById('dialog-title') ? `dialog-title-${dialogTitleSerial += 1}` : 'dialog-title';
   dialog.className = className;
@@ -72,7 +110,10 @@ export function openDialog(className, content, onClose) {
   dialog.addEventListener('close', () => {
     dialog.remove();
     onClose?.();
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
     if (previous?.isConnected) previous.focus({ preventScroll: true });
+    else restoreFocusDescriptor(previousDescriptor);
   }, { once: true });
   document.body.append(dialog);
   dialog.showModal();
@@ -100,7 +141,8 @@ export function handoffDialogFocus(dialog, source) {
 
 let politeAnnouncer = null;
 let assertiveAnnouncer = null;
-let announcerSerial = 0;
+let politeAnnouncerSerial = 0;
+let assertiveAnnouncerSerial = 0;
 
 function announcerRegion(assertive) {
   if (typeof document === 'undefined') return null;
@@ -119,12 +161,15 @@ function announcerRegion(assertive) {
 }
 
 function writeAnnouncer(region, text) {
-  announcerSerial += 1;
-  const serial = announcerSerial;
+  const assertive = region === assertiveAnnouncer;
+  if (assertive) assertiveAnnouncerSerial += 1;
+  else politeAnnouncerSerial += 1;
+  const serial = assertive ? assertiveAnnouncerSerial : politeAnnouncerSerial;
   if (region.textContent === text) {
     region.textContent = '';
     setTimeout(() => {
-      if (serial === announcerSerial && region.isConnected) region.textContent = text;
+      const currentSerial = assertive ? assertiveAnnouncerSerial : politeAnnouncerSerial;
+      if (serial === currentSerial && region.isConnected) region.textContent = text;
     }, 60);
     return;
   }
