@@ -59,6 +59,10 @@ function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isSafeId(value) {
+  return isNonEmptyString(value) && !value.includes('\0');
+}
+
 function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -163,7 +167,7 @@ async function prepareCreationDocuments(documents) {
     const doc = entry?.doc;
     const sourcesInput = entry?.sources;
     if (!isPlainObject(doc) || !Array.isArray(sourcesInput)) throw creationError();
-    if (!isNonEmptyString(doc.id) || typeof doc.title !== 'string') throw creationError();
+    if (!isSafeId(doc.id) || typeof doc.title !== 'string') throw creationError();
     if (documentIds.has(doc.id)) throw creationError();
     documentIds.add(doc.id);
     if (doc.createdAt !== undefined && !(isFiniteNumber(doc.createdAt) && doc.createdAt >= 0)) throw creationError();
@@ -172,7 +176,7 @@ async function prepareCreationDocuments(documents) {
     const sourceById = new Map();
     const preparedSources = [];
     for (const [sourceIndex, source] of sourcesInput.entries()) {
-      if (!isPlainObject(source) || !isNonEmptyString(source.id)) throw creationError();
+      if (!isPlainObject(source) || !isSafeId(source.id)) throw creationError();
       if (sourceById.has(source.id)) throw creationError();
       if (!isBlobLike(source.blob)) throw missingOriginalError();
       const settings = validateSettings(cloneJsonValue(source.settings, creationError), creationError);
@@ -193,7 +197,7 @@ async function prepareCreationDocuments(documents) {
     const pageIds = new Set();
     const preparedPages = [];
     for (const [pageIndex, page] of doc.pages.entries()) {
-      if (!isPlainObject(page) || !isNonEmptyString(page.id) || !isNonEmptyString(page.sourceId)) throw creationError();
+      if (!isPlainObject(page) || !isSafeId(page.id) || !isSafeId(page.sourceId)) throw creationError();
       if (pageIds.has(page.id)) throw creationError();
       pageIds.add(page.id);
       if (!sourceById.has(page.sourceId)) throw missingOriginalError();
@@ -405,7 +409,7 @@ function normalizeBackupManifest(manifest) {
   const sourceFingerprints = new Map();
   const documents = [];
   for (const doc of manifest.documents) {
-    if (!isPlainObject(doc) || !isNonEmptyString(doc.id) || typeof doc.title !== 'string') throw corruptError();
+    if (!isPlainObject(doc) || !isSafeId(doc.id) || typeof doc.title !== 'string') throw corruptError();
     if (documentIds.has(doc.id)) throw corruptError();
     documentIds.add(doc.id);
     if (!isFiniteNumber(doc.createdAt) || doc.createdAt < 0) throw corruptError();
@@ -415,7 +419,7 @@ function normalizeBackupManifest(manifest) {
     const sourceIds = new Set();
     const sources = [];
     for (const source of doc.sources) {
-      if (!isPlainObject(source) || !isNonEmptyString(source.id)) throw corruptError();
+      if (!isPlainObject(source) || !isSafeId(source.id)) throw corruptError();
       if (sourceIds.has(source.id)) throw corruptError();
       sourceIds.add(source.id);
       validateFileMeta(source, expectedFiles, corruptError);
@@ -428,7 +432,7 @@ function normalizeBackupManifest(manifest) {
     const pageIds = new Set();
     const pages = [];
     for (const page of doc.pages) {
-      if (!isPlainObject(page) || !isNonEmptyString(page.id) || !isNonEmptyString(page.sourceId)) throw corruptError();
+      if (!isPlainObject(page) || !isSafeId(page.id) || !isSafeId(page.sourceId)) throw corruptError();
       if (pageIds.has(page.id)) throw corruptError();
       pageIds.add(page.id);
       if (!sourceIds.has(page.sourceId)) throw corruptError();

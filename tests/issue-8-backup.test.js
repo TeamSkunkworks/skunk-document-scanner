@@ -7,6 +7,7 @@ import { unzipSync, zipSync } from 'fflate';
 import { build, preview } from 'vite';
 import { launchChromium } from './launch-chromium.js';
 import { BACKUP_FORMAT, BACKUP_VERSION, createBackupBlob, parseBackupBlob } from '../src/backup.js';
+import { openLibrary } from '../src/store.js';
 
 function bookSource() {
   return {
@@ -297,6 +298,108 @@ test('creating a backup without a referenced original fails', async () => {
   const [entry] = sampleEntries();
   await assert.rejects(createBackupBlob([{ doc: entry.doc, sources: [] }]), /원본 사진을 찾지 못해 백업을 만들 수 없어요/);
   await assert.rejects(createBackupBlob([]), /백업할 문서가 없어요/);
+});
+
+test('backup IDs containing a null character are rejected when creating a backup', async () => {
+  const documentIdEntry = sampleEntries();
+  documentIdEntry[0].doc.id = 'victim\0tail';
+  await assert.rejects(createBackupBlob(documentIdEntry), /백업을 만들 수 없어요/);
+
+  const sourceIdEntry = sampleEntries();
+  sourceIdEntry[0].sources[0].id = 'source-book\0tail';
+  for (const page of sourceIdEntry[0].doc.pages) {
+    if (page.sourceId === 'source-book') page.sourceId = 'source-book\0tail';
+  }
+  await assert.rejects(createBackupBlob(sourceIdEntry), /백업을 만들 수 없어요/);
+
+  const pageIdEntry = sampleEntries();
+  pageIdEntry[0].doc.pages[0].id = 'page-left\0tail';
+  await assert.rejects(createBackupBlob(pageIdEntry), /백업을 만들 수 없어요/);
+
+  const pageSourceIdEntry = sampleEntries();
+  pageSourceIdEntry[0].doc.pages[0].sourceId = 'source-book\0tail';
+  await assert.rejects(createBackupBlob(pageSourceIdEntry), /백업을 만들 수 없어요/);
+});
+
+test('backup IDs containing a null character are rejected when parsing a backup', async () => {
+  const { blob } = await sampleBackup();
+
+  const documentIdEntries = await entriesOfBlob(blob);
+  replaceManifest(documentIdEntries, (manifest) => { manifest.documents[0].id = 'victim\0tail'; });
+  await assert.rejects(parseBackupBlob(rezip(documentIdEntries)), /손상되어 복원할 수 없어요/);
+
+  const sourceIdEntries = await entriesOfBlob(blob);
+  replaceManifest(sourceIdEntries, (manifest) => {
+    manifest.documents[0].sources[0].id = 'source-book\0tail';
+    for (const page of manifest.documents[0].pages) {
+      if (page.sourceId === 'source-book') page.sourceId = 'source-book\0tail';
+    }
+  });
+  await assert.rejects(parseBackupBlob(rezip(sourceIdEntries)), /손상되어 복원할 수 없어요/);
+
+  const pageIdEntries = await entriesOfBlob(blob);
+  replaceManifest(pageIdEntries, (manifest) => { manifest.documents[0].pages[0].id = 'page-left\0tail'; });
+  await assert.rejects(parseBackupBlob(rezip(pageIdEntries)), /손상되어 복원할 수 없어요/);
+
+  const pageSourceIdEntries = await entriesOfBlob(blob);
+  replaceManifest(pageSourceIdEntries, (manifest) => { manifest.documents[0].pages[0].sourceId = 'source-book\0tail'; });
+  await assert.rejects(parseBackupBlob(rezip(pageSourceIdEntries)), /손상되어 복원할 수 없어요/);
+});
+
+test('library restore rejects IDs containing a null character before saving', async (t) => {
+  const previousIndexedDb = globalThis.indexedDB;
+  const transactions = [];
+  globalThis.indexedDB = {
+    open() {
+      const request = { result: null, error: null };
+      const db = {
+        close() {},
+        transaction(...args) {
+          transactions.push(args);
+          throw new Error('복원 전에 트랜잭션을 시작하면 안 돼요.');
+        },
+      };
+      queueMicrotask(() => {
+        request.result = db;
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+  t.after(() => {
+    globalThis.indexedDB = previousIndexedDb;
+  });
+  const library = await openLibrary();
+  const [entry] = sampleEntries();
+  await assert.rejects(
+    library.restore([{ doc: { ...entry.doc, id: 'victim\0tail' }, sources: entry.sources }]),
+    /손상되어 복원할 수 없어요/,
+  );
+  await assert.rejects(
+    library.restore([{ doc: entry.doc, sources: [{ ...entry.sources[0], id: 'source-book\0tail' }] }]),
+    /손상되어 복원할 수 없어요/,
+  );
+  await assert.rejects(
+    library.restore([{
+      doc: {
+        ...entry.doc,
+        pages: entry.doc.pages.map((page, index) => (index === 0 ? { ...page, id: 'page-left\0tail' } : page)),
+      },
+      sources: entry.sources,
+    }]),
+    /손상되어 복원할 수 없어요/,
+  );
+  await assert.rejects(
+    library.restore([{
+      doc: {
+        ...entry.doc,
+        pages: entry.doc.pages.map((page, index) => (index === 0 ? { ...page, sourceId: 'source-book\0tail' } : page)),
+      },
+      sources: entry.sources,
+    }]),
+    /손상되어 복원할 수 없어요/,
+  );
+  assert.deepEqual(transactions, []);
 });
 
 function isAllowedRequestUrl(url, origin) {

@@ -1,3 +1,7 @@
+function isSafeId(value) {
+  return typeof value === 'string' && value.length > 0 && !value.includes('\0');
+}
+
 function tailKey(docId) {
   return `${docId}\0tail`;
 }
@@ -298,6 +302,16 @@ export async function openLibrary({ onBlocked } = {}) {
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
     },
     async restore(entries) {
+      for (const entry of entries ?? []) {
+        const doc = entry?.doc;
+        if (!isSafeId(doc?.id)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        for (const source of entry?.sources ?? []) {
+          if (!isSafeId(source?.id)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        }
+        for (const page of doc.pages ?? []) {
+          if (!isSafeId(page?.id) || !isSafeId(page?.sourceId)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+        }
+      }
       const prepared = (entries ?? []).map(({ doc, sources = [] }) => {
         const revision = Number.isInteger(doc.revision) && doc.revision > 0 ? doc.revision : 1;
         const next = { ...doc, revision };
