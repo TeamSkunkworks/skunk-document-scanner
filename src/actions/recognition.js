@@ -1,4 +1,5 @@
 import { dialogHeader, icon, message, openDialog, setBusy } from '../ui.js';
+import { alignEditedLines } from '../output/search-lines.js';
 import { applyOcrPatch, isEditedOcr, preservedEditedOcr, savedTextStatus } from './ocr-state.js';
 import {
   OCR_RESOURCE_LABELS,
@@ -559,7 +560,6 @@ export function openRecognition({ doc, page, save, onSaved }) {
     const next = textarea.value.trim();
     sync(true);
     try {
-      const { alignEditedLines } = await import('../output.js');
       const aligned = alignEditedLines(livePage.ocr?.lines, next);
       await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]));
       text = next;
@@ -580,7 +580,6 @@ export function openRecognition({ doc, page, save, onSaved }) {
     try {
       const current = livePage.ocr;
       const restored = preserved.text ?? '';
-      const { alignEditedLines } = await import('../output.js');
       const aligned = alignEditedLines(preserved.lines, restored);
       await applySave(new Map([[page.id, {
         ocr: { text: restored, lines: aligned.lines, edited: true },
