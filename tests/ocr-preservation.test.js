@@ -281,6 +281,51 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     assert.deepEqual(errors, []);
   });
 
+  await t.test('first-line indentation alone can be saved, reloaded, and copied', async (sub) => {
+    const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await importPhotos(page, fixtures.blank);
+
+    const openOcr = page.getByRole('button', { name: '문자 인식', exact: true });
+    const dialog = page.getByRole('dialog');
+    const text = dialog.getByLabel('현재 페이지 텍스트');
+    const save = dialog.getByRole('button', { name: '텍스트 저장' });
+    const close = dialog.getByRole('button', { name: '닫기' });
+    const saved = dialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true });
+    const original = '첫 줄\n둘째 줄';
+    const indented = ` \t${original}`;
+
+    await openOcr.click();
+    await text.fill(original);
+    await save.click();
+    await saved.waitFor();
+    await close.click();
+
+    await openOcr.click();
+    assert.equal(await text.inputValue(), original);
+    await text.fill(indented);
+    assert.equal(await save.isEnabled(), true);
+    await save.click();
+    await saved.waitFor();
+    assert.equal(await text.inputValue(), indented);
+    assert.equal(await save.isDisabled(), true);
+    await close.click();
+    await page.reload();
+
+    await openOcr.click();
+    assert.equal(await text.inputValue(), indented);
+    assert.equal(await save.isDisabled(), true);
+    await text.fill(original);
+    await dialog.getByRole('button', { name: '수정 취소', exact: true }).click();
+    assert.equal(await text.inputValue(), indented);
+
+    await dialog.getByRole('button', { name: '복사', exact: true }).click();
+    await dialog.getByText('텍스트를 복사했어요.', { exact: true }).waitFor();
+    assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'), indented);
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
+
   await t.test('a saved empty correction survives reload, requires replacement consent, and can be restored', async (sub) => {
     const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
     await importPhotos(page, fixtures.first);
@@ -299,7 +344,8 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await start.click();
     await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor({ timeout: 15_000 });
     assert.match(await text.inputValue(), /ARCHIVE COPY/i);
-    await text.fill('');
+    await text.fill(' \t\n\t ');
+    assert.equal(await dialog.getByRole('button', { name: '복사', exact: true }).isDisabled(), true);
     await save.click();
     await dialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
     await close.click();
@@ -422,7 +468,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
 
     await page.getByRole('button', { name: '문자 인식', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    const edited = '크롭 후 복구할 고유 교정 문구';
+    const edited = ' \t크롭 후 복구할 고유 교정 문구';
     await dialog.getByLabel('현재 페이지 텍스트').fill(edited);
     await dialog.getByRole('button', { name: '텍스트 저장' }).click();
     await dialog.getByText('텍스트를 저장했어요.').waitFor();

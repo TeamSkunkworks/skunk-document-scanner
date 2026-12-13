@@ -12,6 +12,10 @@ import {
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
 
+function normalizeCorrection(text) {
+  return text.trimEnd().replace(/^\s*[\r\n]/, '');
+}
+
 export function openRecognition({ doc, page, save, onSaved }) {
   let updated = false;
   const pagesById = new Map(doc.pages.map((item) => [item.id, item]));
@@ -94,13 +98,17 @@ export function openRecognition({ doc, page, save, onSaved }) {
   const preservedText = dialog.querySelector('[data-preserved-text]');
   const restoreButton = dialog.querySelector('[data-restore-preserved]');
   const dismissButton = dialog.querySelector('[data-dismiss-preserved]');
-  textarea.value = livePage.ocr?.text ?? '';
-  let text = textarea.value.trim();
-  const hasDraft = () => textarea.value.trim() !== text;
+  let savedText = loadSavedText();
+  const hasDraft = () => normalizeCorrection(textarea.value) !== savedText;
   const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
   const prepareOcrButton = dialog.querySelector('[data-prepare-ocr]');
   let ocrResourceState = 'checking';
   let ocrResourceRequest = 0;
+
+  function loadSavedText() {
+    textarea.value = livePage.ocr?.text ?? '';
+    return normalizeCorrection(textarea.value);
+  }
 
   function sync(busy = false) {
     setBusy(dialog, busy);
@@ -283,8 +291,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
       }
     }
     if (updates.size > 0) await applySave(updates);
-    textarea.value = livePage.ocr?.text ?? '';
-    text = textarea.value.trim();
+    savedText = loadSavedText();
     syncPreservedPanel();
     return { keptEmptyCount, replacedEditedCount, anyRecognized };
   }
@@ -542,7 +549,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
   });
   discard.addEventListener('click', () => {
     clearConfirm();
-    textarea.value = text;
+    textarea.value = savedText;
     status.textContent = '저장된 텍스트로 되돌렸어요.';
     sync();
   });
@@ -557,13 +564,12 @@ export function openRecognition({ doc, page, save, onSaved }) {
     }
   });
   saveButton.addEventListener('click', async () => {
-    const next = textarea.value.trim();
+    const next = normalizeCorrection(textarea.value);
     sync(true);
     try {
       const aligned = alignEditedLines(livePage.ocr?.lines, next);
       await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]));
-      text = next;
-      textarea.value = text;
+      savedText = loadSavedText();
       clearConfirm();
       syncPreservedPanel();
       status.textContent = savedTextStatus(aligned.placement, next, '텍스트를 저장했어요.');
@@ -585,8 +591,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
         ocr: { text: restored, lines: aligned.lines, edited: true },
         preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore') : null,
       }]]));
-      textarea.value = preserved.text;
-      text = textarea.value.trim();
+      savedText = loadSavedText();
       clearConfirm();
       syncPreservedPanel();
       status.textContent = savedTextStatus(aligned.placement, restored, '보존된 교정 텍스트를 복구했어요.');
