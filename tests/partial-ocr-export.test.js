@@ -20,8 +20,8 @@ function makePage(id, text) {
 test('summarizeExportOcr and formatPageRanges track recognized positions and contiguous ranges', () => {
   const pages = [
     makePage('p1', ''),
-    makePage('p2', '둘째 장'),
-    makePage('p3', '   '),
+    makePage('p2', ' \t둘째 장'),
+    makePage('p3', ' \t\r\n\t '),
     makePage('p4', '넷째 장'),
     makePage('p5', '다섯째 장'),
     makePage('p6', '여섯째 장'),
@@ -98,7 +98,7 @@ test('describeExportFormats distinguishes total vs recognized pages across none,
   assert.equal(reordered.txt, '4장 중 2장 (1, 3페이지)');
 });
 
-test('formatTxtExport keeps single-page format simple and preserves page numbers and boundaries for multi-page documents', async () => {
+test('formatTxtExport preserves first-line indentation and numbered page boundaries while omitting whitespace-only pages', async () => {
   const tmpDir = await mkdtemp(join(tmpdir(), 'partial-txt-'));
   try {
     await build({
@@ -112,8 +112,8 @@ test('formatTxtExport keeps single-page format simple and preserves page numbers
     const exportDocument = mod.exportDocument ?? Object.values(mod).find((fn) => typeof fn === 'function' && fn.length === 2);
     assert.ok(exportDocument, 'Expected exportDocument export');
 
-    const single = await exportDocument({ title: '단일', pages: [makePage('p1', '한 장 본문')] }, 'txt');
-    assert.equal(await single.blob.text(), '한 장 본문');
+    const single = await exportDocument({ title: '단일', pages: [makePage('p1', ' \t\r\n\n \t한 장 본문 \t\n')] }, 'txt');
+    assert.equal(await single.blob.text(), ' \t한 장 본문');
 
     const multiSingleRecognized = await exportDocument({
       title: '일부',
@@ -129,22 +129,26 @@ test('formatTxtExport keeps single-page format simple and preserves page numbers
       title: '부분',
       pages: [
         makePage('p1', ''),
-        makePage('p2', '둘째 장 첫 줄\n\n둘째 장 둘째 단락'),
-        makePage('p3', '   '),
+        makePage('p2', '\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n'),
+        makePage('p3', ' \t\r\n\t '),
         makePage('p4', ''),
         makePage('p5', ''),
         makePage('p6', ''),
         makePage('p7', ''),
-        makePage('p8', '여덟째 장 내용'),
+        makePage('p8', '  여덟째 장 내용'),
       ],
     }, 'txt');
     assert.equal(
       await multiPartial.blob.text(),
-      '[2페이지]\n둘째 장 첫 줄\n\n둘째 장 둘째 단락\n\n[8페이지]\n여덟째 장 내용',
+      '[2페이지]\n\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n\n[8페이지]\n  여덟째 장 내용',
     );
 
     await assert.rejects(
-      exportDocument({ title: '빈 문서', pages: [makePage('p1', ''), makePage('p2', ' ')] }, 'txt'),
+      exportDocument({ title: '빈 문서', pages: [makePage('p1', ' \t\n\t ')] }, 'txt'),
+      /내보낼 텍스트가 없습니다/,
+    );
+    await assert.rejects(
+      exportDocument({ title: '빈 문서', pages: [makePage('p1', ''), makePage('p2', ' \t\r\n ')] }, 'txt'),
       /내보낼 텍스트가 없습니다/,
     );
   } finally {

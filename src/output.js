@@ -1,5 +1,4 @@
 import { safeName } from './filename.js';
-import { ocrText } from './output/search-lines.js';
 import { makePdf, yieldToPaint } from './output/pdf-export.js';
 import { prepareJpgZip } from './output/zip-limits.js';
 
@@ -8,12 +7,16 @@ export { alignEditedLines, pdfSearchLinePlacement } from './output/search-lines.
 
 const JPG_ENTRY_CHUNK_BYTES = 1024 * 1024;
 
+function txtPageText(page) {
+  return page.ocr?.text?.trimEnd().replace(/^\s*[\r\n]/, '') ?? '';
+}
+
 export function formatTxtExport(pages, pageNumbers) {
   if (!pages.length) return '';
-  if (pages.length === 1) return ocrText(pages[0]);
+  if (pages.length === 1) return txtPageText(pages[0]);
   const sections = [];
   for (let i = 0; i < pages.length; i++) {
-    const text = ocrText(pages[i]);
+    const text = txtPageText(pages[i]);
     if (!text) continue;
     sections.push(`[${pageNumbers?.[i] ?? (i + 1)}페이지]\n${text}`);
   }
