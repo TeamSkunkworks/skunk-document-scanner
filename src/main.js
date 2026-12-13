@@ -662,7 +662,7 @@ function scan(doc, importOnly) {
     if (!scanner) return;
     const explicit = event.type === 'keydown'
       ? event.key === 'Escape'
-      : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close]'));
+      : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close], [data-discard-captures]'));
     if (explicit) explicitClose = true;
   };
   document.addEventListener('click', noteExplicit, true);
