@@ -26,7 +26,8 @@ BROWSER_PATH=/path/to/chrome npm test
 - `npm run dev` — Start Vite dev server.
 - `npm run build` — Build production bundle into `dist/`.
 - `npm run preview` — Preview the production build locally.
-- `npm test` — Run all unit and Playwright browser tests (`node --test tests/*.test.js`).
+- `npm test` — Build into `dist/`, then run all unit and Playwright browser tests.
+- `npm run test:built` — Run the same tests against the existing `dist/` without rebuilding.
 
 ## Local-Only Processing & Network Verification
 
