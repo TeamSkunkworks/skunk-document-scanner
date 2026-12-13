@@ -15,7 +15,7 @@ function isAllowedRequestUrl(url, origin) {
   }
 }
 
-async function startApp(t) {
+async function startApp(t, host = '127.0.0.1') {
   const work = await mkdtemp(join(tmpdir(), 'skunk-camera-recovery-'));
   const outDir = join(work, 'site');
   let server;
@@ -29,17 +29,23 @@ async function startApp(t) {
     await rm(work, { recursive: true, force: true });
   });
   await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
-  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  browser = await launchChromium();
+  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0, allowedHosts: [host] } });
+  const origin = `http://${host}:${server.httpServer.address().port}`;
+  browser = await launchChromium({
+    args: host === '127.0.0.1' ? [] : [`--host-resolver-rules=MAP ${host} 127.0.0.1`, '--no-proxy-server'],
+  });
   return { browser, origin };
 }
 
-async function installCameraMock(page) {
-  await page.addInitScript(() => {
+async function installCameraMock(page, {
+  cameras = [{ kind: 'videoinput', deviceId: 'rear', label: 'Rear camera' }],
+  defaultId = 'rear',
+} = {}) {
+  await page.addInitScript(({ cameras, defaultId }) => {
     const state = {
       nextBehavior: 'live',
       nextLabel: 'PAGE ONE',
+      cameraEvents: [],
       streams: [],
       observers: [],
       activeVideoResizeListeners: new Set(),
@@ -122,7 +128,7 @@ async function installCameraMock(page) {
       ctx.fillRect(150, 270, 220, 14);
     }
 
-    function makeCanvasStream(label) {
+    function makeCanvasStream(label, camera) {
       const canvas = document.createElement('canvas');
       canvas.width = 640;
       canvas.height = 480;
@@ -135,6 +141,9 @@ async function installCameraMock(page) {
 
       const stream = canvas.captureStream(15);
       const [track] = stream.getVideoTracks();
+      Object.defineProperty(track, 'label', { value: camera.label });
+      const getSettings = track.getSettings.bind(track);
+      track.getSettings = () => ({ ...getSettings(), deviceId: camera.deviceId });
       const trackInfo = {
         stopCalls: 0,
         endedAdds: 0,
@@ -203,14 +212,24 @@ async function installCameraMock(page) {
     }
 
     const mediaDevices = navigator.mediaDevices ?? {};
-    mediaDevices.getUserMedia = async () => {
+    mediaDevices.getUserMedia = async ({ video }) => {
+      state.cameraEvents.push({
+        request: video.deviceId?.exact ?? video.facingMode?.ideal,
+        live: state.streams.filter(({ trackInfo }) => trackInfo.track.readyState === 'live').length,
+      });
       if (state.nextBehavior === 'deny') {
         throw new DOMException('Permission denied', 'NotAllowedError');
       }
       if (state.nextBehavior === 'fail') {
         throw new DOMException('Device in use', 'NotReadableError');
       }
-      return makeCanvasStream(state.nextLabel);
+      const camera = cameras.find(({ deviceId }) => deviceId === (video.deviceId?.exact ?? defaultId));
+      if (!camera) throw new DOMException('No camera', 'NotFoundError');
+      return makeCanvasStream(state.nextLabel, camera);
+    };
+    mediaDevices.enumerateDevices = async () => {
+      state.cameraEvents.push('enumerate');
+      return state.streams.length ? cameras : [];
     };
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -221,6 +240,12 @@ async function installCameraMock(page) {
       setBehavior(behavior, label = state.nextLabel) {
         state.nextBehavior = behavior;
         state.nextLabel = label;
+      },
+      cameraEvents() {
+        return state.cameraEvents;
+      },
+      removeCamera(deviceId) {
+        cameras.splice(cameras.findIndex((camera) => camera.deviceId === deviceId), 1);
       },
       resizeLatestFrame(width, height) {
         const { canvas } = state.streams.at(-1);
@@ -267,7 +292,7 @@ async function installCameraMock(page) {
         };
       },
     };
-  });
+  }, { cameras, defaultId });
 }
 
 async function waitForOutlineFit(page, videoWidth, videoHeight) {
@@ -322,6 +347,7 @@ test('camera refits the outline on video resize and recovers in the same dialog 
   await dialog.locator('.camera-outline:not([hidden])').waitFor();
   await video.waitFor({ state: 'visible' });
   assert.equal(await shutter.isDisabled(), false);
+  assert.equal(await dialog.getByRole('combobox', { name: '카메라 선택' }).count(), 0);
 
   await shutter.click();
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
@@ -406,6 +432,123 @@ test('camera refits the outline on video resize and recovers in the same dialog 
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   await context.close();
+});
+
+test('camera identifies and switches lenses in one scan, preserving captures through reconnect', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  await installCameraMock(page, {
+    cameras: [
+      { kind: 'videoinput', deviceId: 'front', label: 'Front camera' },
+      { kind: 'audioinput', deviceId: 'mic', label: 'Microphone' },
+      { kind: 'videoinput', deviceId: 'rear', label: 'Rear camera' },
+      { kind: 'videoinput', deviceId: 'unnamed', label: '' },
+    ],
+  });
+  await page.goto(origin);
+  await page.getByRole('button', { name: '새 스캔' }).click();
+
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+  const picker = dialog.getByRole('combobox', { name: '카메라 선택' });
+  const shutter = dialog.getByRole('button', { name: '촬영', exact: true });
+  const video = dialog.locator('video');
+  const activeDevice = () => video.evaluate((element) => element.srcObject.getVideoTracks()[0].getSettings().deviceId);
+
+  await page.evaluate(() => window.__cameraMock.setBehavior('deny'));
+  await dialog.getByRole('button', { name: '카메라 켜기' }).click();
+  await dialog.getByText(/^카메라 권한이 거부됐어요/).waitFor();
+  assert.equal(await picker.count(), 0);
+  assert.equal(await dialog.getByRole('button', { name: '사진 선택' }).isEnabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.__cameraMock.cameraEvents()), [{ request: 'environment', live: 0 }]);
+
+  await page.evaluate(() => window.__cameraMock.setBehavior('live', 'REAR PAGE'));
+  await dialog.getByRole('button', { name: '카메라 켜기' }).click();
+  await picker.waitFor({ state: 'visible' });
+  assert.equal(await picker.inputValue(), 'rear');
+  assert.equal(await activeDevice(), 'rear');
+  assert.deepEqual(await picker.locator('option:not([disabled])').allTextContents(), ['Front camera', 'Rear camera', '카메라 3']);
+
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await page.evaluate(() => window.__cameraMock.setBehavior('live', 'FRONT PAGE'));
+  await picker.focus();
+  await picker.selectOption({ label: 'Front camera' });
+  await video.waitFor({ state: 'visible' });
+  assert.equal(await picker.inputValue(), 'front');
+  assert.equal(await activeDevice(), 'front');
+  assert.equal(await picker.evaluate((element) => document.activeElement === element), true);
+  assert.equal(await dialog.getByRole('button', { name: '완료 · 1장' }).isVisible(), true);
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+
+  await page.evaluate(() => window.__cameraMock.endLatestTrack());
+  const reconnect = dialog.getByRole('button', { name: '카메라 다시 켜기' });
+  await reconnect.click();
+  await video.waitFor({ state: 'visible' });
+  assert.equal(await activeDevice(), 'front');
+
+  await page.evaluate(() => window.__cameraMock.setBehavior('fail'));
+  await picker.selectOption({ label: '카메라 3' });
+  await dialog.getByText(/^카메라를 열 수 없어요/).waitFor();
+  assert.equal(await video.isHidden(), true);
+  assert.equal(await shutter.isDisabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: '완료 · 2장' }).isEnabled(), true);
+
+  await page.evaluate(() => window.__cameraMock.setBehavior('live'));
+  await reconnect.click();
+  await video.waitFor({ state: 'visible' });
+  assert.equal(await activeDevice(), 'unnamed');
+
+  await page.evaluate(() => {
+    window.__cameraMock.removeCamera('unnamed');
+    window.__cameraMock.endLatestTrack();
+  });
+  await reconnect.click();
+  await video.waitFor({ state: 'visible' });
+  assert.equal(await activeDevice(), 'rear');
+  assert.equal(await picker.inputValue(), 'rear');
+  await picker.locator('option[value="unnamed"]').waitFor({ state: 'detached' });
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await page.getByRole('button', { name: /^2페이지/ }).waitFor();
+  assert.equal(await page.locator('.page-row').count(), 2);
+
+  const events = await page.evaluate(() => window.__cameraMock.cameraEvents());
+  const requests = events.filter((event) => event !== 'enumerate');
+  assert.deepEqual(requests.map(({ request }) => request), [
+    'environment', 'environment', 'front', 'front', 'unnamed', 'unnamed', 'unnamed', 'environment',
+  ]);
+  assert.ok(requests.every(({ live }) => live === 0));
+  const { streams } = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.ok(streams.every(({ readyState, stopCalls }) => readyState === 'ended' && stopCalls > 0));
+});
+
+test('insecure HTTP offers photo capture and saves through the file picker without camera selection', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, 'camera-recovery.test');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  const response = await page.goto(origin);
+  assert.equal(response?.status(), 200, `Expected Vite preview to serve ${origin}`);
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  await page.getByRole('button', { name: '새 스캔', exact: true }).click();
+
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+  assert.equal(await dialog.getByRole('combobox', { name: '카메라 선택', includeHidden: true }).count(), 0);
+  await dialog.getByRole('button', { name: '사진 촬영' }).click();
+  const trust = page.getByRole('dialog', { name: '배포 확인' });
+  const [picker] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    trust.getByRole('button', { name: '계속 선택' }).click(),
+  ]);
+  assert.equal(await picker.element().getAttribute('capture'), 'environment');
+  await picker.setFiles({
+    name: 'capture.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  });
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('button', { name: /^1페이지/ }).waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
 });
 
 test('camera handles stream removetrack, file import while disconnected, silent track stop, and close cleanup', { timeout: 30_000 }, async (t) => {
