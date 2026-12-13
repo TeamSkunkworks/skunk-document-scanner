@@ -388,24 +388,11 @@ test('optional resource client keeps timeouts retryable and selects the page sco
     getRegistrations: async () => [{ scope: 'https://example.com/other/', active: wrong }],
     getRegistration: async (scope) => {
       requestedScope = scope;
-      return { active: right };
+      return { scope: appScope, active: right };
     },
   }, async () => {
     assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'ready');
     assert.equal(requestedScope, appScope);
-    assert.deepEqual(calls, ['right']);
-  });
-
-  calls.length = 0;
-  await withPageNavigator({
-    controller: right,
-    getRegistrations: async () => {
-      calls.push('listed');
-      return [{ scope: 'https://example.com/other/', active: wrong }];
-    },
-    getRegistration: async () => { throw new Error('controller should be used'); },
-  }, async () => {
-    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'ready');
     assert.deepEqual(calls, ['right']);
   });
 
@@ -449,13 +436,61 @@ test('optional resource client keeps timeouts retryable and selects the page sco
   }
 });
 
+test('optional resources ignore the root worker until the subpath worker is available', async () => {
+  const calls = [];
+  const requests = [];
+  const release = makeRelease('rev-app', {}, optionalContents, optionalGroups);
+  const env = createOptionalEnv(release, countingFetch(release, requests));
+  const rootWorker = replyingWorker('root', calls, { type: 'skunk:optional-resources-status', state: 'ready' });
+  const rootRegistration = { scope: 'https://example.com/', active: rootWorker };
+  const appWorker = {
+    async postMessage(message, [port]) {
+      calls.push(message.type);
+      for (const reply of await env.sendMessage(message)) port.postMessage(reply);
+    },
+  };
+  const appRegistration = { scope: appScope, active: null, waiting: appWorker };
+  const serviceWorker = {
+    controller: rootWorker,
+    getRegistrations: async () => [rootRegistration, appRegistration],
+    getRegistration: async () => appRegistration.active ? appRegistration : rootRegistration,
+  };
+  const groups = ['ocr-kor', 'pdf-searchable'];
+
+  await withPageNavigator(serviceWorker, async () => {
+    assert.deepEqual(await queryOptionalResources(groups), { state: 'unavailable' });
+    assert.deepEqual(await prepareOptionalResources(groups), { state: 'unavailable' });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(requests, []);
+
+    appRegistration.active = appWorker;
+    appRegistration.waiting = null;
+    serviceWorker.controller = appWorker;
+
+    assert.equal((await queryOptionalResources(groups)).state, 'missing');
+    assert.equal((await prepareOptionalResources(groups)).state, 'ready');
+    assert.equal((await queryOptionalResources(groups)).state, 'ready');
+    assert.deepEqual(calls, [
+      'skunk:optional-resources-status',
+      'skunk:prepare-optional-resources',
+      'skunk:optional-resources-status',
+    ]);
+    assert.deepEqual(requests, [
+      `${appScope}assets/kor.traineddata-test.gz`,
+      `${appScope}assets/tesseract-core-lstm-test.js`,
+      `${appScope}assets/worker.min-test.js`,
+      `${appScope}assets/GowunDodum-test.ttf`,
+    ]);
+  });
+});
+
 test('progress messages extend the preparation deadline and only active workers are used', async () => {
   const calls = [];
   const waitingWorker = replyingWorker('waiting', calls, { type: 'skunk:optional-resources-status', state: 'ready' });
   await withPageNavigator({
     controller: null,
     getRegistrations: async () => [{ scope: appScope, active: null, waiting: waitingWorker, installing: waitingWorker }],
-    getRegistration: async () => ({ active: null, waiting: waitingWorker }),
+    getRegistration: async () => ({ scope: appScope, active: null, waiting: waitingWorker }),
   }, async () => {
     assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'unavailable');
     assert.deepEqual(calls, []);
@@ -473,7 +508,7 @@ test('progress messages extend the preparation deadline and only active workers 
   try {
     await withPageNavigator({
       controller: progressingWorker,
-      getRegistrations: async () => [],
+      getRegistrations: async () => [{ scope: appScope, active: progressingWorker }],
       getRegistration: async () => null,
     }, async () => {
       const progressEvents = [];

@@ -35,7 +35,6 @@ function expectedServiceWorkerScope() {
 }
 
 function registrationMatchesScope(registration, expectedScope) {
-  if (!expectedScope) return true;
   if (typeof registration?.scope !== 'string' || !registration.scope) return false;
   try {
     return new URL(registration.scope).href === expectedScope;
@@ -45,19 +44,18 @@ function registrationMatchesScope(registration, expectedScope) {
 }
 
 async function optionalResourceWorker() {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
-  if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
-  const workerFrom = (registration) => registration?.active ?? null;
+  const serviceWorker = typeof navigator === 'undefined' ? null : navigator.serviceWorker;
+  if (!serviceWorker) return null;
   const expectedScope = expectedServiceWorkerScope();
-  if (typeof navigator.serviceWorker.getRegistrations === 'function') {
-    for (const registration of await navigator.serviceWorker.getRegistrations()) {
-      if (!registrationMatchesScope(registration, expectedScope)) continue;
-      const worker = workerFrom(registration);
-      if (worker) return worker;
+  if (!expectedScope) return null;
+  if (typeof serviceWorker.getRegistrations === 'function') {
+    for (const registration of await serviceWorker.getRegistrations()) {
+      if (registration.active && registrationMatchesScope(registration, expectedScope)) return registration.active;
     }
   }
-  if (typeof navigator.serviceWorker.getRegistration === 'function') {
-    return workerFrom(await navigator.serviceWorker.getRegistration(expectedScope || undefined));
+  if (typeof serviceWorker.getRegistration === 'function') {
+    const registration = await serviceWorker.getRegistration(expectedScope);
+    if (registrationMatchesScope(registration, expectedScope)) return registration.active ?? null;
   }
   return null;
 }
