@@ -1,0 +1,543 @@
+import { safeName } from './filename.js';
+
+export const BACKUP_FORMAT = 'skunk-scan-backup';
+export const BACKUP_VERSION = 1;
+
+const CHUNK_BYTES = 1024 * 1024;
+const MAX_ZIP_ENTRIES = 0xffff;
+const MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MANIFEST_NAME = 'manifest.json';
+const EXTENSIONS = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+};
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit += 1) {
+    crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return crc >>> 0;
+});
+
+function backupError(kind, text) {
+  const error = new Error(text);
+  error.backupKind = kind;
+  return error;
+}
+
+function corruptError() {
+  return backupError('corrupt', '백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');
+}
+
+function unsupportedVersionError() {
+  return backupError('unsupported-version', '지원하지 않는 백업 버전이에요. 최신 앱에서 만든 백업 파일을 사용해 주세요. 기존 문서는 그대로 있어요.');
+}
+
+function tooLargeError() {
+  return backupError('too-large', '백업 파일이 너무 커요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.');
+}
+
+function creationError() {
+  return new Error('백업을 만들 수 없어요. 문서 데이터가 손상됐어요. 기존 문서는 그대로 있어요.');
+}
+
+function missingOriginalError() {
+  return new Error('원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.');
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isPositiveInteger(value) {
+  return Number.isInteger(value) && value >= 1;
+}
+
+function isBlobLike(value) {
+  return Boolean(value) && typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0 && typeof value.slice === 'function';
+}
+
+function cloneJsonValue(value, makeError) {
+  try {
+    const cloned = JSON.parse(JSON.stringify(value));
+    if (cloned === undefined) throw new Error('empty');
+    return cloned;
+  } catch {
+    throw makeError();
+  }
+}
+
+function validateSettings(settings, makeError) {
+  if (!isPlainObject(settings)) throw makeError();
+  if (!Array.isArray(settings.corners) || settings.corners.length !== 4) throw makeError();
+  for (const corner of settings.corners) {
+    if (!isPlainObject(corner) || !isFiniteNumber(corner.x) || !isFiniteNumber(corner.y)) throw makeError();
+  }
+  if ('mode' in settings && typeof settings.mode !== 'string') throw makeError();
+  if ('split' in settings && settings.split !== null && !(isFiniteNumber(settings.split) && settings.split >= 0 && settings.split <= 1)) throw makeError();
+  for (const key of ['turns', 'spreadTurns']) {
+    if (key in settings && settings[key] !== undefined && !(Number.isInteger(settings[key]) && settings[key] >= 0 && settings[key] <= 3)) throw makeError();
+  }
+  if ('filter' in settings && settings.filter !== undefined && typeof settings.filter !== 'string') throw makeError();
+  if ('straighten' in settings && settings.straighten !== undefined && typeof settings.straighten !== 'boolean') throw makeError();
+  if ('erasures' in settings && settings.erasures !== undefined) {
+    if (!Array.isArray(settings.erasures)) throw makeError();
+    for (const spot of settings.erasures) {
+      if (spot !== null && !isPlainObject(spot)) throw makeError();
+    }
+  }
+  return settings;
+}
+
+function normalizeOcr(value, makeError) {
+  if (value === null || value === undefined) return null;
+  if (!isPlainObject(value) || typeof value.text !== 'string') throw makeError();
+  if ('lines' in value && value.lines !== undefined) {
+    if (!Array.isArray(value.lines)) throw makeError();
+    for (const line of value.lines) {
+      if (!isPlainObject(line)) throw makeError();
+    }
+  }
+  return value;
+}
+
+function normalizePreservedOcr(value, makeError) {
+  if (value === null || value === undefined) return null;
+  if (!isPlainObject(value) || typeof value.text !== 'string') throw makeError();
+  return value;
+}
+
+function normalizeBlobType(blob) {
+  return String(blob?.type ?? '').split(';')[0].trim().toLowerCase();
+}
+
+function extensionForType(type) {
+  return EXTENSIONS[type] ?? '.bin';
+}
+
+function crc32Update(crc, bytes) {
+  let value = crc;
+  for (const byte of bytes) {
+    value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  }
+  return value >>> 0;
+}
+
+function formatCrc32(crc) {
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+}
+
+async function blobChecksum(blob) {
+  let crc = 0xffffffff;
+  let size = 0;
+  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
+    const end = Math.min(blob.size, offset + CHUNK_BYTES);
+    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+    crc = crc32Update(crc, bytes);
+    size += bytes.length;
+  }
+  return { size, crc32: formatCrc32(crc) };
+}
+
+async function prepareCreationDocuments(documents) {
+  if (!Array.isArray(documents) || documents.length === 0) {
+    throw new Error('백업할 문서가 없어요. 먼저 사진을 추가해 주세요.');
+  }
+  const documentIds = new Set();
+  const prepared = [];
+  for (const [docIndex, entry] of documents.entries()) {
+    const doc = entry?.doc;
+    const sourcesInput = entry?.sources;
+    if (!isPlainObject(doc) || !Array.isArray(sourcesInput)) throw creationError();
+    if (!isNonEmptyString(doc.id) || typeof doc.title !== 'string') throw creationError();
+    if (documentIds.has(doc.id)) throw creationError();
+    documentIds.add(doc.id);
+    if (doc.createdAt !== undefined && !(isFiniteNumber(doc.createdAt) && doc.createdAt >= 0)) throw creationError();
+    if (doc.updatedAt !== undefined && !(isFiniteNumber(doc.updatedAt) && doc.updatedAt >= 0)) throw creationError();
+    if (!Array.isArray(doc.pages)) throw creationError();
+    const sourceById = new Map();
+    const preparedSources = [];
+    for (const [sourceIndex, source] of sourcesInput.entries()) {
+      if (!isPlainObject(source) || !isNonEmptyString(source.id)) throw creationError();
+      if (sourceById.has(source.id)) throw creationError();
+      if (!isBlobLike(source.blob)) throw missingOriginalError();
+      const settings = validateSettings(cloneJsonValue(source.settings, creationError), creationError);
+      const type = normalizeBlobType(source.blob);
+      const checksum = await blobChecksum(source.blob);
+      const meta = {
+        id: source.id,
+        file: `documents/${docIndex}/sources/${sourceIndex}${extensionForType(type)}`,
+        type,
+        size: checksum.size,
+        crc32: checksum.crc32,
+        settings,
+      };
+      const record = { meta, blob: source.blob };
+      sourceById.set(source.id, record);
+      preparedSources.push(record);
+    }
+    const pageIds = new Set();
+    const preparedPages = [];
+    for (const [pageIndex, page] of doc.pages.entries()) {
+      if (!isPlainObject(page) || !isNonEmptyString(page.id) || !isNonEmptyString(page.sourceId)) throw creationError();
+      if (pageIds.has(page.id)) throw creationError();
+      pageIds.add(page.id);
+      if (!sourceById.has(page.sourceId)) throw missingOriginalError();
+      if (page.side !== undefined && page.side !== 0 && page.side !== 1) throw creationError();
+      if (!isPositiveInteger(page.width) || !isPositiveInteger(page.height)) throw creationError();
+      if (!isBlobLike(page.image)) throw creationError();
+      if (page.importedFileKey !== undefined && typeof page.importedFileKey !== 'string') throw creationError();
+      const ocr = normalizeOcr(page.ocr == null ? null : cloneJsonValue(page.ocr, creationError), creationError);
+      const preservedOcr = normalizePreservedOcr(page.preservedOcr == null ? null : cloneJsonValue(page.preservedOcr, creationError), creationError);
+      const type = normalizeBlobType(page.image);
+      const checksum = await blobChecksum(page.image);
+      const meta = {
+        id: page.id,
+        sourceId: page.sourceId,
+        side: page.side === 1 ? 1 : 0,
+        width: page.width,
+        height: page.height,
+        file: `documents/${docIndex}/pages/${pageIndex}${extensionForType(type)}`,
+        type,
+        size: checksum.size,
+        crc32: checksum.crc32,
+        ocr,
+        preservedOcr,
+        ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
+      };
+      preparedPages.push({ meta, blob: page.image });
+    }
+    prepared.push({
+      meta: {
+        id: doc.id,
+        title: doc.title,
+        createdAt: doc.createdAt ?? 0,
+        updatedAt: doc.updatedAt ?? 0,
+        revision: Number.isInteger(doc.revision) && doc.revision >= 0 ? doc.revision : 0,
+        sources: preparedSources.map((source) => source.meta),
+        pages: preparedPages.map((page) => page.meta),
+      },
+      files: [
+        ...preparedSources.map((source) => ({ name: source.meta.file, blob: source.blob })),
+        ...preparedPages.map((page) => ({ name: page.meta.file, blob: page.blob })),
+      ],
+    });
+  }
+  const totalFiles = prepared.reduce((sum, doc) => sum + doc.files.length, 0);
+  const totalBytes = prepared.reduce((sum, doc) => sum + doc.files.reduce((inner, file) => inner + file.blob.size, 0), 0);
+  if (totalFiles + 1 > MAX_ZIP_ENTRIES || totalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
+  return prepared;
+}
+
+async function addEntry(archive, entryConstructor, name, blob) {
+  const entry = new entryConstructor(name);
+  archive.add(entry);
+  if (blob.size === 0) {
+    entry.push(new Uint8Array(0), true);
+    return;
+  }
+  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
+    const end = Math.min(blob.size, offset + CHUNK_BYTES);
+    entry.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
+  }
+}
+
+async function addBytesEntry(archive, entryConstructor, name, bytes) {
+  const entry = new entryConstructor(name);
+  archive.add(entry);
+  if (bytes.length === 0) {
+    entry.push(new Uint8Array(0), true);
+    return;
+  }
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+    const end = Math.min(bytes.length, offset + CHUNK_BYTES);
+    entry.push(bytes.subarray(offset, end), end >= bytes.length);
+  }
+}
+
+export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress } = {}) {
+  if (!isFiniteNumber(exportedAt) || exportedAt < 0) throw creationError();
+  if (filename !== undefined && !isNonEmptyString(filename)) throw creationError();
+  const prepared = await prepareCreationDocuments(documents);
+  const manifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt,
+    includesOriginals: true,
+    documents: prepared.map((doc) => doc.meta),
+  };
+  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const files = prepared.flatMap((doc) => doc.files);
+  const total = files.length + 1;
+  const { Zip, ZipPassThrough } = await import('fflate');
+  const chunks = [];
+  let zipError;
+  const archive = new Zip((error, data) => {
+    if (error) {
+      zipError = error;
+      return;
+    }
+    if (data) chunks.push(new Blob([data]));
+  });
+  await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes);
+  let completed = 1;
+  onProgress?.({ completed, total });
+  for (const file of files) {
+    await addEntry(archive, ZipPassThrough, file.name, file.blob);
+    if (zipError) throw zipError;
+    completed += 1;
+    onProgress?.({ completed, total });
+    if (completed < total) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  archive.end();
+  if (zipError) throw zipError;
+  const resolvedFilename = filename ?? (prepared.length === 1
+    ? `${safeName(prepared[0].meta.title)}-백업.zip`
+    : '스컹크 스캔 전체 백업.zip');
+  return { blob: new Blob(chunks, { type: 'application/zip' }), filename: resolvedFilename };
+}
+
+async function hasZipEndRecord(blob) {
+  const tailSize = Math.min(blob.size, 65557);
+  const tail = new Uint8Array(await blob.slice(blob.size - tailSize).arrayBuffer());
+  for (let index = tail.length - 22; index >= 0; index -= 1) {
+    if (tail[index] !== 0x50 || tail[index + 1] !== 0x4b || tail[index + 2] !== 0x05 || tail[index + 3] !== 0x06) continue;
+    const commentLength = tail[index + 20] | (tail[index + 21] << 8);
+    if (index + 22 + commentLength === tail.length) return true;
+  }
+  return false;
+}
+
+async function readZipEntries(blob) {
+  const { Unzip, UnzipPassThrough, UnzipInflate } = await import('fflate');
+  const entries = new Map();
+  let failure = null;
+  let totalSize = 0;
+  const fail = (error) => {
+    if (!failure) failure = error;
+  };
+  const unzip = new Unzip((stream) => {
+    if (failure) return;
+    if (entries.size >= MAX_ZIP_ENTRIES || entries.has(stream.name)) {
+      fail(corruptError());
+      return;
+    }
+    const record = { name: stream.name, parts: [], size: 0, finished: false };
+    entries.set(stream.name, record);
+    stream.ondata = (error, chunk, final) => {
+      if (error) {
+        fail(corruptError());
+        return;
+      }
+      if (failure) return;
+      if (chunk?.length) {
+        totalSize += chunk.length;
+        record.size += chunk.length;
+        if (totalSize > MAX_BACKUP_TOTAL_BYTES) {
+          fail(tooLargeError());
+          return;
+        }
+        record.parts.push(chunk.slice());
+      }
+      if (final) record.finished = true;
+    };
+    try {
+      stream.start();
+    } catch {
+      fail(corruptError());
+    }
+  });
+  unzip.register(UnzipPassThrough);
+  unzip.register(UnzipInflate);
+  try {
+    if (blob.size === 0) {
+      unzip.push(new Uint8Array(0), true);
+      if (failure) throw failure;
+    } else {
+      for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
+        const end = Math.min(blob.size, offset + CHUNK_BYTES);
+        unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
+        if (failure) throw failure;
+      }
+    }
+  } catch (error) {
+    throw failure ?? corruptError();
+  }
+  if (failure) throw failure;
+  for (const record of entries.values()) {
+    if (!record.finished) throw corruptError();
+  }
+  if (!(await hasZipEndRecord(blob))) throw corruptError();
+  return entries;
+}
+
+function validateFileMeta(meta, expectedFiles, makeError) {
+  if (!isNonEmptyString(meta.file) || typeof meta.type !== 'string') throw makeError();
+  if (!Number.isInteger(meta.size) || meta.size < 0) throw makeError();
+  if (typeof meta.crc32 !== 'string' || !/^[0-9a-f]{8}$/.test(meta.crc32)) throw makeError();
+  if (expectedFiles.has(meta.file)) throw makeError();
+  expectedFiles.set(meta.file, { size: meta.size, crc32: meta.crc32, type: meta.type });
+}
+
+function normalizeBackupManifest(manifest) {
+  if (!isPlainObject(manifest)) throw corruptError();
+  if (manifest.format !== BACKUP_FORMAT) throw corruptError();
+  if (manifest.version !== BACKUP_VERSION) throw unsupportedVersionError();
+  if (!isFiniteNumber(manifest.exportedAt) || manifest.exportedAt < 0) throw corruptError();
+  if (manifest.includesOriginals !== true) throw corruptError();
+  if (!Array.isArray(manifest.documents) || manifest.documents.length === 0) throw corruptError();
+  const expectedFiles = new Map();
+  const documentIds = new Set();
+  const sourceFingerprints = new Map();
+  const documents = [];
+  for (const doc of manifest.documents) {
+    if (!isPlainObject(doc) || !isNonEmptyString(doc.id) || typeof doc.title !== 'string') throw corruptError();
+    if (documentIds.has(doc.id)) throw corruptError();
+    documentIds.add(doc.id);
+    if (!isFiniteNumber(doc.createdAt) || doc.createdAt < 0) throw corruptError();
+    if (!isFiniteNumber(doc.updatedAt) || doc.updatedAt < 0) throw corruptError();
+    if (doc.revision !== undefined && !(Number.isInteger(doc.revision) && doc.revision >= 0)) throw corruptError();
+    if (!Array.isArray(doc.sources) || !Array.isArray(doc.pages)) throw corruptError();
+    const sourceIds = new Set();
+    const sources = [];
+    for (const source of doc.sources) {
+      if (!isPlainObject(source) || !isNonEmptyString(source.id)) throw corruptError();
+      if (sourceIds.has(source.id)) throw corruptError();
+      sourceIds.add(source.id);
+      validateFileMeta(source, expectedFiles, corruptError);
+      validateSettings(source.settings, corruptError);
+      const fingerprint = JSON.stringify({ type: source.type, size: source.size, crc32: source.crc32, settings: source.settings });
+      if (sourceFingerprints.has(source.id) && sourceFingerprints.get(source.id) !== fingerprint) throw corruptError();
+      sourceFingerprints.set(source.id, fingerprint);
+      sources.push({ id: source.id, file: source.file, type: source.type, size: source.size, crc32: source.crc32, settings: source.settings });
+    }
+    const pageIds = new Set();
+    const pages = [];
+    for (const page of doc.pages) {
+      if (!isPlainObject(page) || !isNonEmptyString(page.id) || !isNonEmptyString(page.sourceId)) throw corruptError();
+      if (pageIds.has(page.id)) throw corruptError();
+      pageIds.add(page.id);
+      if (!sourceIds.has(page.sourceId)) throw corruptError();
+      if (page.side !== 0 && page.side !== 1) throw corruptError();
+      if (!isPositiveInteger(page.width) || !isPositiveInteger(page.height)) throw corruptError();
+      if (page.importedFileKey !== undefined && typeof page.importedFileKey !== 'string') throw corruptError();
+      validateFileMeta(page, expectedFiles, corruptError);
+      const ocr = normalizeOcr(page.ocr, corruptError);
+      const preservedOcr = normalizePreservedOcr(page.preservedOcr, corruptError);
+      pages.push({
+        id: page.id,
+        sourceId: page.sourceId,
+        side: page.side,
+        width: page.width,
+        height: page.height,
+        file: page.file,
+        type: page.type,
+        size: page.size,
+        crc32: page.crc32,
+        ocr,
+        preservedOcr,
+        ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
+      });
+    }
+    documents.push({
+      id: doc.id,
+      title: doc.title,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+      revision: doc.revision ?? 0,
+      sources,
+      pages,
+    });
+  }
+  return { exportedAt: manifest.exportedAt, documents, expectedFiles };
+}
+
+export async function parseBackupBlob(blob) {
+  if (!isBlobLike(blob)) throw corruptError();
+  let entries;
+  try {
+    entries = await readZipEntries(blob);
+  } catch (error) {
+    if (error?.backupKind) throw error;
+    throw corruptError();
+  }
+  const manifestRecord = entries.get(MANIFEST_NAME);
+  if (!manifestRecord) throw corruptError();
+  let manifest;
+  try {
+    manifest = JSON.parse(await new Blob(manifestRecord.parts).text());
+  } catch {
+    throw corruptError();
+  }
+  const normalized = normalizeBackupManifest(manifest);
+  if (entries.size !== normalized.expectedFiles.size + 1) throw corruptError();
+  for (const name of entries.keys()) {
+    if (name !== MANIFEST_NAME && !normalized.expectedFiles.has(name)) throw corruptError();
+  }
+  for (const [file, meta] of normalized.expectedFiles) {
+    const record = entries.get(file);
+    if (!record) throw corruptError();
+    const checksum = await blobChecksum(new Blob(record.parts));
+    if (checksum.size !== meta.size || checksum.crc32 !== meta.crc32) throw corruptError();
+  }
+  const documents = normalized.documents.map((doc) => ({
+    doc: {
+      id: doc.id,
+      title: doc.title,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+      revision: doc.revision,
+      pages: doc.pages.map((page) => ({
+        id: page.id,
+        sourceId: page.sourceId,
+        side: page.side,
+        width: page.width,
+        height: page.height,
+        image: new Blob(entries.get(page.file).parts, { type: page.type }),
+        ocr: page.ocr,
+        preservedOcr: page.preservedOcr,
+        ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
+      })),
+    },
+    sources: doc.sources.map((source) => ({
+      id: source.id,
+      blob: new Blob(entries.get(source.file).parts, { type: source.type }),
+      settings: source.settings,
+    })),
+  }));
+  return {
+    exportedAt: normalized.exportedAt,
+    includesOriginals: true,
+    documents,
+  };
+}
+
+export function summarizeBackup(parsed) {
+  const sourceIds = new Set();
+  let pageCount = 0;
+  for (const entry of parsed?.documents ?? []) {
+    pageCount += entry.doc.pages.length;
+    for (const source of entry.sources) sourceIds.add(source.id);
+  }
+  return {
+    documentCount: parsed?.documents?.length ?? 0,
+    pageCount,
+    sourceCount: sourceIds.size,
+    exportedAt: parsed?.exportedAt ?? 0,
+    titles: (parsed?.documents ?? []).map((entry) => entry.doc.title),
+  };
+}

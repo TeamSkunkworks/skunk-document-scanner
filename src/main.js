@@ -1,5 +1,6 @@
 import './style.css';
-import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
+import { applyOcrPatch, isEditedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog } from './actions.js';
+import { createBackupBlob } from './backup.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
@@ -136,7 +137,7 @@ function render() {
     media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
   } else {
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage()), true);
+    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
     refreshResults();
   }
   showLocal();
@@ -186,6 +187,59 @@ async function appendDoc(doc, pages, options) {
 function newTitle(blob) {
   const filename = blob.name?.replace(/\.[^.]+$/, '').trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '');
   return filename || `스캔 ${dateFormat.format(Date.now())}`;
+}
+
+async function loadBackupEntry(docId) {
+  const doc = await library.get(docId);
+  if (!doc) throw new Error('백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  const sources = [];
+  for (const sourceId of new Set(doc.pages.map((page) => page.sourceId))) {
+    const source = await library.source(sourceId);
+    if (!source) throw new Error('원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.');
+    sources.push(source);
+  }
+  return { doc, sources };
+}
+
+function openDocumentBackup(doc) {
+  openBackupDialog({
+    heading: '문서 백업',
+    description: `‘${doc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
+    async createBackup(onProgress) {
+      return createBackupBlob([await loadBackupEntry(doc.id)], { onProgress });
+    },
+  });
+}
+
+function openLibraryBackup() {
+  openBackupDialog({
+    heading: '전체 백업',
+    description: `보관함의 문서 ${summaries.size}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
+    async createBackup(onProgress) {
+      const entries = [];
+      for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId));
+      return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress });
+    },
+  });
+}
+
+function openBackupRestore() {
+  let restoredCount = 0;
+  openRestoreDialog({
+    async restore(parsed) {
+      restoredCount = parsed.documents.length;
+      const restoredSummaries = await library.restore(parsed.documents);
+      for (const summary of restoredSummaries) {
+        summaries.set(summary.id, summary);
+        dropLegacyOcrPages(summary.id);
+      }
+    },
+    onRestored() {
+      go(null, undefined, true);
+      toast(restoredCount === 1 ? '백업을 복원했어요. 1개 문서를 보관함에 추가했어요.' : `백업을 복원했어요. ${restoredCount}개 문서를 보관함에 추가했어요.`);
+      void storageUI.refreshStatus();
+    },
+  });
 }
 
 function scan(doc, importOnly) {
@@ -406,6 +460,9 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
+      case 'backup-doc': openDocumentBackup(doc); break;
+      case 'backup-library': openLibraryBackup(); break;
+      case 'restore-backup': openBackupRestore(); break;
       case 'export': openExport(doc, page); break;
       case 'ocr': {
         let live = doc;

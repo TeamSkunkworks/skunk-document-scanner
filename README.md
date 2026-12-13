@@ -1,6 +1,6 @@
 # Skunk Document Scanner
 
-Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), searchable PDF/TXT/JPG/ZIP export, and camera capture.
+Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), searchable PDF/TXT/JPG/ZIP export, editable local backups that preserve originals, correction settings, OCR text, and page order, and camera capture.
 
 ## Supported Environments
 
@@ -44,6 +44,7 @@ This is verified in `tests/scanner.test.js` using local fixtures while asserting
   2. Open the preview URL, wait for the Service Worker to activate, then switch DevTools Network to **Offline** and reload.
   3. Confirm the app loads and scans local images offline. Basic scan and library use are precached; OCR models and the searchable-PDF font are downloaded only when prepared from the recognition or export dialog, and then work offline.
 - **Browser Storage & Durability**: The library shows the origin-wide `navigator.storage.estimate()` usage/quota and the persisted-storage state separately from offline readiness. Users can request persistent storage when the browser supports it; if it is unsupported or denied, scanning still works and the UI directs users to export documents as backups. Persistent storage does not protect documents from a user clearing site data. When a quota error aborts an IndexedDB transaction, already-saved documents are left unchanged, failed captures/imports stay in the open scanner for retry, and imported source files can be reselected.
+- **Editable Backups**: A document or whole-library backup is a versioned ZIP (`skunk-scan-backup` format version 1) containing the pre-edit original photos, correction settings, OCR and preserved corrected text, and page order. It restores offline into a new library in a single IndexedDB transaction; an existing document/source ID, an unsupported version, or a checksum/structural mismatch aborts without overwriting or partially saving. Backup files contain original photos, so keep them somewhere trusted.
 
 ## PWA Subpath Deployment & Migration
 
