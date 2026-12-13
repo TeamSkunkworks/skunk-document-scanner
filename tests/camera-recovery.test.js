@@ -42,9 +42,20 @@ async function installCameraMock(page) {
       nextLabel: 'PAGE ONE',
       streams: [],
       observers: [],
+      activeVideoResizeListeners: new Set(),
       activeTickTimers: new Set(),
       totalTickTimers: 0,
       maxConcurrentTickTimers: 0,
+    };
+
+    const { addEventListener, removeEventListener } = HTMLVideoElement.prototype;
+    HTMLVideoElement.prototype.addEventListener = function (type, listener, options) {
+      if (type === 'resize') state.activeVideoResizeListeners.add(listener);
+      return addEventListener.call(this, type, listener, options);
+    };
+    HTMLVideoElement.prototype.removeEventListener = function (type, listener, options) {
+      if (type === 'resize') state.activeVideoResizeListeners.delete(listener);
+      return removeEventListener.call(this, type, listener, options);
     };
 
     const NativeResizeObserver = window.ResizeObserver;
@@ -89,8 +100,9 @@ async function installCameraMock(page) {
 
     function drawSheet(canvas, label, pulse = false) {
       const ctx = canvas.getContext('2d');
+      ctx.setTransform(canvas.width / 640, 0, 0, canvas.height / 480, 0, 0);
       ctx.fillStyle = '#243e34';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, 640, 480);
       if (pulse) {
         ctx.fillStyle = '#253f35';
         ctx.fillRect(0, 0, 2, 2);
@@ -162,6 +174,7 @@ async function installCameraMock(page) {
         maxRemoveTrackListeners: 0,
         stream,
         trackInfo,
+        canvas,
         pump,
       };
       const origStreamAdd = stream.addEventListener.bind(stream);
@@ -209,6 +222,11 @@ async function installCameraMock(page) {
         state.nextBehavior = behavior;
         state.nextLabel = label;
       },
+      resizeLatestFrame(width, height) {
+        const { canvas } = state.streams.at(-1);
+        canvas.width = width;
+        canvas.height = height;
+      },
       endLatestTrack(dispatchEnded = true) {
         const current = state.streams.at(-1);
         if (!current) return null;
@@ -233,6 +251,7 @@ async function installCameraMock(page) {
           maxConcurrentTickTimers: state.maxConcurrentTickTimers,
           activeResizeObservers: state.observers.filter((item) => item.active).length,
           totalResizeObservers: state.observers.length,
+          activeVideoResizeListeners: state.activeVideoResizeListeners.size,
           streams: state.streams.map((entry) => ({
             readyState: entry.trackInfo.track.readyState,
             stopCalls: entry.trackInfo.stopCalls,
@@ -251,7 +270,31 @@ async function installCameraMock(page) {
   });
 }
 
-test('camera recovers in the same dialog after track end and permission error without saving frozen frames', { timeout: 30_000 }, async (t) => {
+async function waitForOutlineFit(page, videoWidth, videoHeight) {
+  const fit = await page.waitForFunction(({ videoWidth, videoHeight }) => {
+    const stage = document.querySelector('.camera-stage');
+    const video = stage.querySelector('video');
+    const outline = stage.querySelector('.camera-outline:not([hidden])');
+    if (!outline || video.videoWidth !== videoWidth || video.videoHeight !== videoHeight) return false;
+
+    const preview = video.getBoundingClientRect();
+    const actual = outline.getBoundingClientRect();
+    const scale = Math.min(preview.width / videoWidth, preview.height / videoHeight);
+    const width = videoWidth * scale;
+    const height = videoHeight * scale;
+    const left = preview.left + (preview.width - width) / 2;
+    const top = preview.top + (preview.height - height) / 2;
+    if (Math.abs(actual.width - width) >= 1 || Math.abs(actual.height - height) >= 1
+      || Math.abs(actual.left - left) >= 1 || Math.abs(actual.top - top) >= 1) return false;
+
+    return [stage.clientWidth, stage.clientHeight];
+  }, { videoWidth, videoHeight });
+  const size = await fit.jsonValue();
+  await fit.dispose();
+  return size;
+}
+
+test('camera refits the outline on video resize and recovers in the same dialog without saving frozen frames', { timeout: 30_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -283,6 +326,10 @@ test('camera recovers in the same dialog after track end and permission error wi
   await shutter.click();
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
 
+  const stageSize = await waitForOutlineFit(page, 640, 480);
+  await page.evaluate(() => window.__cameraMock.resizeLatestFrame(640, 360));
+  assert.deepEqual(await waitForOutlineFit(page, 640, 360), stageSize);
+
   await auto.check();
   assert.equal(await auto.isChecked(), true);
 
@@ -309,6 +356,7 @@ test('camera recovers in the same dialog after track end and permission error wi
   assert.equal(afterWaitStats.activeTickTimerCount, 0);
   assert.equal(afterWaitStats.totalTickTimers, timersAtDisconnect);
   assert.equal(afterWaitStats.activeResizeObservers, 0);
+  assert.equal(afterWaitStats.activeVideoResizeListeners, 0);
 
   await page.evaluate(() => window.__cameraMock.setBehavior('deny'));
   await dialog.getByRole('button', { name: '카메라 다시 켜기' }).click();
@@ -327,6 +375,9 @@ test('camera recovers in the same dialog after track end and permission error wi
 
   await shutter.click();
   await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  const reconnectedStageSize = await waitForOutlineFit(page, 640, 480);
+  await page.evaluate(() => window.__cameraMock.resizeLatestFrame(640, 360));
+  assert.deepEqual(await waitForOutlineFit(page, 640, 360), reconnectedStageSize);
   await dialog.getByRole('button', { name: '완료 · 2장' }).click();
   await dialog.waitFor({ state: 'hidden' });
 
@@ -339,6 +390,7 @@ test('camera recovers in the same dialog after track end and permission error wi
   assert.equal(stats.maxConcurrentTickTimers, 1);
   assert.equal(stats.activeResizeObservers, 0);
   assert.equal(stats.totalResizeObservers, 2);
+  assert.equal(stats.activeVideoResizeListeners, 0);
   for (const streamStats of stats.streams) {
     assert.equal(streamStats.readyState, 'ended');
     assert.ok(streamStats.stopCalls >= 1);
