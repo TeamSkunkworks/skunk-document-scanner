@@ -1,6 +1,6 @@
 import { dialogHeader, icon, message, openDialog, setBusy } from '../ui.js';
 import { alignEditedLines } from '../output/search-lines.js';
-import { applyOcrPatch, isEditedOcr, preservedEditedOcr, savedTextStatus } from './ocr-state.js';
+import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedEditedOcr, savedTextStatus } from './ocr-state.js';
 import {
   OCR_RESOURCE_LABELS,
   describeOcrResourceStatus,
@@ -358,7 +358,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         replacedEditedCount += 1;
         updates.set(prev.id, {
           ocr: { ...result, edited: false },
-          preservedOcr: preservedEditedOcr(prev.ocr, 'recognize'),
+          preservedOcr: mergePreservedOcr(prev.preservedOcr, preservedEditedOcr(prev.ocr, 'recognize')),
         });
       } else {
         updates.set(prev.id, { ocr: { ...result, edited: false } });

@@ -18,6 +18,26 @@ export function preservedEditedOcr(ocr, reason, savedAt = Date.now()) {
   return preserved;
 }
 
+export function mergePreservedOcr(existing, incoming) {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  if (existing.text === incoming.text) return incoming;
+  const existingEmpty = !String(existing.text ?? '').trim();
+  const incomingEmpty = !String(incoming.text ?? '').trim();
+  if (existingEmpty && !incomingEmpty) return incoming;
+  if (incomingEmpty && !existingEmpty) {
+    const kept = { ...existing };
+    delete kept.lines;
+    return kept;
+  }
+  if (existingEmpty && incomingEmpty) return incoming;
+  return {
+    text: `이전 보관본\n${existing.text ?? ''}\n\n새로 보관한 교정본\n${incoming.text ?? ''}`,
+    reason: existing.reason && existing.reason === incoming.reason ? existing.reason : 'mixed',
+    savedAt: incoming.savedAt ?? Date.now(),
+  };
+}
+
 export function preservedOcrWithoutLines(preservedOcr) {
   if (!preservedOcr) return null;
   const { lines, ...rest } = preservedOcr;

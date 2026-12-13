@@ -6,7 +6,7 @@ import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { extractText, extractTextItems, getDocumentProxy } from 'unpdf';
 import { build, preview } from 'vite';
-import { applyOcrPatch, isEditedOcr } from '../src/actions.js';
+import { applyOcrPatch, isEditedOcr, mergePreservedOcr } from '../src/actions.js';
 
 test('isEditedOcr and applyOcrPatch distinguish legacy/new edited OCR from automatic OCR', () => {
   assert.equal(isEditedOcr(null), false);
@@ -35,6 +35,27 @@ test('isEditedOcr and applyOcrPatch distinguish legacy/new edited OCR from autom
     ocr: { text: 'legacy', lines: [] },
     preservedOcr: { text: 'prev', reason: 'edit', savedAt: 1 },
   });
+});
+
+test('mergePreservedOcr keeps both distinct texts and drops stale line positions when merging', () => {
+  const existing = { text: '이전 교정본', reason: 'edit', savedAt: 1, lines: [{ text: '이전 교정본', box: { x0: 0, y0: 0, x1: 1, y1: 1 } }] };
+  const incoming = { text: '새 교정본', reason: 'recognize', savedAt: 2, lines: [{ text: '새 교정본', box: { x0: 0, y0: 0, x1: 1, y1: 1 } }] };
+  assert.deepEqual(mergePreservedOcr(null, incoming), incoming);
+  assert.deepEqual(mergePreservedOcr(existing, { ...incoming, text: '이전 교정본' }), { ...incoming, text: '이전 교정본' });
+  const merged = mergePreservedOcr(existing, incoming);
+  assert.deepEqual(merged, {
+    text: '이전 보관본\n이전 교정본\n\n새로 보관한 교정본\n새 교정본',
+    reason: 'mixed',
+    savedAt: 2,
+  });
+  assert.equal('lines' in merged, false);
+  assert.equal(mergePreservedOcr(existing, { ...incoming, reason: 'edit' }).reason, 'edit');
+  assert.deepEqual(mergePreservedOcr({ text: '', reason: 'edit', savedAt: 1 }, incoming), incoming);
+  const keptExisting = mergePreservedOcr(existing, { text: '', reason: 'edit', savedAt: 3 });
+  assert.equal(keptExisting.text, '이전 교정본');
+  assert.equal(keptExisting.reason, 'edit');
+  assert.equal('lines' in keptExisting, false);
+  assert.deepEqual(mergePreservedOcr({ text: '  ', reason: 'edit', savedAt: 1 }, { text: '', reason: 'edit', savedAt: 3 }), { text: '', reason: 'edit', savedAt: 3 });
 });
 
 async function createFixtures(browser) {
@@ -385,15 +406,16 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await dialog.getByRole('button', { name: '보정 저장' }).click();
     await page.getByText('보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.').waitFor();
     await openOcr.click();
-    await preserved.getByText('텍스트를 비운 교정본입니다.').waitFor();
+    await preserved.waitFor();
+    assert.equal(await preserved.locator('[data-preserved-text]').textContent(), '새 교정본');
     await restore.click();
-    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
-    assert.equal(await text.inputValue(), '');
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    assert.equal(await text.inputValue(), '새 교정본');
     assert.equal(await preserved.isVisible(), false);
     await close.click();
 
     await page.getByRole('button', { name: '내보내기' }).click();
-    assert.equal(await dialog.getByRole('button', { name: /텍스트 파일/ }).isDisabled(), true);
+    assert.equal(await dialog.getByRole('button', { name: /텍스트 파일/ }).isDisabled(), false);
     assert.deepEqual(externalRequests, []);
     assert.deepEqual(errors, []);
   });
@@ -676,6 +698,122 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     assert.equal(await dialog.locator('[data-ocr-skip-edited]').isVisible(), false);
     assert.equal(await dialog.locator('[data-ocr-replace-edited]').textContent(), '교체하고 다시 인식');
     await dialog.locator('[data-ocr-cancel-confirm]').click();
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('repeated re-recognition keeps both preserved and replaced corrected texts after reload', async (sub) => {
+    const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
+    await importPhotos(page, fixtures.first);
+    await page.getByRole('heading', { name: 'archive' }).waitFor();
+
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const text = dialog.getByLabel('현재 페이지 텍스트');
+    const firstCorrection = '첫 번째 보관할 교정본 문구';
+    const secondCorrection = '두 번째로 교체할 교정본 문구';
+
+    await text.fill(firstCorrection);
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+
+    await dialog.getByLabel('언어').selectOption('eng');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.locator('[data-overwrite-confirm]').waitFor();
+    await dialog.locator('[data-ocr-replace-edited]').click();
+    await dialog.getByText('문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
+
+    await text.fill(secondCorrection);
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.locator('[data-overwrite-confirm]').waitFor();
+    await dialog.locator('[data-ocr-replace-edited]').click();
+    await dialog.getByText('문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
+
+    const preservedPanel = dialog.locator('[data-preserved-panel]');
+    await preservedPanel.waitFor();
+    const preservedText = await dialog.locator('[data-preserved-text]').textContent();
+    assert.match(preservedText, /첫 번째 보관할 교정본 문구/);
+    assert.match(preservedText, /두 번째로 교체할 교정본 문구/);
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await page.reload();
+    await page.getByRole('heading', { name: 'archive' }).waitFor();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    await preservedPanel.waitFor();
+    const reloadedText = await dialog.locator('[data-preserved-text]').textContent();
+    assert.match(reloadedText, /첫 번째 보관할 교정본 문구/);
+    assert.match(reloadedText, /두 번째로 교체할 교정본 문구/);
+    await dialog.locator('[data-restore-preserved]').click();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    const restored = await dialog.getByLabel('현재 페이지 텍스트').inputValue();
+    assert.match(restored, /첫 번째 보관할 교정본 문구/);
+    assert.match(restored, /두 번째로 교체할 교정본 문구/);
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('repeated crop saves keep both preserved and replaced corrected texts without stale positions', async (sub) => {
+    const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
+    await importPhotos(page, fixtures.first);
+    await page.getByRole('heading', { name: 'archive' }).waitFor();
+    const dialog = page.getByRole('dialog');
+    const firstCorrection = '크롭 전에 보관할 첫 교정본 문구';
+    const secondCorrection = '두 번째 크롭에서 교체할 교정본 문구';
+
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    await dialog.getByLabel('현재 페이지 텍스트').fill(firstCorrection);
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '자르기 · 보정' }).click();
+    await dialog.locator('[data-corner="0"]').focus();
+    await page.keyboard.press('ArrowRight');
+    await dialog.getByRole('button', { name: '보정 저장' }).click();
+    await page.getByText('보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.').waitFor();
+
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    await dialog.getByLabel('현재 페이지 텍스트').fill(secondCorrection);
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '자르기 · 보정' }).click();
+    const corner = dialog.locator('[data-corner="0"]');
+    await corner.focus();
+    const initialLeft = await corner.evaluate((el) => el.style.left);
+    let beforeLeft = initialLeft;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await page.keyboard.press('ArrowRight');
+      try {
+        await page.waitForFunction((before) => document.querySelector('[data-corner="0"]')?.style.left !== before, beforeLeft, { timeout: 1000 });
+        break;
+      } catch {
+        beforeLeft = await corner.evaluate((el) => el.style.left);
+      }
+    }
+    assert.notEqual(await corner.evaluate((el) => el.style.left), initialLeft);
+    await dialog.getByRole('button', { name: '보정 저장' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByText('보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.').waitFor();
+
+    await page.reload();
+    await page.getByRole('heading', { name: 'archive' }).waitFor();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const preservedPanel = dialog.locator('[data-preserved-panel]');
+    await preservedPanel.waitFor();
+    const preservedText = await dialog.locator('[data-preserved-text]').textContent();
+    assert.match(preservedText, /크롭 전에 보관할 첫 교정본 문구/);
+    assert.match(preservedText, /두 번째 크롭에서 교체할 교정본 문구/);
+    await dialog.locator('[data-restore-preserved]').click();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    const restored = await dialog.getByLabel('현재 페이지 텍스트').inputValue();
+    assert.match(restored, /크롭 전에 보관할 첫 교정본 문구/);
+    assert.match(restored, /두 번째 크롭에서 교체할 교정본 문구/);
     assert.deepEqual(externalRequests, []);
     assert.deepEqual(errors, []);
   });
