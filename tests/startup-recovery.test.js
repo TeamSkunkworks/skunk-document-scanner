@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
+
+function closePreview({ httpServer }) {
+  return new Promise((resolve, reject) => {
+    httpServer.close((error) => error ? reject(error) : resolve());
+    httpServer.closeAllConnections();
+  });
+}
 
 async function startApp(t, launch = () => chromium.launch({
   executablePath: process.env.BROWSER_PATH || undefined,
@@ -19,12 +26,7 @@ async function startApp(t, launch = () => chromium.launch({
       await browser?.close();
     } finally {
       try {
-        if (server) {
-          await new Promise((resolve, reject) => {
-            server.httpServer.close((error) => error ? reject(error) : resolve());
-            server.httpServer.closeAllConnections();
-          });
-        }
+        if (server) await closePreview(server);
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -41,6 +43,8 @@ test('startup launch failure preserves the error and releases the preview port',
   const { createServer } = await import('node:http');
   const launchError = new Error('browser launch failed');
   let cleanup;
+  let server;
+  let work;
   let port;
   try {
     await assert.rejects(
@@ -48,7 +52,8 @@ test('startup launch failure preserves the error and releases the preview port',
         { after: (fn) => { cleanup = fn; } },
         async () => { throw launchError; },
         async (options) => {
-          const server = await preview(options);
+          work = dirname(options.build.outDir);
+          server = await preview(options);
           port = server.httpServer.address().port;
           return server;
         },
@@ -56,8 +61,17 @@ test('startup launch failure preserves the error and releases the preview port',
       (error) => error === launchError,
     );
   } finally {
-    if (cleanup) await cleanup();
+    if (cleanup) {
+      await cleanup();
+    } else {
+      try {
+        if (server) await closePreview(server);
+      } finally {
+        if (work) await rm(work, { recursive: true, force: true });
+      }
+    }
   }
+  assert.ok(cleanup, 'preview cleanup must be registered before browser launch');
   const replacement = createServer();
   await new Promise((resolve, reject) => {
     replacement.once('error', reject);

@@ -364,7 +364,10 @@ async function launchWithServerCleanup(t, server, launch) {
     try {
       await browser?.close();
     } finally {
-      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+        server.closeAllConnections();
+      });
     }
   });
   browser = await launch();
