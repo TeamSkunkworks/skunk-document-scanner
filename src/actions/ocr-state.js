@@ -38,6 +38,12 @@ export function mergePreservedOcr(existing, incoming) {
   };
 }
 
+export function preservedOcrWithoutLines(preservedOcr) {
+  if (!preservedOcr) return null;
+  const { lines, ...rest } = preservedOcr;
+  return rest;
+}
+
 export function savedTextStatus(placement, text, readyStatus) {
   if (!text.trim() || placement === 'full') return readyStatus;
   if (placement === 'partial') {

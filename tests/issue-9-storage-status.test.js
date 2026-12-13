@@ -188,6 +188,51 @@ function installQuotaFailure(page) {
   });
 }
 
+function installAsyncQuotaFailure(page, errorName = 'QuotaExceededError') {
+  return page.evaluate((name) => {
+    window.__asyncQuotaFail = true;
+    window.__asyncQuotaAborts = 0;
+    const originalPut = IDBObjectStore.prototype.put;
+    const sabotagedTransactions = new WeakSet();
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = originalPut.apply(this, args);
+      const transaction = this.transaction;
+      if (window.__asyncQuotaFail && this.name === 'documents' && transaction && !sabotagedTransactions.has(transaction)) {
+        sabotagedTransactions.add(transaction);
+        const abortWithQuotaError = () => {
+          window.__asyncQuotaAborts += 1;
+          Object.defineProperty(transaction, 'error', {
+            configurable: true,
+            value: new DOMException('quota exceeded', name),
+          });
+          transaction.abort();
+        };
+        request.addEventListener('success', abortWithQuotaError);
+      }
+      return request;
+    };
+  }, errorName);
+}
+
+async function storedSummaries(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('skunk-scan');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = db.transaction('summaries').objectStore('summaries').getAll();
+        request.onsuccess = () => resolve(request.result.map(({ id, title, pageCount, revision }) => ({ id, title, pageCount, revision })));
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
 test('shows storage panel before work, requests persistence, and keeps imports working when unsupported', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
 
@@ -320,5 +365,102 @@ test('quota failure on camera capture keeps the captured photo in the scanner fo
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.locator('.page-row').first().waitFor();
   assert.equal(await page.locator('.page-row').count(), 1);
+  await context.close();
+});
+
+test('async quota failure on import aborts the transaction and leaves the existing document unchanged', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(origin);
+  const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
+
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  let dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'existing.png', mimeType: 'image/png', buffer: photo });
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('heading', { name: 'existing' }).waitFor();
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
+
+  await installAsyncQuotaFailure(page, 'NS_ERROR_DOM_QUOTA_REACHED');
+  await page.getByRole('button', { name: '사진 추가' }).click();
+  dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await dialog.locator('input[type=file]').setInputFiles([
+    { name: 'second.png', mimeType: 'image/png', buffer: photo },
+    { name: 'third.png', mimeType: 'image/png', buffer: photo },
+  ]);
+  await dialog.getByText(/저장 공간이 부족해 실패한 사진은 보관함에 저장되지 않았어요/).waitFor();
+  const retry = dialog.getByRole('button', { name: '실패한 파일만 다시 시도' });
+  await retry.waitFor();
+  assert.equal(await retry.isEnabled(), true);
+  assert.match(await dialog.locator('.scan-status').textContent(), /이미 저장된 문서는 그대로 있어요/);
+  assert.match(await dialog.locator('.scan-status').textContent(), /원본 사진 파일이 기기에 있으면 다시 선택해도 돼요/);
+  assert.match(await dialog.locator('[data-import-failures]').textContent(), /second\.png/);
+  assert.match(await dialog.locator('[data-import-failures]').textContent(), /third\.png/);
+
+  const storedAfterFailure = await storedSummaries(page);
+  assert.deepEqual(storedAfterFailure.map(({ title, pageCount }) => ({ title, pageCount })), [{ title: 'existing', pageCount: 1 }]);
+
+  await page.evaluate(() => { window.__asyncQuotaFail = false; });
+  await retry.click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 3);
+
+  const storedAfterRetry = await storedSummaries(page);
+  assert.deepEqual(storedAfterRetry.map(({ title, pageCount }) => ({ title, pageCount })), [{ title: 'existing', pageCount: 3 }]);
+  await page.close();
+});
+
+test('camera capture retry that fails again keeps the photo queued and releases the scanner lock', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, true);
+  const context = await browser.newContext();
+  await context.grantPermissions(['camera'], { origin });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(origin);
+  await installAsyncQuotaFailure(page);
+
+  await page.locator('.hero').getByRole('button', { name: '새 스캔' }).click();
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+  await dialog.getByRole('button', { name: '카메라 켜기' }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-shutter]')?.disabled);
+  await dialog.getByRole('button', { name: '촬영' }).click();
+  await dialog.getByText(/이 창을 닫으면 촬영한 사진이 사라질 수 있어요/).waitFor();
+  const retry = dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' });
+  await retry.waitFor();
+  assert.equal(await retry.isEnabled(), true);
+  assert.equal(await dialog.locator('[data-done]').isEnabled(), true);
+  assert.equal(await page.evaluate(() => window.__asyncQuotaAborts), 1);
+  assert.deepEqual(await storedSummaries(page), []);
+
+  await retry.click();
+  await page.waitForFunction(() => window.__asyncQuotaAborts === 2);
+  await page.waitForFunction(() => {
+    const retryButton = document.querySelector('[data-retry-save]');
+    const shutter = document.querySelector('[data-shutter]');
+    const done = document.querySelector('[data-done]');
+    return !retryButton?.disabled
+      && !shutter?.disabled
+      && !done?.disabled
+      && document.querySelector('.scan-status')?.textContent.includes('저장 공간이 부족해 촬영한 사진이 보관함에 저장되지 않았어요');
+  });
+  assert.equal(await retry.isEnabled(), true);
+  assert.equal(await retry.textContent(), '실패한 사진 다시 저장 (1장)');
+  assert.equal(await dialog.getByRole('button', { name: '촬영' }).isEnabled(), true);
+  assert.equal(await dialog.locator('[data-done]').isEnabled(), true);
+  assert.match(await dialog.locator('.scan-status').textContent(), /이미 저장된 문서는 그대로 있어요/);
+  assert.match(await dialog.locator('.scan-status').textContent(), /이 창을 닫으면 촬영한 사진이 사라질 수 있어요/);
+  assert.deepEqual(await storedSummaries(page), []);
+
+  await page.evaluate(() => { window.__asyncQuotaFail = false; });
+  await retry.click();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
+  assert.deepEqual((await storedSummaries(page)).map(({ pageCount }) => pageCount), [1]);
   await context.close();
 });

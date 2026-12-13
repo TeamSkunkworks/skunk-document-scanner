@@ -1,5 +1,5 @@
 import './style.css';
-import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog } from './actions.js';
+import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
 import { createBackupBlob } from './backup.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
@@ -795,7 +795,7 @@ async function editPage(doc, page, isCurrent) {
       return {
         ...rendered,
         ocr: null,
-        preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (item.preservedOcr ?? null),
+        preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (spatialChanged ? preservedOcrWithoutLines(item.preservedOcr) : (item.preservedOcr ?? null)),
       };
     }));
     return { nextDoc: { ...baseDoc, pages: changed }, nextPreservedCount };

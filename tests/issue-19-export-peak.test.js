@@ -214,6 +214,7 @@ test('oversized pdf pages reject before any byte read', async () => {
   const cases = [
     [page(unread(pageLimit + 1))],
     [page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024))],
+    [page(unread(pageLimit)), page(unread(25 * 1024 * 1024))],
   ];
   for (const pages of cases) {
     for (const format of ['pdf', 'pdf-original']) {
@@ -226,7 +227,7 @@ test('oversized pdf pages reject before any byte read', async () => {
   assert.equal(reads, 0);
 });
 
-test('pdf pages exactly at the 40MiB page and 96MiB total limits are allowed', async () => {
+test('pdf pages exactly at the 40MiB page and 64MiB total limits are allowed', async () => {
   const fakeSized = (size) => ({
     size,
     arrayBuffer: async () => jpeg.slice().buffer,
@@ -237,7 +238,7 @@ test('pdf pages exactly at the 40MiB page and 96MiB total limits are allowed', a
   const progress = [];
   const total = await exportDocument({
     title: '경계합계',
-    pages: [page(fakeSized(40 * mib)), page(fakeSized(40 * mib)), page(fakeSized(16 * mib))],
+    pages: [page(fakeSized(40 * mib)), page(fakeSized(16 * mib)), page(fakeSized(8 * mib))],
   }, 'pdf-original', (event) => progress.push(event));
   assert.equal(Buffer.from(new Uint8Array(await total.blob.arrayBuffer()).subarray(0, 5)).toString('utf8'), '%PDF-');
   assert.deepEqual(progress.at(-1), { completed: 3, total: 3 });
