@@ -236,6 +236,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     timer = undefined;
     observer?.disconnect();
     observer = undefined;
+    video?.removeEventListener('resize', fitOverlay);
     detachStreamListeners?.();
     detachStreamListeners = undefined;
     const tracks = new Set([
@@ -279,10 +280,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   }
 
   function fitOverlay() {
-    if (!video.videoWidth) return;
-    const scale = Math.min(stage.clientWidth / video.videoWidth, stage.clientHeight / video.videoHeight);
-    outline.style.width = `${video.videoWidth * scale}px`;
-    outline.style.height = `${video.videoHeight * scale}px`;
+    const { videoWidth, videoHeight } = video;
+    if (!videoWidth || !videoHeight) return;
+    const scale = Math.min(stage.clientWidth / videoWidth, stage.clientHeight / videoHeight);
+    outline.style.width = `${videoWidth * scale}px`;
+    outline.style.height = `${videoHeight * scale}px`;
   }
 
   async function shoot(frame) {
@@ -390,6 +392,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (shutter) shutter.disabled = busy;
       observer = new ResizeObserver(fitOverlay);
       observer.observe(stage);
+      video.addEventListener('resize', fitOverlay);
       fitOverlay();
       tick();
       say('촬영 버튼을 누르거나 자동 촬영을 켜세요.');
