@@ -67,6 +67,19 @@ test('matching follows normalized fullwidth case and ligature folding', () => {
   assert.equal(ocrMatches({ ocrTexts: ['ﬀ 본문'] }, normalized('ff')), true);
 });
 
+test('OCR matches folded whitespace in modern and legacy summaries within a page', () => {
+  const { ocrPages, ocrTexts } = collectOcrPages([
+    page('p1', '가나다\r\n \t라마바'),
+    page('p2', '둘째 페이지'),
+  ]);
+  for (const summary of [{ ocrPages }, { ocrTexts }, { ocrPages: [], ocrTexts }]) {
+    assert.equal(ocrMatches(summary, normalized('가나다 라마바')), true);
+    assert.equal(ocrMatches(summary, normalized('가나다  \t 라마바')), true);
+    assert.equal(ocrMatches(summary, normalized('가나다라마바')), false);
+    assert.equal(ocrMatches(summary, normalized('라마바 둘째')), false);
+  }
+});
+
 test('missing fields and malformed pages never match or throw', () => {
   assert.equal(ocrMatches({}, normalized('검색어')), false);
   assert.equal(ocrMatches(null, normalized('검색어')), false);
@@ -144,9 +157,9 @@ async function seedTitleSearchLibrary(page) {
       image: blob,
       ocr: text == null ? null : { text, lines: [] },
     });
-    const modernText = '현대 본문 공통 내용';
-    const legacyText = '레거시 본문 공통 내용';
-    const emptyText = '빈배열 본문 공통 내용';
+    const modernText = '현대 본문 공통\n   내용';
+    const legacyText = '레거시 본문 공통\n내용';
+    const emptyText = '빈배열 본문 공통\t내용';
     const docs = [
       {
         id: 'modern-doc',
@@ -223,7 +236,7 @@ async function seedTitleSearchLibrary(page) {
   });
 }
 
-test('single-pass search keeps title-only modern and legacy cards visible without excerpts', { timeout: 90_000 }, async (t) => {
+test('library search folds OCR whitespace without changing title matches or page links', { timeout: 90_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
@@ -250,12 +263,21 @@ test('single-pass search keeps title-only modern and legacy cards visible withou
   assert.equal(await emptyCard.count(), 0);
   assert.equal(await page.locator('#doc-count').textContent(), '2개');
 
-  await page.getByRole('searchbox').fill('공통 내용');
-  await modernCard.getByRole('button', { name: /2페이지/ }).waitFor();
-  await legacyCard.getByRole('button', { name: /2페이지/ }).waitFor();
-  await emptyCard.waitFor();
-  assert.equal(await emptyCard.locator('[data-page]').count(), 0);
-  assert.equal(await page.locator('#doc-count').textContent(), '3개');
+  await page.getByRole('searchbox').fill('제목  문서');
+  await page.getByRole('heading', { name: '검색 결과가 없어요' }).waitFor();
 
+  const modernHit = modernCard.getByRole('button', { name: /2페이지/ });
+  const legacyHit = legacyCard.getByRole('button', { name: /2페이지/ });
+  for (const query of ['공통 내용', '공통   내용']) {
+    await page.getByRole('searchbox').fill(query);
+    assert.equal(await modernHit.textContent(), '2페이지 · 현대 본문 공통\n   내용');
+    assert.equal(await legacyHit.textContent(), '2페이지 · 레거시 본문 공통\n내용');
+    await emptyCard.waitFor();
+    assert.equal(await emptyCard.locator('[data-page]').count(), 0);
+    assert.equal(await page.locator('#doc-count').textContent(), '3개');
+  }
+
+  await legacyHit.click();
+  assert.equal(await page.locator('.page-list [aria-current="true"]').getAttribute('data-id'), 'legacy-2');
   assert.deepEqual(errors, []);
 });
