@@ -387,6 +387,7 @@ test('browser launch failure preserves the error and releases the server port', 
     if (cleanup) await cleanup();
     else await new Promise((resolve) => server.close(resolve));
   }
+  assert.ok(cleanup);
   const replacement = createServer();
   await new Promise((resolve, reject) => {
     replacement.once('error', reject);
