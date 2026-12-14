@@ -14,6 +14,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
+  if (settings.mode === 'book' && settings.erasures.length) {
+    try {
+      settings.erasures = rebindSpreadErasures(pixels, settings);
+    } catch {
+    }
+  }
   const initialSettings = structuredClone(settings);
   const initial = JSON.stringify(initialSettings);
   const hasChanges = () => JSON.stringify(settings) !== initial;
@@ -260,6 +266,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
     drawOutline({ polygon, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
+    if (settings.erasures.length && !(isBook() && settings.split == null && autoSplit == null)) {
+      try {
+        settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
+      } catch {
+      }
+    }
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
