@@ -86,6 +86,7 @@ function createEnv(release, store, clientsState, network) {
     caches,
     fetch: fetchImpl,
     Request,
+    Response,
     URL,
     Set,
     Map,
@@ -223,4 +224,28 @@ test('activation preserves legacy files when window clients cannot be listed', a
   await b.env.dispatch('activate');
   b.network.offline = true;
   assert.equal(await (await b.env.fetchUrl(`${scope}assets/output-A.js`, { clientId: 'tab-a' })).text(), 'A-OUTPUT');
+});
+
+test('client revision mappings survive service worker restarts across conflicting legacy caches', async () => {
+  const store = new Map();
+  const clientsState = { list: ['tab-a', 'tab-b', 'tab-c'] };
+  const releaseA = makeRelease('rev-a', 'A');
+  const releaseB = makeRelease('rev-b', 'B');
+  const releaseC = makeRelease('rev-c', 'C');
+
+  await installRelease(releaseA, store, clientsState);
+  await installRelease(releaseB, store, clientsState);
+  const c = await installRelease(releaseC, store, clientsState);
+  await c.env.dispatch('activate');
+  c.network.offline = true;
+
+  const stableUrl = `${scope}assets/stable.txt`;
+  await c.env.message({ type: 'skunk:client-register', revision: 'rev-a' }, 'tab-a');
+  assert.equal(await (await c.env.fetchUrl(`${scope}assets/output-B.js`, { clientId: 'tab-b' })).text(), 'B-OUTPUT');
+  assert.equal(await (await c.env.fetchUrl(scope, { mode: 'navigate', resultingClientId: 'tab-c' })).text(), 'C-HTML');
+
+  const restartedC = createEnv(releaseC, store, clientsState, { contents: releaseC.contents, offline: true });
+  assert.equal(await (await restartedC.fetchUrl(stableUrl, { clientId: 'tab-a' })).text(), 'A-STABLE');
+  assert.equal(await (await restartedC.fetchUrl(stableUrl, { clientId: 'tab-b' })).text(), 'B-STABLE');
+  assert.equal(await (await restartedC.fetchUrl(stableUrl, { clientId: 'tab-c' })).text(), 'C-STABLE');
 });

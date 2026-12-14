@@ -2,6 +2,8 @@ const scope = self.registration.scope;
 const prefix = `skunk-scan:${scope}:`;
 const cacheName = prefix + REVISION;
 const optionalCacheName = `${prefix}optional`;
+const clientStateCacheName = `${prefix}clients`;
+const clientStateUrl = new URL('.skunk-clients', scope).href;
 const optionalFiles = typeof OPTIONAL_FILES !== 'undefined' ? OPTIONAL_FILES : [];
 const optionalGroups = typeof OPTIONAL_GROUPS !== 'undefined' ? OPTIONAL_GROUPS : {};
 const decodedHashes = typeof DECODED_HASHES !== 'undefined' ? DECODED_HASHES : {};
@@ -15,6 +17,39 @@ const expectedHashes = new Map([...FILES, ...optionalFiles].map((file) => [new U
 const fileByUrl = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, file]));
 const registeredClients = new Set();
 const clientCaches = new Map();
+let clientStateLoaded = null;
+
+async function loadClientState() {
+  if (clientStateLoaded) return clientStateLoaded;
+  clientStateLoaded = (async () => {
+    if (typeof caches.open !== 'function') return;
+    const cache = await caches.open(clientStateCacheName);
+    const cached = await cacheMatch(cache, clientStateUrl);
+    if (!cached || typeof cached.json !== 'function') return;
+    const data = await cached.json();
+    if (!data || typeof data !== 'object') return;
+    for (const [clientId, key] of Object.entries(data)) {
+      if (typeof key !== 'string' || !key.startsWith(prefix) || key === optionalCacheName || key === clientStateCacheName) continue;
+      if (key === cacheName) {
+        if (!clientCaches.has(clientId)) registeredClients.add(clientId);
+      } else if (!registeredClients.has(clientId) && !clientCaches.has(clientId)) {
+        clientCaches.set(clientId, key);
+      }
+    }
+  })().catch(() => {});
+  return clientStateLoaded;
+}
+
+async function saveClientState() {
+  if (typeof caches.open !== 'function' || typeof Response !== 'function') return;
+  const payload = {};
+  for (const [clientId, key] of clientCaches.entries()) payload[clientId] = key;
+  for (const clientId of registeredClients) payload[clientId] = cacheName;
+  const cache = await caches.open(clientStateCacheName);
+  await cachePut(cache, clientStateUrl, new Response(JSON.stringify(payload), {
+    headers: { 'content-type': 'application/json' },
+  }));
+}
 
 function expectedHashValues(url) {
   const file = fileByUrl.get(url);
@@ -48,14 +83,16 @@ async function cachePut(cache, url, response) {
 }
 
 async function cleanupLegacyCaches() {
+  await loadClientState();
   const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   const ids = new Set(clients.map((client) => client.id));
   for (const clientId of registeredClients) if (!ids.has(clientId)) registeredClients.delete(clientId);
   for (const clientId of clientCaches.keys()) if (!ids.has(clientId)) clientCaches.delete(clientId);
+  await saveClientState();
   for (const clientId of ids) if (!registeredClients.has(clientId)) return false;
   if (typeof caches.keys === 'function') {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName).map((key) => caches.delete(key)));
+    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName && key !== clientStateCacheName).map((key) => caches.delete(key)));
   }
   if (typeof caches.open === 'function') {
     const optionalCache = await caches.open(optionalCacheName);
@@ -79,7 +116,7 @@ async function findLegacyCached(url, clientId) {
   let revision;
   let digest;
   for (const key of await caches.keys()) {
-    if (!key.startsWith(prefix) || key === cacheName || key === optionalCacheName) continue;
+    if (!key.startsWith(prefix) || key === cacheName || key === optionalCacheName || key === clientStateCacheName) continue;
     const cached = await cacheMatch(await caches.open(key), url);
     if (!cached) continue;
     if (!response) {
@@ -93,6 +130,7 @@ async function findLegacyCached(url, clientId) {
   }
   if (revision && !urls.has(url) && !optionalUrls.has(url)) {
     clientCaches.set(clientId, revision);
+    await saveClientState();
   }
   return response;
 }
@@ -101,7 +139,7 @@ async function findVerifiedOptional(url) {
   if (typeof caches.keys !== 'function') return null;
   const expected = expectedHashValues(url);
   for (const key of await caches.keys()) {
-    if (!key.startsWith(prefix)) continue;
+    if (!key.startsWith(prefix) || key === clientStateCacheName) continue;
     let cache;
     try {
       cache = await caches.open(key);
@@ -192,7 +230,12 @@ self.addEventListener('fetch', (event) => {
   const withinScope = parsed.origin === scopeUrl.origin && parsed.pathname.startsWith(scopeUrl.pathname);
   if (!isEntry && !withinScope) return;
   event.respondWith((async () => {
-    if (isEntry && event.resultingClientId) registeredClients.add(event.resultingClientId);
+    await loadClientState();
+    if (isEntry && event.resultingClientId) {
+      registeredClients.add(event.resultingClientId);
+      clientCaches.delete(event.resultingClientId);
+      await saveClientState();
+    }
     const mayBeLegacy = !isEntry && clientId && !registeredClients.has(clientId);
     if (mayBeLegacy && !optionalUrls.has(bareUrl)) {
       const legacy = await findLegacyCached(bareUrl, clientId);
@@ -236,13 +279,19 @@ self.addEventListener('message', (event) => {
     const clientId = event.source?.id ?? event.clientId ?? '';
     if (!clientId || !data.revision) return;
     const task = (async () => {
+      await loadClientState();
       if (data.revision !== REVISION) {
         const key = prefix + data.revision;
-        if (key !== optionalCacheName && (await caches.keys()).includes(key)) clientCaches.set(clientId, key);
+        if (key !== optionalCacheName && key !== clientStateCacheName && (await caches.keys()).includes(key)) {
+          clientCaches.set(clientId, key);
+          registeredClients.delete(clientId);
+          await saveClientState();
+        }
         return;
       }
       registeredClients.add(clientId);
       clientCaches.delete(clientId);
+      await saveClientState();
       await cleanupLegacyCaches();
     })().catch(() => {});
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
