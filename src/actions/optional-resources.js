@@ -9,7 +9,7 @@ export function describeOcrResourceStatus(language, state, online = typeof navig
   if (state === 'ready') return `${label} 인식 모델을 오프라인으로 사용할 수 있어요.`;
   if (state === 'preparing') return `${label} 인식 모델을 내려받는 중이에요. 창을 닫지 마세요.`;
   if (state === 'unavailable') return `${label} 인식 모델의 오프라인 준비를 이 환경에서 사용할 수 없어요.`;
-  if (state === 'error') return `${label} 인식 모델을 준비하지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.`;
+  if (state === 'error') return `${label} 인식 모델을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.`;
   if (!online) return `${label} 인식 모델이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.`;
   return `${label} 인식 모델을 아직 내려받지 않았어요.`;
 }
@@ -19,7 +19,7 @@ export function describePdfResourceStatus(state, online = typeof navigator === '
   if (state === 'ready') status = '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.';
   else if (state === 'preparing') status = '검색 가능한 PDF 글꼴을 내려받는 중이에요. 창을 닫지 마세요.';
   else if (state === 'unavailable') status = '검색 가능한 PDF 글꼴의 오프라인 준비를 이 환경에서 사용할 수 없어요.';
-  else if (state === 'error') status = '검색 가능한 PDF 글꼴을 준비하지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
+  else if (state === 'error') status = '검색 가능한 PDF 글꼴을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.';
   else if (!online) status = '검색 가능한 PDF 글꼴이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.';
   else status = '검색 가능한 PDF 글꼴을 아직 내려받지 않았어요.';
   return hasSearchableText ? status : `${status} 이 문서에는 아직 인식된 텍스트가 없어요.`;

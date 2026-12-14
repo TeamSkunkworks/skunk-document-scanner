@@ -39,9 +39,13 @@ async function cacheMatch(cache, url) {
 }
 
 async function cachePut(cache, url, response) {
-  if (!cache || typeof cache.put !== 'function') return;
+  if (!cache || typeof cache.put !== 'function') throw new Error(`Cache storage is unavailable for ${url}`);
+  await cache.put(url, typeof response.clone === 'function' ? response.clone() : response);
+}
+
+async function cachePutBestEffort(cache, url, response) {
   try {
-    await cache.put(url, typeof response.clone === 'function' ? response.clone() : response);
+    await cachePut(cache, url, response);
   } catch {}
 }
 
@@ -112,7 +116,7 @@ self.addEventListener('install', (event) => {
       const optionalCache = await caches.open(optionalCacheName);
       await Promise.all([...optionalUrls].map(async (url) => {
         const existing = await findVerifiedOptional(url);
-        if (existing) await cachePut(optionalCache, url, existing);
+        if (existing) await cachePutBestEffort(optionalCache, url, existing);
       }));
     } catch (err) {
       await caches.delete(cacheName);
@@ -157,13 +161,13 @@ self.addEventListener('fetch', (event) => {
       if (cached && typeof optionalCache.delete === 'function') await optionalCache.delete(bareUrl);
       const existing = await findVerifiedOptional(bareUrl);
       if (existing) {
-        await cachePut(optionalCache, bareUrl, existing);
+        await cachePutBestEffort(optionalCache, bareUrl, existing);
         return existing;
       }
       const response = await fetch(request);
       if (!response.ok) return response;
       if (!await hasExpectedHash(response, expectedHashValues(bareUrl))) throw new Error(`Integrity mismatch for ${bareUrl}`);
-      await cachePut(optionalCache, bareUrl, response);
+      await cachePutBestEffort(optionalCache, bareUrl, response);
       return response;
     }
     const cache = await caches.open(cacheName);
@@ -275,8 +279,14 @@ self.addEventListener('message', (event) => {
       total: optionalUrlsForRequest.length,
     });
     let completed = 0;
+    const missing = [];
     for (const url of optionalUrlsForRequest) {
-      await ensureOptional(url);
+      try {
+        await ensureOptional(url);
+      } catch {
+        missing.push(relativeFor(url));
+        continue;
+      }
       completed += 1;
       reply({
         type: 'skunk:optional-resources-progress',
@@ -287,10 +297,10 @@ self.addEventListener('message', (event) => {
     }
     reply({
       type: 'skunk:optional-resources-status',
-      state: 'ready',
+      state: missing.length ? 'error' : 'ready',
       completed,
       total: optionalUrlsForRequest.length,
-      missing: [],
+      missing,
     });
   })().catch(() => {
     reply({ type: 'skunk:optional-resources-status', state: 'error', completed: 0, total: optionalUrlsForGroups(data.groups).length, missing: [] });

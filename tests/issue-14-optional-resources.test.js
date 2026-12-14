@@ -38,7 +38,7 @@ function makeRelease(revision, coreContents, optionalContents, groups, decodedHa
   };
 }
 
-function createOptionalEnv(release, fetchImpl, store = new Map(), cryptoImpl = globalThis.crypto) {
+function createOptionalEnv(release, fetchImpl, store = new Map(), cryptoImpl = globalThis.crypto, failingPutUrls = null) {
   const listeners = new Map();
   const caches = {
     async open(name) {
@@ -46,7 +46,9 @@ function createOptionalEnv(release, fetchImpl, store = new Map(), cryptoImpl = g
       const map = store.get(name);
       return {
         async put(key, response) {
-          map.set(requestUrl(key), response);
+          const url = requestUrl(key);
+          if (failingPutUrls?.has(url)) throw new Error('Cache storage quota exceeded');
+          map.set(url, response);
         },
         async match(key) {
           return map.get(requestUrl(key)) ?? null;
@@ -227,6 +229,7 @@ test('optional resource status text describes language and searchable PDF prepar
   assert.equal(describeOcrResourceStatus('kor+eng', 'missing', false), '한국어 + 영어 인식 모델이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.');
   assert.match(describeOcrResourceStatus('kor', 'preparing', true), /내려받는 중/);
   assert.match(describeOcrResourceStatus('kor', 'error', true), /준비하지 못했어요/);
+  assert.match(describeOcrResourceStatus('kor', 'error', true), /저장 공간/);
   assert.match(describeOcrResourceStatus('kor', 'unavailable', true), /사용할 수 없어요/);
 
   assert.equal(describePdfResourceStatus('ready', true, true), '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.');
@@ -234,6 +237,7 @@ test('optional resource status text describes language and searchable PDF prepar
   assert.equal(describePdfResourceStatus('missing', false, true), '검색 가능한 PDF 글꼴이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.');
   assert.match(describePdfResourceStatus('missing', true, false), /아직 인식된 텍스트가 없어요/);
   assert.match(describePdfResourceStatus('error', true, true), /준비하지 못했어요/);
+  assert.match(describePdfResourceStatus('error', true, true), /저장 공간/);
 });
 
 test('service worker install precaches only core files and prepared optional files work offline', async () => {
@@ -579,4 +583,132 @@ test('optional preparation fails closed when subtle crypto is unavailable', asyn
   const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['pdf-searchable'] });
   assert.equal(prepared.at(-1).state, 'error');
   assert.equal(env.store.get(`skunk-scan:${scope}:optional`)?.size ?? 0, 0);
+});
+
+test('OCR preparation does not report ready when one cache write fails and retry reuses stored files', async () => {
+  const release = makeRelease('rev-put-fail-ocr', {
+    'index.html': '<html>ocr-put</html>',
+    'assets/index-ocr-put.js': 'js-ocr-put',
+  }, optionalContents, optionalGroups);
+  const requests = [];
+  const online = { value: true };
+  const coreUrl = `${scope}assets/tesseract-core-lstm-test.js`;
+  const failingPutUrls = new Set([coreUrl]);
+  const env = createOptionalEnv(release, countingFetch(release, requests, online), new Map(), globalThis.crypto, failingPutUrls);
+  await env.dispatch('install');
+
+  const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(prepared.at(-1).state, 'error');
+  assert.equal(prepared.at(-1).completed, 2);
+  assert.equal(prepared.at(-1).total, 3);
+  assert.deepEqual([...prepared.at(-1).missing], ['assets/tesseract-core-lstm-test.js']);
+  assert.deepEqual(prepared.filter((message) => message.type === 'skunk:optional-resources-progress').map((message) => message.completed), [0, 1, 2]);
+
+  const optionalCacheName = `skunk-scan:${scope}:optional`;
+  assert.equal(env.store.get(optionalCacheName).has(`${scope}assets/kor.traineddata-test.gz`), true);
+  assert.equal(env.store.get(optionalCacheName).has(coreUrl), false);
+  assert.equal(env.store.get(optionalCacheName).has(`${scope}assets/worker.min-test.js`), true);
+
+  let status = await env.sendMessage({ type: 'skunk:optional-resources-status', groups: ['ocr-kor'] });
+  assert.equal(status.at(-1).state, 'missing');
+  assert.equal(status.at(-1).completed, 2);
+  assert.deepEqual([...status.at(-1).missing], ['assets/tesseract-core-lstm-test.js']);
+
+  requests.length = 0;
+  failingPutUrls.delete(coreUrl);
+  const retried = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(retried.at(-1).state, 'ready');
+  assert.equal(retried.at(-1).completed, 3);
+  assert.deepEqual(requests, [coreUrl]);
+
+  status = await env.sendMessage({ type: 'skunk:optional-resources-status', groups: ['ocr-kor'] });
+  assert.equal(status.at(-1).state, 'ready');
+
+  online.value = false;
+  for (const file of optionalGroups['ocr-kor']) {
+    const response = await env.fetchUrl(`${scope}${file}`);
+    assert.equal(await response.text(), optionalContents[file]);
+  }
+});
+
+test('searchable PDF preparation does not report ready when the font cache write fails', async () => {
+  const release = makeRelease('rev-put-fail-pdf', {
+    'index.html': '<html>pdf-put</html>',
+    'assets/index-pdf-put.js': 'js-pdf-put',
+  }, optionalContents, optionalGroups);
+  const requests = [];
+  const online = { value: true };
+  const fontUrl = `${scope}assets/GowunDodum-test.ttf`;
+  const failingPutUrls = new Set([fontUrl]);
+  const env = createOptionalEnv(release, countingFetch(release, requests, online), new Map(), globalThis.crypto, failingPutUrls);
+  await env.dispatch('install');
+
+  const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['pdf-searchable'] });
+  assert.equal(prepared.at(-1).state, 'error');
+  assert.equal(prepared.at(-1).completed, 0);
+  assert.equal(prepared.at(-1).total, 1);
+  assert.deepEqual([...prepared.at(-1).missing], ['assets/GowunDodum-test.ttf']);
+
+  const optionalCacheName = `skunk-scan:${scope}:optional`;
+  assert.equal(env.store.get(optionalCacheName)?.has(fontUrl) ?? false, false);
+
+  const status = await env.sendMessage({ type: 'skunk:optional-resources-status', groups: ['pdf-searchable'] });
+  assert.equal(status.at(-1).state, 'missing');
+  assert.deepEqual([...status.at(-1).missing], ['assets/GowunDodum-test.ttf']);
+
+  const runtimeResponse = await env.fetchUrl(fontUrl);
+  assert.equal(await runtimeResponse.text(), 'pdf-font');
+  assert.equal(env.store.get(optionalCacheName)?.has(fontUrl) ?? false, false);
+
+  online.value = false;
+  await assert.rejects(() => env.fetchUrl(fontUrl));
+
+  failingPutUrls.delete(fontUrl);
+  online.value = true;
+  const retried = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['pdf-searchable'] });
+  assert.equal(retried.at(-1).state, 'ready');
+  assert.equal(retried.at(-1).completed, 1);
+
+  online.value = false;
+  const offlineResponse = await env.fetchUrl(fontUrl);
+  assert.equal(await offlineResponse.text(), 'pdf-font');
+});
+
+test('OCR preparation does not count a reused file whose copy into the optional cache fails', async () => {
+  const release = makeRelease('rev-put-fail-reuse', {
+    'index.html': '<html>reuse-put</html>',
+    'assets/index-reuse-put.js': 'js-reuse-put',
+  }, optionalContents, optionalGroups);
+  const korUrl = `${scope}assets/kor.traineddata-test.gz`;
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-old`, new Map([[korUrl, new Response(optionalContents['assets/kor.traineddata-test.gz'])]])],
+  ]);
+  const requests = [];
+  const online = { value: true };
+  const failingPutUrls = new Set([korUrl]);
+  const env = createOptionalEnv(release, countingFetch(release, requests, online), store, globalThis.crypto, failingPutUrls);
+  await env.dispatch('install');
+
+  const optionalCacheName = `skunk-scan:${scope}:optional`;
+  assert.equal(store.get(optionalCacheName)?.has(korUrl) ?? false, false);
+
+  const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(prepared.at(-1).state, 'error');
+  assert.equal(prepared.at(-1).completed, 2);
+  assert.deepEqual([...prepared.at(-1).missing], ['assets/kor.traineddata-test.gz']);
+  assert.equal(store.get(optionalCacheName).has(korUrl), false);
+
+  const status = await env.sendMessage({ type: 'skunk:optional-resources-status', groups: ['ocr-kor'] });
+  assert.equal(status.at(-1).state, 'missing');
+  assert.deepEqual([...status.at(-1).missing], ['assets/kor.traineddata-test.gz']);
+
+  requests.length = 0;
+  failingPutUrls.delete(korUrl);
+  const retried = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(retried.at(-1).state, 'ready');
+  assert.deepEqual(requests, []);
+
+  online.value = false;
+  const response = await env.fetchUrl(korUrl);
+  assert.equal(await response.text(), 'kor-model');
 });
