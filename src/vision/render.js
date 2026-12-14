@@ -339,6 +339,11 @@ function outputToSourceScale(geometry, split, side, curve, turns, spreadTurns, o
 function resolveSpot(geometry, inverse, split, side, curve, turns, spreadTurns, outWidth, outHeight, spot) {
   if (!Number.isFinite(spot?.sx) || !Number.isFinite(spot?.sy) || !Number.isFinite(spot?.sr)) return spot;
   if (spot.sr <= 0) return null;
+  if (split != null) {
+    const oriented = sourceToSpread(geometry, inverse, spreadTurns, spot.sx, spot.sy);
+    if (!oriented || !Number.isFinite(oriented[0])) return null;
+    if ((oriented[0] < split ? 0 : 1) !== side) return null;
+  }
   const pos = sourcePointToOutput(geometry, inverse, split, side, curve, turns, spreadTurns, spot.sx, spot.sy);
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
   if (pos.x < -1.5 || pos.x > 2.5 || pos.y < -1.5 || pos.y > 2.5) return null;
@@ -525,7 +530,9 @@ function eraseSpot({ width, height, data }, spot) {
 function finishPage(raster, settings, side, resolve) {
   applyFilter(raster, settings.filter);
   for (const spot of settings.erasures ?? []) {
-    if (spot?.side !== side) continue;
+    if (!spot) continue;
+    const hasSource = Number.isFinite(spot.sx) && Number.isFinite(spot.sy) && Number.isFinite(spot.sr);
+    if (!hasSource && spot.side !== side) continue;
     const resolved = resolve ? resolve(spot) : spot;
     if (resolved) eraseSpot(raster, resolved);
   }

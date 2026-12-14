@@ -305,7 +305,7 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
   for (const color of ['red', 'blue']) {
     const page = result.rotatedPages.findIndex((item) => item[color] > 200);
     assert.ok(result.erasedAfter[page][color] < result.rotatedPages[page][color] * 0.35, `rebound missed ${color}`);
-    assert.equal(result.staleAfter[page][color], result.rotatedPages[page][color], `stale side still covered ${color}`);
+    assert.ok(result.staleAfter[page][color] < result.rotatedPages[page][color] * 0.35, `stale side missed ${color}`);
   }
   assert.deepEqual(result.restored.slice(0, 2).map((spot) => spot.side), [0, 1]);
   assert.deepEqual(result.halfTurn.map((spot) => spot.side), [1, 0]);

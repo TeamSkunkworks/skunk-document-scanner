@@ -462,3 +462,185 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
 });
+
+test('erasure follows its source position when the gutter crosses its centre to the opposite page', { timeout: 45_000 }, async (t) => {
+  const { page, errors, externalRequests } = await startBuiltApp(t, { withHarness: true });
+
+  const result = await page.evaluate(async () => {
+    const { erasureToSource, fullCorners, renderPages } = window.__eraserTest;
+
+    function countColor(canvas, predicate) {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (predicate(data[i], data[i + 1], data[i + 2])) count++;
+      }
+      return count;
+    }
+    const isRed = (r, g, b) => r > 170 && g < 80 && b < 80;
+    const isGreen = (r, g, b) => g > 110 && r < 80 && b < 80;
+    const isBlue = (r, g, b) => b > 170 && r < 80 && g < 80;
+
+    const bookCanvas = document.createElement('canvas');
+    bookCanvas.width = 1000;
+    bookCanvas.height = 600;
+    const bctx = bookCanvas.getContext('2d', { alpha: false });
+    bctx.fillStyle = '#ffffff';
+    bctx.fillRect(0, 0, 1000, 600);
+    bctx.fillStyle = '#d02020';
+    bctx.fillRect(210, 220, 36, 36);
+    bctx.fillStyle = '#209030';
+    bctx.fillRect(370, 420, 36, 36);
+    bctx.fillStyle = '#2040d0';
+    bctx.fillRect(720, 220, 36, 36);
+
+    const bookBitmap = await createImageBitmap(bookCanvas);
+    const bookSettings = {
+      mode: 'book',
+      corners: fullCorners(),
+      split: 0.5,
+      straighten: false,
+      filter: 'color',
+      turns: 0,
+      erasures: [],
+    };
+    const greenSpot = erasureToSource(bookBitmap, bookSettings, 0, {
+      x: 388 / 500,
+      y: 438 / 600,
+      radius: 0.08,
+    });
+    const withSpot = { ...bookSettings, erasures: [greenSpot] };
+
+    const [baseLeft, baseRight] = renderPages(bookBitmap, withSpot, 1000);
+    const [crossedLeft, crossedRight] = renderPages(bookBitmap, { ...withSpot, split: 0.35 }, 1000);
+    bookBitmap.close();
+
+    return {
+      spot: greenSpot,
+      base: {
+        leftRed: countColor(baseLeft, isRed),
+        leftGreen: countColor(baseLeft, isGreen),
+        rightGreen: countColor(baseRight, isGreen),
+        rightBlue: countColor(baseRight, isBlue),
+      },
+      crossed: {
+        leftRed: countColor(crossedLeft, isRed),
+        leftGreen: countColor(crossedLeft, isGreen),
+        leftBlue: countColor(crossedLeft, isBlue),
+        rightRed: countColor(crossedRight, isRed),
+        rightGreen: countColor(crossedRight, isGreen),
+        rightBlue: countColor(crossedRight, isBlue),
+      },
+    };
+  });
+
+  assert.equal(result.spot.side, 0);
+  assert.ok(Math.abs(result.spot.sx - 0.388) < 0.01, `green spot source x ${result.spot.sx}`);
+  assert.ok(Math.abs(result.spot.sy - 0.73) < 0.01, `green spot source y ${result.spot.sy}`);
+  assert.equal(result.base.leftGreen, 0);
+  assert.ok(result.base.leftRed > 400);
+  assert.ok(result.base.rightBlue > 400);
+  assert.equal(result.crossed.leftGreen, 0);
+  assert.ok(result.crossed.leftRed > 400);
+  assert.equal(result.crossed.leftBlue, 0);
+  assert.equal(result.crossed.rightRed, 0);
+  assert.equal(result.crossed.rightGreen, 0);
+  assert.ok(result.crossed.rightBlue > 400);
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('editor keeps erasure on the opposite page after the gutter crosses its centre and allows undo there', { timeout: 45_000 }, async (t) => {
+  const { page, errors, externalRequests } = await startBuiltApp(t);
+  const fixtures = await createMarkerFixtures(page);
+
+  const countCanvasColors = (selector) => page.locator(selector).evaluate((el) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = el.naturalWidth || el.width;
+    canvas.height = el.naturalHeight || el.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(el, 0, 0);
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (r > 170 && g < 80 && b < 80) red++;
+      if (g > 110 && r < 80 && b < 80) green++;
+      if (b > 170 && r < 80 && g < 80) blue++;
+    }
+    return { red, green, blue };
+  });
+
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await importDocument(page, fixtures.book, { book: true });
+  await page.getByRole('heading', { name: 'markers-book' }).waitFor();
+  await page.getByRole('button', { name: /^1페이지/ }).click();
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('색상').selectOption('color');
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+  await dialog.getByLabel('지우개 크기').evaluate((el) => {
+    el.value = '12';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const bookCanvas = await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '가림 지우기' }).click());
+  const bookBox = await bookCanvas.boundingBox();
+  assert.ok(bookBox);
+  await waitForPreviewRender(page, () => page.mouse.click(
+    bookBox.x + bookBox.width * (388 / 500),
+    bookBox.y + bookBox.height * (438 / 600),
+  ));
+
+  const beforeCross = await countCanvasColors('.result-stage canvas');
+  assert.equal(beforeCross.green, 0);
+  assert.ok(beforeCross.red > 200);
+
+  await waitForPreviewRender(page, () => dialog.getByLabel('책등 위치').evaluate((el) => {
+    el.value = '35';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }));
+  const crossedLeft = await countCanvasColors('.result-stage canvas');
+  assert.ok(crossedLeft.red > 200);
+  assert.equal(crossedLeft.green, 0);
+  assert.equal(crossedLeft.blue, 0);
+
+  await waitForPreviewRender(page, () => dialog.getByLabel('미리 볼 페이지').selectOption('1'));
+  const crossedRight = await countCanvasColors('.result-stage canvas');
+  assert.equal(crossedRight.green, 0);
+  assert.ok(crossedRight.blue > 300);
+  assert.equal(crossedRight.red, 0);
+
+  await dialog.getByRole('button', { name: '보정 저장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /^2페이지/ }).click();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.alt.includes('2페이지'));
+  });
+  const savedRight = await countCanvasColors('.page-view img');
+  assert.equal(savedRight.green, 0);
+  assert.ok(savedRight.blue > 300);
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
+  const reopenedRight = await countCanvasColors('.result-stage canvas');
+  assert.equal(reopenedRight.green, 0);
+  assert.ok(reopenedRight.blue > 300);
+
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '가림 지우기' }).click());
+  const undoButton = dialog.getByRole('button', { name: '이 페이지에서 한 번 되돌리기' });
+  assert.ok(await undoButton.isEnabled());
+  await waitForPreviewRender(page, () => undoButton.click());
+  const afterUndo = await countCanvasColors('.result-stage canvas');
+  assert.ok(afterUndo.green > 200);
+  assert.ok(afterUndo.blue > 300);
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
