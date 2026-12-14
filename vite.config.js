@@ -385,10 +385,14 @@ export default defineConfig({
         revision.update(worker).update(fontNotice).update(thirdPartyNotices).update(names.join('\0'));
         for (const file of allFiles) if (hashes[file]) revision.update(hashes[file]);
         revision.update(cachePolicy);
+        const releaseId = revision.digest('hex').slice(0, 16);
+        const html = bundle['index.html'];
+        html.source = html.source.replace('<head>', `<head>\n    <meta name="skunk-release" content="${releaseId}">`);
+        hashes['index.html'] = createHash('sha256').update(html.source).digest('hex');
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\n${cachePolicy}const DECODED_HASHES = ${JSON.stringify(decodedHashes)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
+          source: `const REVISION = ${JSON.stringify(releaseId)};\n${cachePolicy}const DECODED_HASHES = ${JSON.stringify(decodedHashes)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
         });
       },
     },

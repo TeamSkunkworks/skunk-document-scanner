@@ -29,7 +29,7 @@ function createMockSw(source, scope) {
 
   const selfObj = {
     registration: { scope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
@@ -60,7 +60,7 @@ function createMockSw(source, scope) {
   return { listeners, matched };
 }
 
-test('service worker serves app shell only for entry URLs, serves precached static files, and lets unknown paths fall through', async () => {
+test('service worker serves app shell only for entry URLs, serves precached static files, and fetches unknown paths from the network', async () => {
   const scope = 'https://example.com/app/';
   const source = await readFile(new URL('../dist/sw.js', import.meta.url), 'utf8');
   const { listeners } = createMockSw(source, scope);
@@ -123,16 +123,16 @@ test('service worker serves app shell only for entry URLs, serves precached stat
     'SCAN_SVG',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),
+    'NETWORK_FALLBACK',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found?x=1` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found?x=1` }),
+    'NETWORK_FALLBACK',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}doc/123` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}doc/123` }),
+    'NETWORK_FALLBACK',
   );
   assert.equal(
     dispatch({ method: 'POST', mode: 'navigate', url: scope }),
@@ -187,8 +187,8 @@ test('service worker serves app shell and precached static files at the root sco
     'SCAN_SVG',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}missing` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}missing` }),
+    'NETWORK_FALLBACK',
   );
 });
 
@@ -233,7 +233,7 @@ function createSwEnv(source, fetchHandler, store = new Map()) {
 
   const self = {
     registration: { scope: releaseScope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },

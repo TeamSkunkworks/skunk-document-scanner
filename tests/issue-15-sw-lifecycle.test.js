@@ -51,7 +51,7 @@ function createSwHarness(source, scope, initialFiles = {}) {
 
   const selfObj = {
     registration: { scope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     skipWaiting() {
       skipWaitingCalled = true;
     },
@@ -508,6 +508,7 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   await context.addInitScript(() => {
     const swListeners = new Map();
     const channel = new BroadcastChannel('test-sw-sync');
+    window.registrationMessages = [];
     const activeWorker = {
       state: 'activated',
       postMessage: (msg, ports) => {
@@ -521,6 +522,8 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
       postMessage: (msg, ports) => {
         if (msg?.type === 'skunk:precache-status') {
           ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        } else if (msg?.type === 'skunk:client-register') {
+          window.registrationMessages.push(msg.revision);
         } else if (msg?.type === 'SKIP_WAITING') {
           channel.postMessage('controllerchange');
           applyControllerChange();
@@ -575,6 +578,16 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   await tab2.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
   assert.equal(await tab2.getByRole('button', { name: '새 버전 적용하기' }).count(), 0);
   assert.equal(await tab2.evaluate(() => window.__tab2Alive), true);
+  const registrations = await tab2.evaluate(() => {
+    const first = window.registrationMessages.at(-1);
+    const start = window.registrationMessages.length;
+    window.dispatchEvent(new Event('focus'));
+    Object.defineProperty(document, 'visibilityState', { value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return { first, later: window.registrationMessages.slice(start) };
+  });
+  assert.match(registrations.first, /^[0-9a-f]{16}$/);
+  assert.deepEqual(registrations.later, [registrations.first, registrations.first]);
 });
 
 test('E2E: initial clients.claim controllerchange does not show other-tab update notice', { timeout: 45_000 }, async (t) => {

@@ -169,6 +169,15 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
+  function registerCurrentClient() {
+    const controller = navigator.serviceWorker?.controller;
+    const revision = document.querySelector('meta[name="skunk-release"]')?.content;
+    if (!revision || !controller || typeof controller.postMessage !== 'function') return;
+    try {
+      controller.postMessage({ type: 'skunk:client-register', revision });
+    } catch {}
+  }
+
   function startServiceWorkerLifecycle() {
     if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
     let hadSwController = Boolean(navigator.serviceWorker.controller);
@@ -177,6 +186,7 @@ export function createStorageUI({ app, getNavigation }) {
         window.location.reload();
         return;
       }
+      registerCurrentClient();
       if (!hadSwController) {
         hadSwController = Boolean(navigator.serviceWorker.controller);
         if (swRegistration) void syncSwState(swRegistration);
@@ -186,6 +196,11 @@ export function createStorageUI({ app, getNavigation }) {
       storageMessage = '다른 탭에서 새 버전이 적용되었어요. 현재 작업을 마친 뒤 새로고침하면 새 버전으로 전환돼요.';
       updatePanel();
       if (swRegistration) void syncSwState(swRegistration);
+    });
+    registerCurrentClient();
+    window.addEventListener('focus', registerCurrentClient);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') registerCurrentClient();
     });
     void registerServiceWorker();
   }
