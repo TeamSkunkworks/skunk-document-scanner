@@ -13,6 +13,8 @@ const scopeUrl = new URL(scope);
 const entryUrl = new URL('index.html', scope);
 const expectedHashes = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, allHashes[file]]));
 const fileByUrl = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, file]));
+const registeredClients = new Set();
+const clientCaches = new Map();
 
 function expectedHashValues(url) {
   const file = fileByUrl.get(url);
@@ -43,6 +45,59 @@ async function cachePut(cache, url, response) {
   try {
     await cache.put(url, typeof response.clone === 'function' ? response.clone() : response);
   } catch {}
+}
+
+async function listWindowClients() {
+  if (typeof self.clients?.matchAll !== 'function') return null;
+  try {
+    return await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  } catch {
+    return null;
+  }
+}
+
+async function cleanupLegacyCaches() {
+  const clients = await listWindowClients();
+  if (clients) {
+    const ids = clients.map((client) => client?.id).filter(Boolean);
+    for (const clientId of [...registeredClients]) if (!ids.includes(clientId)) registeredClients.delete(clientId);
+    for (const clientId of [...clientCaches.keys()]) if (!ids.includes(clientId)) clientCaches.delete(clientId);
+    if (ids.some((clientId) => !registeredClients.has(clientId))) return false;
+  }
+  if (typeof caches.keys === 'function') {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName).map((key) => caches.delete(key)));
+  }
+  if (typeof caches.open === 'function') {
+    const optionalCache = await caches.open(optionalCacheName);
+    if (optionalCache && typeof optionalCache.keys === 'function') {
+      for (const cachedRequest of await optionalCache.keys()) {
+        const cachedUrl = typeof cachedRequest === 'string' ? cachedRequest : cachedRequest?.url;
+        if (cachedUrl && !optionalUrls.has(cachedUrl.split('#')[0]) && typeof optionalCache.delete === 'function') {
+          await optionalCache.delete(cachedRequest);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+async function findLegacyCached(url, clientId) {
+  if (typeof caches.keys !== 'function' || typeof caches.open !== 'function') return null;
+  for (const key of await caches.keys()) {
+    if (!key.startsWith(prefix) || key === cacheName) continue;
+    let cache;
+    try {
+      cache = await caches.open(key);
+    } catch {
+      continue;
+    }
+    const cached = await cacheMatch(cache, url);
+    if (!cached) continue;
+    if (clientId && key !== optionalCacheName) clientCaches.set(clientId, key);
+    return cached;
+  }
+  return null;
 }
 
 async function findVerifiedOptional(url) {
@@ -123,20 +178,8 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName).map((key) => caches.delete(key)));
-    if (typeof caches.open === 'function') {
-      const optionalCache = await caches.open(optionalCacheName);
-      if (optionalCache && typeof optionalCache.keys === 'function') {
-        for (const cachedRequest of await optionalCache.keys()) {
-          const cachedUrl = typeof cachedRequest === 'string' ? cachedRequest : cachedRequest?.url;
-          if (cachedUrl && !optionalUrls.has(cachedUrl.split('#')[0]) && typeof optionalCache.delete === 'function') {
-            await optionalCache.delete(cachedRequest);
-          }
-        }
-      }
-    }
     await self.clients.claim();
+    await cleanupLegacyCaches().catch(() => {});
   })());
 });
 
@@ -148,7 +191,9 @@ self.addEventListener('fetch', (event) => {
   const isEntry = request.mode === 'navigate'
     && parsed.origin === scopeUrl.origin
     && (parsed.pathname === scopeUrl.pathname || parsed.pathname === entryUrl.pathname);
-  if (!isEntry && !urls.has(bareUrl) && !optionalUrls.has(bareUrl)) return;
+  const clientId = event.clientId ?? request.clientId ?? '';
+  const withinScope = parsed.origin === scopeUrl.origin && parsed.pathname.startsWith(scopeUrl.pathname);
+  if (!isEntry && !withinScope) return;
   event.respondWith((async () => {
     if (!isEntry && optionalUrls.has(bareUrl)) {
       const optionalCache = await caches.open(optionalCacheName);
@@ -166,8 +211,27 @@ self.addEventListener('fetch', (event) => {
       await cachePut(optionalCache, bareUrl, response);
       return response;
     }
+    if (!isEntry && clientId) {
+      const clientCacheName = clientCaches.get(clientId);
+      if (clientCacheName && clientCacheName !== cacheName && typeof caches.open === 'function') {
+        let clientCache;
+        try {
+          clientCache = await caches.open(clientCacheName);
+        } catch {
+          clientCache = null;
+        }
+        const legacy = await cacheMatch(clientCache, bareUrl);
+        if (legacy) return legacy;
+      }
+    }
     const cache = await caches.open(cacheName);
-    return (await cache.match(isEntry ? entry : bareUrl)) ?? fetch(request);
+    const current = await cache.match(isEntry ? entry : bareUrl);
+    if (current) return current;
+    if (!isEntry) {
+      const legacy = await findLegacyCached(bareUrl, clientId);
+      if (legacy) return legacy;
+    }
+    return fetch(request);
   })());
 });
 
@@ -176,6 +240,13 @@ self.addEventListener('message', (event) => {
   if (!data) return;
   if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (data.type === 'skunk:client-register') {
+    const clientId = event.source?.id ?? event.clientId ?? '';
+    if (clientId) registeredClients.add(clientId);
+    const task = cleanupLegacyCaches().catch(() => {});
+    if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
   }
   if (data.type === 'skunk:precache-status') {
