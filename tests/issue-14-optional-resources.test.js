@@ -68,7 +68,7 @@ function createOptionalEnv(release, fetchImpl, store = new Map(), cryptoImpl = g
   };
   const self = {
     registration: { scope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },

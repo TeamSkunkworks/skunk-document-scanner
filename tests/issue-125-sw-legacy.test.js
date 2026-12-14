@@ -66,6 +66,7 @@ function createEnv(release, store, clientsState, network) {
     clients: {
       async claim() {},
       async matchAll() {
+        if (clientsState.unavailable) throw new Error('client enumeration failed');
         return clientsState.list.map((id) => ({ id, type: 'window', url: scope }));
       },
     },
@@ -109,11 +110,12 @@ function createEnv(release, store, clientsState, network) {
       });
       return promise;
     },
-    async fetchUrl(url, { mode = 'no-cors', clientId = '' } = {}) {
+    async fetchUrl(url, { mode = 'no-cors', clientId = '', resultingClientId = '' } = {}) {
       let promise = null;
       listeners.get('fetch')({
         request: { method: 'GET', mode, url },
         clientId,
+        resultingClientId,
         respondWith(p) { promise = p; },
       });
       return promise ? await promise : null;
@@ -153,8 +155,9 @@ test('B keeps A caches and prepared optional files for an open A tab, then clean
 
   b.network.offline = true;
 
-  const navigation = await b.env.fetchUrl(scope, { mode: 'navigate' });
+  const navigation = await b.env.fetchUrl(scope, { mode: 'navigate', resultingClientId: 'tab-b' });
   assert.equal(await navigation.text(), 'B-HTML');
+  assert.equal(await (await b.env.fetchUrl(stableUrl, { clientId: 'tab-a' })).text(), 'A-STABLE');
   assert.equal(await (await b.env.fetchUrl(outputAUrl, { clientId: 'tab-a' })).text(), 'A-OUTPUT');
   assert.equal(await (await b.env.fetchUrl(stableUrl, { clientId: 'tab-a' })).text(), 'A-STABLE');
   assert.equal(await (await b.env.fetchUrl(modelAUrl, { clientId: 'tab-a' })).text(), 'A-MODEL');
@@ -162,12 +165,13 @@ test('B keeps A caches and prepared optional files for an open A tab, then clean
   assert.equal(await (await b.env.fetchUrl(stableUrl, { clientId: 'tab-b' })).text(), 'B-STABLE');
 
   clientsState.list = ['tab-a', 'tab-b'];
-  await b.env.message({ type: 'skunk:client-register' }, 'tab-b');
+  await b.env.message({ type: 'skunk:client-register', revision: releaseA.revision }, 'tab-a');
+  await b.env.message({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
   assert.equal(store.has(cacheA), true);
   assert.equal(store.get(optionalCache).has(modelAUrl), true);
 
   clientsState.list = ['tab-b'];
-  await b.env.message({ type: 'skunk:client-register' }, 'tab-b');
+  await b.env.message({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
   assert.equal(store.has(cacheA), false);
   assert.equal(store.has(cacheB), true);
   assert.equal(store.get(optionalCache).has(modelAUrl), false);
@@ -193,9 +197,30 @@ test('B deletes previous caches on activate when no window client remains', asyn
   assert.equal(store.get(optionalCache).has(modelAUrl), false);
 });
 
-test('pages loaded from the current release register themselves with the active worker', () => {
-  const storageUiSource = readFileSync(new URL('../src/main/storage-ui.js', import.meta.url), 'utf8');
-  assert.match(storageUiSource, /skunk:client-register/);
-  assert.match(storageUiSource, /registerCurrentClient\(\)/);
-  assert.match(storageUiSource, /visibilitychange/);
+test('a later release does not guess between conflicting older revisions', async () => {
+  const store = new Map();
+  const clientsState = { list: ['tab-a', 'tab-b'] };
+  await installRelease(makeRelease('rev-a', 'A'), store, clientsState);
+  await installRelease(makeRelease('rev-b', 'B'), store, clientsState);
+  const c = await installRelease(makeRelease('rev-c', 'C'), store, clientsState);
+  await c.env.dispatch('activate');
+  c.network.offline = true;
+
+  const stableUrl = `${scope}assets/stable.txt`;
+  await assert.rejects(() => c.env.fetchUrl(stableUrl, { clientId: 'tab-b' }), /Ambiguous legacy resource/);
+  assert.equal(await (await c.env.fetchUrl(`${scope}assets/output-B.js`, { clientId: 'tab-b' })).text(), 'B-OUTPUT');
+  assert.equal(await (await c.env.fetchUrl(stableUrl, { clientId: 'tab-b' })).text(), 'B-STABLE');
+  await assert.rejects(() => c.env.fetchUrl(`${scope}assets/output-A.js`, { clientId: 'tab-b' }), /offline/);
+  await c.env.message({ type: 'skunk:client-register', revision: 'rev-a' }, 'tab-a');
+  assert.equal(await (await c.env.fetchUrl(stableUrl, { clientId: 'tab-a' })).text(), 'A-STABLE');
+});
+
+test('activation preserves legacy files when window clients cannot be listed', async () => {
+  const store = new Map();
+  const clientsState = { list: [], unavailable: true };
+  await installRelease(makeRelease('rev-a', 'A'), store, clientsState);
+  const b = await installRelease(makeRelease('rev-b', 'B'), store, clientsState);
+  await b.env.dispatch('activate');
+  b.network.offline = true;
+  assert.equal(await (await b.env.fetchUrl(`${scope}assets/output-A.js`, { clientId: 'tab-a' })).text(), 'A-OUTPUT');
 });

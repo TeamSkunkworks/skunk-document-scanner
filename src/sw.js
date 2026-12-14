@@ -47,23 +47,12 @@ async function cachePut(cache, url, response) {
   } catch {}
 }
 
-async function listWindowClients() {
-  if (typeof self.clients?.matchAll !== 'function') return null;
-  try {
-    return await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  } catch {
-    return null;
-  }
-}
-
 async function cleanupLegacyCaches() {
-  const clients = await listWindowClients();
-  if (clients) {
-    const ids = clients.map((client) => client?.id).filter(Boolean);
-    for (const clientId of [...registeredClients]) if (!ids.includes(clientId)) registeredClients.delete(clientId);
-    for (const clientId of [...clientCaches.keys()]) if (!ids.includes(clientId)) clientCaches.delete(clientId);
-    if (ids.some((clientId) => !registeredClients.has(clientId))) return false;
-  }
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const ids = new Set(clients.map((client) => client.id));
+  for (const clientId of registeredClients) if (!ids.has(clientId)) registeredClients.delete(clientId);
+  for (const clientId of clientCaches.keys()) if (!ids.has(clientId)) clientCaches.delete(clientId);
+  for (const clientId of ids) if (!registeredClients.has(clientId)) return false;
   if (typeof caches.keys === 'function') {
     const keys = await caches.keys();
     await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName).map((key) => caches.delete(key)));
@@ -83,21 +72,29 @@ async function cleanupLegacyCaches() {
 }
 
 async function findLegacyCached(url, clientId) {
-  if (typeof caches.keys !== 'function' || typeof caches.open !== 'function') return null;
+  const pinned = clientCaches.get(clientId);
+  if (pinned) return cacheMatch(await caches.open(pinned), url);
+
+  let response;
+  let revision;
+  let digest;
   for (const key of await caches.keys()) {
-    if (!key.startsWith(prefix) || key === cacheName) continue;
-    let cache;
-    try {
-      cache = await caches.open(key);
-    } catch {
+    if (!key.startsWith(prefix) || key === cacheName || key === optionalCacheName) continue;
+    const cached = await cacheMatch(await caches.open(key), url);
+    if (!cached) continue;
+    if (!response) {
+      response = cached;
+      revision = key;
       continue;
     }
-    const cached = await cacheMatch(cache, url);
-    if (!cached) continue;
-    if (clientId && key !== optionalCacheName) clientCaches.set(clientId, key);
-    return cached;
+    digest ??= await sha256Hex(await response.clone().arrayBuffer());
+    if (!await hasExpectedHash(cached, digest)) throw new Error(`Ambiguous legacy resource: ${url}`);
+    revision = null;
   }
-  return null;
+  if (revision && !urls.has(url) && !optionalUrls.has(url)) {
+    clientCaches.set(clientId, revision);
+  }
+  return response;
 }
 
 async function findVerifiedOptional(url) {
@@ -195,6 +192,16 @@ self.addEventListener('fetch', (event) => {
   const withinScope = parsed.origin === scopeUrl.origin && parsed.pathname.startsWith(scopeUrl.pathname);
   if (!isEntry && !withinScope) return;
   event.respondWith((async () => {
+    if (isEntry && event.resultingClientId) registeredClients.add(event.resultingClientId);
+    const mayBeLegacy = !isEntry && clientId && !registeredClients.has(clientId);
+    if (mayBeLegacy && !optionalUrls.has(bareUrl)) {
+      const legacy = await findLegacyCached(bareUrl, clientId);
+      if (legacy) return legacy;
+      if (!urls.has(bareUrl)) {
+        const prepared = await cacheMatch(await caches.open(optionalCacheName), bareUrl);
+        if (prepared) return prepared;
+      }
+    }
     if (!isEntry && optionalUrls.has(bareUrl)) {
       const optionalCache = await caches.open(optionalCacheName);
       const cached = await cacheMatch(optionalCache, bareUrl);
@@ -211,26 +218,9 @@ self.addEventListener('fetch', (event) => {
       await cachePut(optionalCache, bareUrl, response);
       return response;
     }
-    if (!isEntry && clientId) {
-      const clientCacheName = clientCaches.get(clientId);
-      if (clientCacheName && clientCacheName !== cacheName && typeof caches.open === 'function') {
-        let clientCache;
-        try {
-          clientCache = await caches.open(clientCacheName);
-        } catch {
-          clientCache = null;
-        }
-        const legacy = await cacheMatch(clientCache, bareUrl);
-        if (legacy) return legacy;
-      }
-    }
     const cache = await caches.open(cacheName);
     const current = await cache.match(isEntry ? entry : bareUrl);
     if (current) return current;
-    if (!isEntry) {
-      const legacy = await findLegacyCached(bareUrl, clientId);
-      if (legacy) return legacy;
-    }
     return fetch(request);
   })());
 });
@@ -244,8 +234,17 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'skunk:client-register') {
     const clientId = event.source?.id ?? event.clientId ?? '';
-    if (clientId) registeredClients.add(clientId);
-    const task = cleanupLegacyCaches().catch(() => {});
+    if (!clientId || !data.revision) return;
+    const task = (async () => {
+      if (data.revision !== REVISION) {
+        const key = prefix + data.revision;
+        if (key !== optionalCacheName && (await caches.keys()).includes(key)) clientCaches.set(clientId, key);
+        return;
+      }
+      registeredClients.add(clientId);
+      clientCaches.delete(clientId);
+      await cleanupLegacyCaches();
+    })().catch(() => {});
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
   }

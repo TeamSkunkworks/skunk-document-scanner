@@ -171,9 +171,10 @@ export function createStorageUI({ app, getNavigation }) {
 
   function registerCurrentClient() {
     const controller = navigator.serviceWorker?.controller;
-    if (!controller || typeof controller.postMessage !== 'function') return;
+    const revision = document.querySelector('meta[name="skunk-release"]')?.content;
+    if (!revision || !controller || typeof controller.postMessage !== 'function') return;
     try {
-      controller.postMessage({ type: 'skunk:client-register' });
+      controller.postMessage({ type: 'skunk:client-register', revision });
     } catch {}
   }
 

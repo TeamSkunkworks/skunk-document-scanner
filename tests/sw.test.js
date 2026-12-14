@@ -29,7 +29,7 @@ function createMockSw(source, scope) {
 
   const selfObj = {
     registration: { scope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
@@ -233,7 +233,7 @@ function createSwEnv(source, fetchHandler, store = new Map()) {
 
   const self = {
     registration: { scope: releaseScope },
-    clients: { async claim() {} },
+    clients: { async claim() {}, async matchAll() { return []; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
