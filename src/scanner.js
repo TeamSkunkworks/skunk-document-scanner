@@ -1,5 +1,5 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
-import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
 import { isLibraryConflict } from './store.js';
 
@@ -113,6 +113,31 @@ export function partitionImport(files, savedKeys, keyOf = importFileKey) {
   return { pending, skipped };
 }
 
+function importFailureIdentity(failure) {
+  if (failure.key) return failure.key;
+  if (failure.file) return importFileKey(failure.file);
+  return `${failure.name}\0${failure.reason}`;
+}
+
+export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedKeys = []) {
+  const resolved = new Set(resolvedKeys);
+  const merged = [];
+  const indexByIdentity = new Map();
+  const append = (failure) => {
+    const identity = importFailureIdentity(failure);
+    if (resolved.has(identity)) return;
+    if (indexByIdentity.has(identity)) {
+      merged[indexByIdentity.get(identity)] = failure;
+      return;
+    }
+    indexByIdentity.set(identity, merged.length);
+    merged.push(failure);
+  };
+  for (const failure of unresolved) append(failure);
+  for (const failure of batchFailures) append(failure);
+  return merged;
+}
+
 export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
   const failures = failed ?? [];
   const parts = [];
@@ -133,6 +158,10 @@ export function describeSkippedImport(skipped = []) {
   return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
 }
 
+export function describeUnsavedCaptures(count) {
+  return `미저장 촬영분 ${count}장이 있어요. 이 창을 닫으면 사라질 수 있어요. 계속 작업을 선택하면 “실패한 사진 다시 저장”으로 이어서 저장할 수 있어요. 버리고 닫을까요?`;
+}
+
 export function renderImportFailures(failures) {
   if (!failures?.length) return '';
   return `<ul class="import-failure-list">${failures.map((item) => `<li>${escape(item.name)} — ${escape(item.reason)}</li>`).join('')}</ul>`;
@@ -145,7 +174,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let mode = 'document';
   let saved = 0;
   const savedKeys = new Set(initialSavedKeys);
-  let latestFailures = [];
+  let unresolvedFailures = [];
   let stream;
   let preferredCameraId = '';
   let ended = false;
@@ -161,6 +190,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let lastCapture;
   let stableFrames = 0;
   let pendingRetry = [];
+  let confirmingDiscard = false;
+  let discardConfirmed = false;
+  let focusBeforeDiscard = null;
 
   const dialog = openDialog('scanner-dialog', `
     ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
@@ -190,6 +222,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
+      <div class="scanner-discard-confirm" data-discard-confirm role="region" aria-label="미저장 촬영분 확인" hidden>
+        <p id="scanner-discard-text" data-discard-text></p>
+        <div class="actions-row">
+          <button type="button" class="button secondary" data-keep-working aria-describedby="scanner-discard-text">계속 작업</button>
+          <button type="button" class="button danger" data-discard-captures aria-describedby="scanner-discard-text">촬영분 버리기</button>
+        </div>
+      </div>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
@@ -200,7 +239,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     </div>`, () => {
     ended = true;
     teardownCamera();
-    const quota = pendingRetry.filter((item) => item.quota).length + latestFailures.filter((item) => item.quota).length;
+    const quota = pendingRetry.filter((item) => item.quota).length + unresolvedFailures.filter((item) => item.quota).length;
     const other = pendingRetry.filter((item) => !item.quota).length;
     onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
   });
@@ -225,6 +264,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const auto = dialog.querySelector('[data-auto]');
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
+  const discardConfirm = dialog.querySelector('[data-discard-confirm]');
+  const discardText = dialog.querySelector('[data-discard-text]');
+  const keepWorkingButton = dialog.querySelector('[data-keep-working]');
+  const discardCapturesButton = dialog.querySelector('[data-discard-captures]');
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const mutedMessage = '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.';
   const unmutedMessage = '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.';
@@ -232,9 +275,24 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     saved += count;
     done.textContent = `완료 · ${saved}장`;
   };
+  function setDiscardPrompt(open) {
+    if (open && !confirmingDiscard) {
+      focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+    }
+    confirmingDiscard = open;
+    discardConfirm.hidden = !open;
+    if (open) {
+      discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
+      keepWorkingButton.focus();
+    }
+  }
   const updateRetryButton = () => {
     retryRow.hidden = !pendingRetry.length;
     if (pendingRetry.length) retryButton.textContent = `실패한 사진 다시 저장 (${pendingRetry.length}장)`;
+    if (confirmingDiscard && !pendingRetry.length) setDiscardPrompt(false);
+    else if (confirmingDiscard) discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
   };
   function hasLiveVideo(media = stream) {
     const tracks = media?.getVideoTracks?.() ?? [];
@@ -373,7 +431,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
@@ -567,14 +625,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false }) {
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false, resolvedKeys = [] }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
     say([summary, skip, quotaNote].filter(Boolean).join(' '));
-    latestFailures = failed;
-    failuresBox.innerHTML = renderImportFailures(failed);
-    retryFailed.hidden = failed.length === 0;
+    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
+    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+    retryFailed.hidden = unresolvedFailures.length === 0;
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
@@ -582,6 +640,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (!chosen.length || busy) return;
     lock(true);
     const failed = [];
+    const resolvedKeys = new Set();
     let savedFiles = 0;
     let pageCount = 0;
     let quotaFailed = false;
@@ -610,7 +669,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         }
       }
       const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
+      for (const file of skipped) {
+        resolvedKeys.add(fileKeys.get(file));
+        resolvedKeys.add(importFileKey(file));
+      }
       if (!pending.length && !failed.length) {
+        unresolvedFailures = mergeImportFailures(unresolvedFailures, [], resolvedKeys);
+        failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+        retryFailed.hidden = unresolvedFailures.length === 0;
         say(describeSkippedImport(skipped));
         return;
       }
@@ -620,6 +686,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           const fileKey = fileKeys.get(file);
           const count = await append(file, { mode, fileKey });
           savedKeys.add(fileKey);
+          resolvedKeys.add(fileKey);
+          resolvedKeys.add(importFileKey(file));
           noteSaved(count);
           pageCount += count;
           savedFiles += 1;
@@ -629,6 +697,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               name: pendingFile.name,
               reason: '저장 공간이 부족해 저장되지 않았어요',
               file: pendingFile,
+              key: fileKeys.get(pendingFile),
               quota: true,
             })));
             quotaFailed = true;
@@ -638,6 +707,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             name: file.name,
             reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
             file,
+            key: fileKeys.get(file),
           });
         }
       }
@@ -648,6 +718,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pageCount,
         skipped,
         quotaFailed,
+        resolvedKeys,
       });
     } finally {
       lock(false);
@@ -752,9 +823,30 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   importInput(files);
   if (capture) importInput(capture);
   retryFailed.addEventListener('click', () => {
-    void bring(latestFailures.map((item) => item.file), { restoreRetryFocus: true });
+    void bring(unresolvedFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
-  done.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', (event) => {
+    if (event.defaultPrevented || busy || discardConfirmed || !pendingRetry.length) return;
+    event.preventDefault();
+    setDiscardPrompt(true);
+  });
+  keepWorkingButton.addEventListener('click', () => {
+    if (busy) return;
+    setDiscardPrompt(false);
+    const target = focusBeforeDiscard?.isConnected && !focusBeforeDiscard.disabled && !focusBeforeDiscard.closest('[hidden]')
+      ? focusBeforeDiscard
+      : done;
+    focusBeforeDiscard = null;
+    if (target?.isConnected && !target.disabled) target.focus();
+  });
+  discardCapturesButton.addEventListener('click', () => {
+    if (busy) return;
+    discardConfirmed = true;
+    confirmingDiscard = false;
+    focusBeforeDiscard = null;
+    requestDialogClose(dialog);
+  });
+  done.addEventListener('click', () => requestDialogClose(dialog));
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
