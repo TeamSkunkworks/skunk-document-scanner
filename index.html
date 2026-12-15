@@ -50,6 +50,29 @@
         var app = document.getElementById('app');
         var entry = document.querySelector('script[type="module"]');
         var failed = false;
+        function requestPrecacheRepair(controller) {
+          return new Promise(function (resolve) {
+            var channel = new MessageChannel();
+            var type = 'skunk:repair-precache';
+            var timer = setTimeout(function () { finish(false); }, 15000);
+            function finish(complete) {
+              clearTimeout(timer);
+              channel.port1.close();
+              resolve(complete);
+            }
+            channel.port1.onmessage = function (event) {
+              var result = event.data;
+              finish(result?.type === type && result.complete === true);
+            };
+            channel.port1.onmessageerror = function () { finish(false); };
+            try {
+              controller.postMessage({ type: type }, [channel.port2]);
+            } catch {
+              channel.port2.close();
+              finish(false);
+            }
+          });
+        }
         function showEntryFailure() {
           if (failed || app.dataset.booted === '1') return;
           failed = true;
@@ -62,7 +85,24 @@
             '</div>' +
             '</main>';
           var retry = app.querySelector('[data-entry-retry]');
-          if (retry) retry.addEventListener('click', function () { location.reload(); });
+          var guidance = app.querySelector('.startup p');
+          var initialGuidance = guidance.textContent;
+          retry.addEventListener('click', async function () {
+            var controller = navigator.serviceWorker?.controller;
+            if (!controller) {
+              location.reload();
+              return;
+            }
+            retry.disabled = true;
+            guidance.textContent = '필요한 앱 파일을 확인하고 복구하는 중이에요.';
+            if (await requestPrecacheRepair(controller)) {
+              location.reload();
+              return;
+            }
+            guidance.textContent = initialGuidance;
+            retry.disabled = false;
+            retry.focus();
+          });
         }
         if (entry) entry.addEventListener('error', showEntryFailure, { once: true });
         window.addEventListener('error', function () {
