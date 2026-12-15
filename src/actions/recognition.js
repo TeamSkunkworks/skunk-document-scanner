@@ -13,6 +13,7 @@ import {
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
 import { isLibraryConflict } from '../store.js';
+import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
 
 function normalizeCorrection(text) {
   return text.trimEnd().replace(/^\s*[\r\n]/, '');
@@ -80,10 +81,34 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       </div>
       <progress max="1" value="0" aria-label="문자 인식 진행률" hidden></progress>
       <p class="inline-message" role="status" aria-busy="false"></p>
-      <label class="field">현재 페이지 텍스트<textarea rows="6" placeholder="문자 인식 결과가 여기에 표시됩니다."></textarea></label>
-      <div class="actions-row"><button type="button" class="button secondary" data-copy>${icon('copy')}복사</button>
-        <button type="button" class="button secondary" data-text-save>텍스트 저장</button>
-        <button type="button" class="button quiet" data-text-discard hidden>수정 취소</button></div>
+      <div class="actions-row ocr-photo-actions"><button type="button" class="button secondary" data-photo-toggle aria-expanded="false" aria-controls="ocr-photo-panel">${icon('images')}<span data-photo-toggle-label>현재 페이지 사진 보기</span></button></div>
+      <div class="ocr-correction-layout" data-correction-layout>
+        <section class="ocr-photo-panel" id="ocr-photo-panel" data-photo-panel hidden aria-labelledby="ocr-photo-title">
+          <div class="ocr-photo-header">
+            <strong id="ocr-photo-title">현재 페이지 사진</strong>
+            <div class="zoom-tools" role="group" aria-label="현재 페이지 사진 확대">
+              <button type="button" class="icon-button" data-photo-zoom-out aria-label="사진 축소" disabled>${icon('zoom-out')}</button>
+              <span class="zoom-level" data-photo-zoom-level aria-live="polite">100%</span>
+              <button type="button" class="icon-button" data-photo-zoom-in aria-label="사진 확대">${icon('zoom-in')}</button>
+              <button type="button" class="button secondary zoom-fit-button" data-photo-zoom-fit aria-label="사진 화면 맞춤" disabled>${icon('fit')}화면 맞춤</button>
+            </div>
+            <div class="zoom-tools" role="group" aria-label="확대한 사진 이동">
+              <button type="button" class="icon-button" data-photo-pan="up" aria-label="사진 위로 이동" disabled>${icon('up')}</button>
+              <button type="button" class="icon-button" data-photo-pan="down" aria-label="사진 아래로 이동" disabled>${icon('down')}</button>
+              <button type="button" class="icon-button" data-photo-pan="left" aria-label="사진 왼쪽으로 이동" disabled>${icon('left')}</button>
+              <button type="button" class="icon-button" data-photo-pan="right" aria-label="사진 오른쪽으로 이동" disabled>${icon('right')}</button>
+            </div>
+          </div>
+          <div class="ocr-photo-viewport" tabindex="0" role="group" aria-label="현재 페이지 사진 확대 보기" aria-describedby="ocr-photo-hint" data-photo-viewport><img data-photo-image alt="현재 페이지 사진" draggable="false"></div>
+          <p class="sr-only" id="ocr-photo-hint">사진 확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
+        </section>
+        <div class="ocr-correction-text">
+          <label class="field">현재 페이지 텍스트<textarea rows="6" placeholder="문자 인식 결과가 여기에 표시됩니다."></textarea></label>
+          <div class="actions-row"><button type="button" class="button secondary" data-copy>${icon('copy')}복사</button>
+            <button type="button" class="button secondary" data-text-save>텍스트 저장</button>
+            <button type="button" class="button quiet" data-text-discard hidden>수정 취소</button></div>
+        </div>
+      </div>
       <section class="preserved-ocr" data-preserved-panel hidden aria-labelledby="preserved-ocr-title">
         <div class="preserved-ocr-header">
           <strong id="preserved-ocr-title">보존된 교정 텍스트</strong>
@@ -97,6 +122,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       </section>
     </form>`, () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
+    cleanupPhotoView();
     activeController?.abort();
     if (updated) onSaved();
   });
@@ -134,12 +160,289 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const preservedText = dialog.querySelector('[data-preserved-text]');
   const restoreButton = dialog.querySelector('[data-restore-preserved]');
   const dismissButton = dialog.querySelector('[data-dismiss-preserved]');
+  const photoToggle = dialog.querySelector('[data-photo-toggle]');
+  const photoToggleLabel = dialog.querySelector('[data-photo-toggle-label]');
+  const photoPanel = dialog.querySelector('[data-photo-panel]');
+  const photoViewport = dialog.querySelector('[data-photo-viewport]');
+  const photoImage = dialog.querySelector('[data-photo-image]');
+  const photoZoomLevel = dialog.querySelector('[data-photo-zoom-level]');
+  const photoZoomOutButton = dialog.querySelector('[data-photo-zoom-out]');
+  const photoZoomInButton = dialog.querySelector('[data-photo-zoom-in]');
+  const photoZoomFitButton = dialog.querySelector('[data-photo-zoom-fit]');
+  const photoPanButtons = [...dialog.querySelectorAll('[data-photo-pan]')];
   let savedText = loadSavedText();
   const hasDraft = () => normalizeCorrection(textarea.value) !== savedText;
   const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
   const prepareOcrButton = dialog.querySelector('[data-prepare-ocr]');
   let ocrResourceState = 'checking';
   let ocrResourceRequest = 0;
+  let photoOpen = false;
+  let photoSource = undefined;
+  let photoBlob = null;
+  let photoUrl = '';
+  let photoZoom = { scale: 1, x: 0, y: 0 };
+  let photoPanDrag = null;
+  let lastTextareaSelection = null;
+  let textareaWasLastFocusedControl = false;
+  let photoReturnFocus = false;
+  let photoReturnSelection = null;
+  const photoPanStep = 56;
+  const photoPinch = createPinchController({
+    getState: () => photoZoom,
+    getCenter: () => {
+      const rect = photoViewport?.getBoundingClientRect();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
+    apply: ({ scale, x, y }) => {
+      photoZoom.scale = scale;
+      photoZoom.x = x;
+      photoZoom.y = y;
+      applyPhotoZoom();
+    },
+  });
+
+  function captureTextareaSelection() {
+    if (typeof textarea.selectionStart !== 'number' || typeof textarea.selectionEnd !== 'number') return lastTextareaSelection;
+    return { start: textarea.selectionStart, end: textarea.selectionEnd, direction: textarea.selectionDirection || undefined, value: textarea.value };
+  }
+
+  function rememberTextareaSelection() {
+    const captured = captureTextareaSelection();
+    if (!captured) return;
+    lastTextareaSelection = captured;
+    if (photoOpen) {
+      photoReturnFocus = true;
+      photoReturnSelection = captured;
+    }
+  }
+
+  function handleTextareaSelectionChange() {
+    if (document.activeElement === textarea) rememberTextareaSelection();
+  }
+
+  function applyPhotoZoom() {
+    if (!photoImage || !photoViewport) return;
+    photoZoom.scale = clampZoom(photoZoom.scale);
+    if (photoZoom.scale <= 1) {
+      photoZoom.scale = 1;
+      photoZoom.x = 0;
+      photoZoom.y = 0;
+    } else if (photoOpen && photoImage.offsetWidth && photoImage.offsetHeight && photoViewport.clientWidth && photoViewport.clientHeight) {
+      const style = getComputedStyle(photoViewport);
+      const pan = clampedPan(photoZoom, {
+        contentWidth: photoImage.offsetWidth,
+        contentHeight: photoImage.offsetHeight,
+        viewportWidth: photoViewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        viewportHeight: photoViewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+        scale: photoZoom.scale,
+      });
+      photoZoom.x = pan.x;
+      photoZoom.y = pan.y;
+    }
+    photoImage.style.transform = photoZoom.scale === 1 ? '' : `translate(${photoZoom.x}px, ${photoZoom.y}px) scale(${photoZoom.scale})`;
+    photoViewport.classList.toggle('zoomed', photoZoom.scale > 1);
+    photoZoomLevel.textContent = formatZoom(photoZoom.scale);
+    const busy = isBusy();
+    photoToggle.disabled = busy || !photoBlob;
+    photoZoomOutButton.disabled = busy || photoZoom.scale <= 1;
+    photoZoomInButton.disabled = busy || photoZoom.scale >= maxZoom;
+    photoZoomFitButton.disabled = busy || photoZoom.scale <= 1;
+    for (const button of photoPanButtons) button.disabled = busy || photoZoom.scale <= 1;
+  }
+
+  function syncPhotoImage() {
+    const sourcePage = livePage ?? page;
+    const source = sourcePage?.image ?? null;
+    if (source !== photoSource) {
+      photoSource = source;
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+      photoBlob = source instanceof Blob ? source : null;
+      photoUrl = photoBlob ? URL.createObjectURL(photoBlob) : '';
+      photoZoom = { scale: 1, x: 0, y: 0 };
+      photoPinch.reset();
+      photoPanDrag = null;
+      photoViewport.classList.remove('dragging');
+    }
+    if (photoUrl) photoImage.src = photoUrl;
+    else photoImage.removeAttribute('src');
+    const width = Number(sourcePage?.width);
+    const height = Number(sourcePage?.height);
+    if (Number.isFinite(width) && width > 0) photoImage.width = width;
+    else photoImage.removeAttribute('width');
+    if (Number.isFinite(height) && height > 0) photoImage.height = height;
+    else photoImage.removeAttribute('height');
+    const number = docIndexById.get(page.id);
+    photoImage.alt = number ? `${number}페이지 사진` : '현재 페이지 사진';
+    applyPhotoZoom();
+  }
+
+  function cleanupPhotoView() {
+    window.removeEventListener('resize', handlePhotoResize);
+    document.removeEventListener('selectionchange', handleTextareaSelectionChange);
+    photoPinch.reset();
+    photoPanDrag = null;
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    photoUrl = '';
+    photoBlob = null;
+    photoSource = undefined;
+  }
+
+  function openPhotoPanel() {
+    if (photoOpen) return;
+    syncPhotoImage();
+    if (!photoBlob) return;
+    const wasFocused = textareaWasLastFocusedControl || document.activeElement === textarea;
+    if (wasFocused) {
+      photoReturnFocus = true;
+      photoReturnSelection = captureTextareaSelection() ?? lastTextareaSelection;
+    } else {
+      photoReturnFocus = false;
+      photoReturnSelection = null;
+    }
+    photoOpen = true;
+    photoPanel.hidden = false;
+    dialog.classList.add('ocr-photo-open');
+    photoToggle.setAttribute('aria-expanded', 'true');
+    photoToggleLabel.textContent = '현재 페이지 사진 숨기기';
+    applyPhotoZoom();
+  }
+
+  function closePhotoPanel() {
+    if (!photoOpen) return;
+    const liveSelection = captureTextareaSelection();
+    const targetSelection = photoReturnSelection?.value === textarea.value ? photoReturnSelection : liveSelection;
+    const restoreFocus = photoReturnFocus;
+    photoOpen = false;
+    photoPanel.hidden = true;
+    dialog.classList.remove('ocr-photo-open');
+    photoToggle.setAttribute('aria-expanded', 'false');
+    photoToggleLabel.textContent = '현재 페이지 사진 보기';
+    photoPinch.reset();
+    photoPanDrag = null;
+    photoViewport.classList.remove('dragging');
+    photoReturnFocus = false;
+    photoReturnSelection = null;
+    if (restoreFocus && dialog.open) {
+      textarea.focus();
+      if (targetSelection) {
+        try {
+          textarea.setSelectionRange(targetSelection.start, targetSelection.end, targetSelection.direction || 'none');
+        } catch {
+        }
+        lastTextareaSelection = {
+          start: textarea.selectionStart,
+          end: textarea.selectionEnd,
+          direction: textarea.selectionDirection || undefined,
+          value: textarea.value,
+        };
+      }
+    }
+  }
+
+  function setPhotoZoom(scale) {
+    photoZoom.scale = clampZoom(scale);
+    applyPhotoZoom();
+  }
+
+  function panPhotoZoom(dx, dy) {
+    if (photoZoom.scale <= 1) return;
+    photoZoom.x += dx;
+    photoZoom.y += dy;
+    applyPhotoZoom();
+  }
+
+  function handlePhotoResize() {
+    if (photoOpen) applyPhotoZoom();
+  }
+
+  function handlePhotoKeydown(event) {
+    if (event.target !== event.currentTarget || isBusy()) return;
+    const directions = { ArrowUp: [0, -photoPanStep], ArrowDown: [0, photoPanStep], ArrowLeft: [-photoPanStep, 0], ArrowRight: [photoPanStep, 0] };
+    const direction = directions[event.key];
+    if (direction) {
+      event.preventDefault();
+      panPhotoZoom(direction[0], direction[1]);
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      setPhotoZoom(nextZoom(photoZoom.scale, 1));
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      setPhotoZoom(nextZoom(photoZoom.scale, -1));
+    } else if (event.key === '0') {
+      event.preventDefault();
+      setPhotoZoom(1);
+    }
+  }
+
+  function startPhotoPan(event) {
+    if (isBusy() || event.target.closest?.('button')) return;
+    if (photoPinch.down(event)) {
+      photoPanDrag = null;
+      photoViewport.classList.remove('dragging');
+      return;
+    }
+    if (photoPinch.active() || photoZoom.scale <= 1 || event.button !== 0) return;
+    photoPanDrag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: photoZoom.x, originY: photoZoom.y };
+    photoViewport.setPointerCapture?.(event.pointerId);
+    photoViewport.classList.add('dragging');
+  }
+
+  function movePhotoPan(event) {
+    if (photoPinch.move(event)) return;
+    if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
+    photoZoom.x = photoPanDrag.originX + event.clientX - photoPanDrag.startX;
+    photoZoom.y = photoPanDrag.originY + event.clientY - photoPanDrag.startY;
+    applyPhotoZoom();
+  }
+
+  function endPhotoPan(event) {
+    photoPinch.up(event);
+    if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
+    photoViewport.classList.remove('dragging');
+    photoPanDrag = null;
+  }
+
+  photoToggle.addEventListener('click', () => {
+    if (photoOpen) closePhotoPanel();
+    else openPhotoPanel();
+  });
+  photoZoomInButton.addEventListener('click', () => setPhotoZoom(nextZoom(photoZoom.scale, 1)));
+  photoZoomOutButton.addEventListener('click', () => setPhotoZoom(nextZoom(photoZoom.scale, -1)));
+  photoZoomFitButton.addEventListener('click', () => setPhotoZoom(1));
+  for (const button of photoPanButtons) {
+    button.addEventListener('click', () => {
+      const directions = { up: [0, -photoPanStep], down: [0, photoPanStep], left: [-photoPanStep, 0], right: [photoPanStep, 0] };
+      const direction = directions[button.dataset.photoPan];
+      if (direction) panPhotoZoom(direction[0], direction[1]);
+    });
+  }
+  photoViewport.addEventListener('keydown', handlePhotoKeydown);
+  photoViewport.addEventListener('pointerdown', startPhotoPan);
+  photoViewport.addEventListener('pointermove', movePhotoPan);
+  photoViewport.addEventListener('pointerup', endPhotoPan);
+  photoViewport.addEventListener('pointercancel', endPhotoPan);
+  photoViewport.addEventListener('wheel', (event) => {
+    if (isBusy() || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
+    setPhotoZoom(photoZoom.scale * Math.exp(-deltaY * 0.0015));
+  }, { passive: false });
+  photoImage.addEventListener('load', () => {
+    if (photoOpen) applyPhotoZoom();
+  });
+  textarea.addEventListener('focus', () => {
+    textareaWasLastFocusedControl = true;
+    rememberTextareaSelection();
+  });
+  textarea.addEventListener('select', rememberTextareaSelection);
+  textarea.addEventListener('click', rememberTextareaSelection);
+  textarea.addEventListener('keyup', rememberTextareaSelection);
+  textarea.addEventListener('input', rememberTextareaSelection);
+  document.addEventListener('selectionchange', handleTextareaSelectionChange);
+  dialog.addEventListener('focusin', (event) => {
+    if (event.target !== textarea && event.target !== photoToggle && !photoPanel.contains(event.target)) textareaWasLastFocusedControl = false;
+  });
+  window.addEventListener('resize', handlePhotoResize);
 
   function loadSavedText() {
     textarea.value = livePage?.ocr?.text ?? '';
@@ -167,6 +470,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     applyPartialButton.disabled = busy || dirty;
     resumeButton.disabled = busy || dirty;
     applyOcrResourceState();
+    applyPhotoZoom();
   }
 
   function beginBusyOperation() {
@@ -222,6 +526,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     savedText = normalizeCorrection(livePage?.ocr?.text ?? '');
     if (clean) textarea.value = livePage?.ocr?.text ?? '';
     syncPreservedPanel();
+    syncPhotoImage();
   }
 
   function applyOcrResourceState(progressData) {
@@ -751,6 +1056,11 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       keepResultsButton.click();
       return;
     }
+    if (photoOpen) {
+      event.preventDefault();
+      closePhotoPanel();
+      return;
+    }
     if (hasDraft()) {
       event.preventDefault();
       status.textContent = '닫으려면 수정한 텍스트를 저장하거나 수정을 취소해 주세요.';
@@ -905,6 +1215,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
   });
   syncPreservedPanel();
+  syncPhotoImage();
   sync();
   watchOptionalResourceConnection(dialog, () => {
     if (ocrResourceState !== 'preparing') applyOcrResourceState();
