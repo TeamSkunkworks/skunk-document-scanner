@@ -312,6 +312,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const liveSelection = captureTextareaSelection();
     const targetSelection = photoReturnSelection?.value === textarea.value ? photoReturnSelection : liveSelection;
     const restoreFocus = photoReturnFocus;
+    const focusInsidePhotoPanel = photoPanel.contains(document.activeElement);
     photoOpen = false;
     photoPanel.hidden = true;
     dialog.classList.remove('ocr-photo-open');
@@ -336,6 +337,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
           value: textarea.value,
         };
       }
+    } else if (focusInsidePhotoPanel && dialog.open && !photoToggle.disabled) {
+      photoToggle.focus();
     }
   }
 

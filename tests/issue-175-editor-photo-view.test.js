@@ -362,4 +362,27 @@ test('OCR correction photo view keeps draft, focus and cursor while zooming on a
     assert.deepEqual(externalRequests, []);
     assert.deepEqual(errors, []);
   });
+
+  await t.test('Escape from the photo without prior text focus returns focus to the photo toggle', async (sub) => {
+    const { page, errors, externalRequests } = await setupPage(browser, origin, sub, {
+      viewport: { width: 1280, height: 800 },
+    });
+    await importFixture(page, fixture);
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const toggle = dialog.locator('[data-photo-toggle]');
+    assert.equal((await textareaState(dialog)).focused, false);
+    await toggle.click();
+    await dialog.locator('[data-photo-panel]').waitFor({ state: 'visible' });
+    assert.equal((await textareaState(dialog)).focused, false);
+    await dialog.locator('[data-photo-viewport]').focus();
+    assert.equal(await dialog.locator('[data-photo-viewport]').evaluate((element) => document.activeElement === element), true);
+    await page.keyboard.press('Escape');
+    await dialog.locator('[data-photo-panel]').waitFor({ state: 'hidden' });
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal((await textareaState(dialog)).focused, false);
+    assert.equal(await toggle.evaluate((element) => document.activeElement === element), true);
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
 });
