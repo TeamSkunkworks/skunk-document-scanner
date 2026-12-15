@@ -591,8 +591,9 @@ test('legacy library backfills small cover thumbnails, reuses cards while search
   await page.waitForFunction(() => document.querySelector('.page-preview img')?.naturalWidth === 1200, null, { timeout: 20000 });
   await page.getByRole('button', { name: '문서 삭제' }).click();
   await page.getByRole('button', { name: '삭제', exact: true }).click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
   await page.locator('.document-card[data-doc-id="doc-1"]').waitFor({ state: 'detached' });
-  const revokedAfterDelete = await page.evaluate(() => window.__revokedObjectUrls);
-  assert.ok(doc1CoverUrl && revokedAfterDelete.includes(doc1CoverUrl));
+  assert.ok(doc1CoverUrl);
+  await page.waitForFunction((url) => window.__revokedObjectUrls.includes(url), doc1CoverUrl, { timeout: 20000 });
   assert.deepEqual(errors, []);
 });

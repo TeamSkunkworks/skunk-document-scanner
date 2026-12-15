@@ -133,8 +133,10 @@ test('navigation discards stale editor work without blocking a fresh editor', { 
   for (const { stage, error } of [{ stage: 'lookup' }, { stage: 'decode' }, { stage: 'lookup', error: '원본 조회에 실패했어요.' }]) {
     const before = await page.evaluate((stage) => {
       const work = window.editorWork;
+      const toastNode = document.querySelector('#toast');
+      toastNode.textContent = '';
       work.delayNext = { key: 'stale', stage };
-      return { decodes: work.decodes, dialogs: work.dialogs, toast: document.querySelector('#toast').textContent };
+      return { decodes: work.decodes, dialogs: work.dialogs, toast: toastNode.textContent };
     }, stage);
     await editButton.click();
     await page.waitForFunction(() => window.editorWork.pending.has('stale'));
