@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { launchChromium } from './launch-chromium.js';
+import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractText, getDocumentProxy } from 'unpdf';
-import { preview } from 'vite';
+import { preview } from './test-vite.js';
 import { formatPdfFontWarning } from '../src/actions.js';
 
 test('formatPdfFontWarning formats clear Korean guidance with searchable scope and TXT alternative', () => {
@@ -60,7 +59,7 @@ async function downloadExport(page, dialog, matcher) {
   const downloadPromise = page.waitForEvent('download');
   await dialog.locator('.export-ready a[download]').click();
   const download = await downloadPromise;
-  return await readFile(await download.path());
+  return downloadBytes(download);
 }
 
 test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupported characters, and does not treat spaces between them as searchable text', async () => {

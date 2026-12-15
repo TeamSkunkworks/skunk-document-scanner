@@ -43,6 +43,7 @@ npm ci          # 의존성 설치
 npm run dev     # 개발 서버 실행
 npm run build   # 프로덕션 빌드 (dist/ 및 dist/sw.js 생성)
 npm test        # 빌드 후 전체 테스트 실행
+npm run test:unit  # 브라우저를 사용하지 않는 단위 테스트만 실행
 ```
 
 - 새 체크아웃이나 코드 변경 후에는 `npm test`로 현재 코드를 빌드하고 전체 테스트를 실행합니다.

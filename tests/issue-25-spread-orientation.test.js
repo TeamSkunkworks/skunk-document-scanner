@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchChromium } from './launch-chromium.js';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 
 async function startHarness(t) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-spread-orientation-'));

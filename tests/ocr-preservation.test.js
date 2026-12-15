@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { launchChromium } from './launch-chromium.js';
+import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractText, extractTextItems, getDocumentProxy } from 'unpdf';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr } from '../src/actions.js';
 
 test('isEditedOcr and applyOcrPatch distinguish legacy/new edited OCR from automatic OCR', () => {
@@ -140,7 +140,7 @@ async function downloadExport(page, dialog, format) {
   const link = dialog.getByRole('link', { name: '파일 저장' });
   await link.waitFor({ timeout: 5000 });
   const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
-  return { name: file.suggestedFilename(), bytes: await readFile(await file.path()) };
+  return { name: file.suggestedFilename(), bytes: await downloadBytes(file) };
 }
 
 function isAllowedRequestUrl(url, origin) {

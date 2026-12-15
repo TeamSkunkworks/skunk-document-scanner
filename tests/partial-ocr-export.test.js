@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path, { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
-import { launchChromium } from './launch-chromium.js';
+import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractText, getDocumentProxy } from 'unpdf';
-import { build, preview } from 'vite';
+import { loadBuiltChunk, preview } from './test-vite.js';
 import { describeExportFormats, formatPageRanges, summarizeExportOcr } from '../src/actions.js';
 
 function makePage(id, text) {
@@ -98,62 +93,52 @@ test('describeExportFormats distinguishes total vs recognized pages across none,
   assert.equal(reordered.txt, '4장 중 2장 (1, 3페이지)');
 });
 
-test('formatTxtExport preserves first-line indentation and numbered page boundaries while omitting whitespace-only pages', async () => {
-  const tmpDir = await mkdtemp(join(tmpdir(), 'partial-txt-'));
-  try {
-    await build({
-      build: { outDir: tmpDir, emptyOutDir: true },
-      logLevel: 'silent',
-    });
-    const assetsDir = path.join(tmpDir, 'assets');
-    const outputFile = readdirSync(assetsDir).find((name) => /^output-.*\.js$/.test(name));
-    assert.ok(outputFile, 'Expected built output-*.js in temp build assets');
-    const mod = await import(pathToFileURL(path.join(assetsDir, outputFile)).href);
-    const exportDocument = mod.exportDocument ?? Object.values(mod).find((fn) => typeof fn === 'function' && fn.length === 2);
-    assert.ok(exportDocument, 'Expected exportDocument export');
+test('formatTxtExport preserves first-line indentation and numbered page boundaries while omitting whitespace-only pages', async (t) => {
+  const chunkUrl = await loadBuiltChunk(t, /^output-.*\.js$/);
+  assert.ok(chunkUrl, 'Expected built output-*.js in dist assets');
+  const mod = await import(chunkUrl);
+  const exportDocument = mod.exportDocument ?? Object.values(mod).find((fn) => typeof fn === 'function' && fn.length === 2);
+  assert.ok(exportDocument, 'Expected exportDocument export');
 
-    const single = await exportDocument({ title: '단일', pages: [makePage('p1', ' \t\r\n\n \t한 장 본문 \t\n')] }, 'txt');
-    assert.equal(await single.blob.text(), ' \t한 장 본문');
+  const single = await exportDocument({ title: '단일', pages: [makePage('p1', ' \t\r\n\n \t한 장 본문 \t\n')] }, 'txt');
+  assert.equal(await single.blob.text(), ' \t한 장 본문');
 
-    const multiSingleRecognized = await exportDocument({
-      title: '일부',
-      pages: [
-        makePage('p1', ''),
-        makePage('p2', '둘째 장만 인식됨'),
-        makePage('p3', ''),
-      ],
-    }, 'txt');
-    assert.equal(await multiSingleRecognized.blob.text(), '[2페이지]\n둘째 장만 인식됨');
+  const multiSingleRecognized = await exportDocument({
+    title: '일부',
+    pages: [
+      makePage('p1', ''),
+      makePage('p2', '둘째 장만 인식됨'),
+      makePage('p3', ''),
+    ],
+  }, 'txt');
+  assert.equal(await multiSingleRecognized.blob.text(), '[2페이지]\n둘째 장만 인식됨');
 
-    const multiPartial = await exportDocument({
-      title: '부분',
-      pages: [
-        makePage('p1', ''),
-        makePage('p2', '\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n'),
-        makePage('p3', ' \t\r\n\t '),
-        makePage('p4', ''),
-        makePage('p5', ''),
-        makePage('p6', ''),
-        makePage('p7', ''),
-        makePage('p8', '  여덟째 장 내용'),
-      ],
-    }, 'txt');
-    assert.equal(
-      await multiPartial.blob.text(),
-      '[2페이지]\n\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n\n[8페이지]\n  여덟째 장 내용',
-    );
+  const multiPartial = await exportDocument({
+    title: '부분',
+    pages: [
+      makePage('p1', ''),
+      makePage('p2', '\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n'),
+      makePage('p3', ' \t\r\n\t '),
+      makePage('p4', ''),
+      makePage('p5', ''),
+      makePage('p6', ''),
+      makePage('p7', ''),
+      makePage('p8', '  여덟째 장 내용'),
+    ],
+  }, 'txt');
+  assert.equal(
+    await multiPartial.blob.text(),
+    '[2페이지]\n\t둘째 장 첫 줄\n\n둘째 장 둘째 단락\n\n[8페이지]\n  여덟째 장 내용',
+  );
 
-    await assert.rejects(
-      exportDocument({ title: '빈 문서', pages: [makePage('p1', ' \t\n\t ')] }, 'txt'),
-      /내보낼 텍스트가 없습니다/,
-    );
-    await assert.rejects(
-      exportDocument({ title: '빈 문서', pages: [makePage('p1', ''), makePage('p2', ' \t\r\n ')] }, 'txt'),
-      /내보낼 텍스트가 없습니다/,
-    );
-  } finally {
-    await rm(tmpDir, { recursive: true, force: true });
-  }
+  await assert.rejects(
+    exportDocument({ title: '빈 문서', pages: [makePage('p1', ' \t\n\t ')] }, 'txt'),
+    /내보낼 텍스트가 없습니다/,
+  );
+  await assert.rejects(
+    exportDocument({ title: '빈 문서', pages: [makePage('p1', ''), makePage('p2', ' \t\r\n ')] }, 'txt'),
+    /내보낼 텍스트가 없습니다/,
+  );
 });
 
 async function createBlankImages(browser) {
@@ -188,7 +173,7 @@ async function downloadExport(page, dialog, matcher) {
   const downloadPromise = page.waitForEvent('download');
   await dialog.locator('.export-ready a[download]').click();
   const download = await downloadPromise;
-  return await readFile(await download.path());
+  return downloadBytes(download);
 }
 
 test('partial OCR export dialog and PDF/TXT outputs stay consistent across empty middle pages and reordering', async () => {

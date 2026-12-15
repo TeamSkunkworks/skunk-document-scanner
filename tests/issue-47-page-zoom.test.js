@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { clampZoom, clampedPan, formatZoom, maxPanOffset, nextZoom } from '../src/zoom.js';
 
 function isAllowedRequestUrl(url, origin) {

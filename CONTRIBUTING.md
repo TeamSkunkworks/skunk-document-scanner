@@ -15,9 +15,10 @@ AI 코딩 에이전트를 사용해 작업하는 경우 [`AGENTS.md`](AGENTS.md)
 npm ci
 npm run dev     # 로컬 개발 서버
 npm test        # 빌드 후 전체 테스트 실행
+npm run test:unit  # 브라우저를 사용하지 않는 단위 테스트만 실행
 ```
 
-현재 코드의 `dist/`를 이미 생성했다면 `npm run test:built`로 다시 빌드하지 않고 전체 테스트를 실행할 수 있습니다. CI에서는 빌드 실패와 테스트 실패를 구분할 수 있도록 `npm run build`와 `npm run test:built`를 별도 단계로 실행합니다.
+현재 코드의 `dist/`를 이미 생성했다면 `npm run test:built`로 다시 빌드하지 않고 전체 테스트를 실행할 수 있습니다. CI에서는 빌드 실패와 테스트 실패를 구분할 수 있도록 `npm run build`와 `npm run test:built`를 별도 단계로 실행합니다. `test:built`는 공용 정적 서버와 공용 Chromium을 재사용하며, 개별 테스트 파일 단독 실행 시에는 기존처럼 로컬 서버·브라우저로 대체됩니다. 일부 단위 테스트(`sw.test.js` 등)는 빌드된 `dist/`가 필요합니다.
 
 개별 파일을 실행하려면 `node --test tests/scanner.test.js`처럼 파일 경로를 지정하세요. E2E/서비스 워커 테스트는 빌드된 `dist/`를 사용하므로, 이러한 테스트를 개별 실행할 때는 먼저 `npm run build`를 실행하세요.
 

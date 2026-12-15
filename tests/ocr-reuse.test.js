@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
-import path from 'node:path';
-import { build } from 'vite';
+import { loadBuiltChunk } from './test-vite.js';
 
 const workers = [];
 let nextWorkerShouldFailRecognize = false;
@@ -38,20 +34,9 @@ globalThis.fetch = async () => ({
   arrayBuffer: async () => new ArrayBuffer(8),
 });
 
-const tmpDir = mkdtempSync(path.join(tmpdir(), 'ocr-reuse-'));
-test.after(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
-});
-
-await build({
-  build: { outDir: tmpDir, emptyOutDir: true },
-  logLevel: 'silent',
-});
-
-const assetsDir = path.join(tmpDir, 'assets');
-const outputFile = readdirSync(assetsDir).find((name) => /^output-.*\.js$/.test(name));
-assert.ok(outputFile, 'Expected built output-*.js in temp build assets');
-const mod = await import(pathToFileURL(path.join(assetsDir, outputFile)).href);
+const chunkUrl = await loadBuiltChunk(test, /^output-.*\.js$/);
+assert.ok(chunkUrl, 'Expected built output-*.js in dist assets');
+const mod = await import(chunkUrl);
 const recognizePages = mod.recognizePages ?? Object.values(mod).find((fn) => typeof fn === 'function' && fn.length === 4);
 assert.ok(recognizePages, 'Expected recognizePages export');
 
