@@ -141,8 +141,8 @@ export function handoffDialogFocus(dialog, source) {
 
 let politeAnnouncer = null;
 let assertiveAnnouncer = null;
-let politeAnnouncerSerial = 0;
-let assertiveAnnouncerSerial = 0;
+const announcementStates = new WeakMap();
+const repeatInterval = 1000;
 
 function announcerRegion(assertive) {
   if (typeof document === 'undefined') return null;
@@ -161,18 +161,19 @@ function announcerRegion(assertive) {
 }
 
 function writeAnnouncer(region, text) {
-  const assertive = region === assertiveAnnouncer;
-  if (assertive) assertiveAnnouncerSerial += 1;
-  else politeAnnouncerSerial += 1;
-  const serial = assertive ? assertiveAnnouncerSerial : politeAnnouncerSerial;
-  if (region.textContent === text) {
+  const previous = announcementStates.get(region);
+  const now = Date.now();
+  if (previous?.text === text) {
+    if (now < previous.repeatAfter) return;
+    previous.repeatAfter = now + repeatInterval;
     region.textContent = '';
-    setTimeout(() => {
-      const currentSerial = assertive ? assertiveAnnouncerSerial : politeAnnouncerSerial;
-      if (serial === currentSerial && region.isConnected) region.textContent = text;
+    previous.timer = setTimeout(() => {
+      if (region.isConnected) region.textContent = text;
     }, 60);
     return;
   }
+  clearTimeout(previous?.timer);
+  announcementStates.set(region, { text, repeatAfter: now });
   region.textContent = text;
 }
 
