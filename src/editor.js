@@ -40,6 +40,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
   let autoSplit;
+  const bookKeys = ['split', 'spreadTurns', 'straighten'];
+  let bookDraft;
   const renderCache = createRenderCache();
   let previewGeneration = 0;
 
@@ -72,6 +74,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
+  const straightenInput = dialog.querySelector('[data-straighten]');
   const bookControls = dialog.querySelector('[data-book-controls]');
   const modeNote = dialog.querySelector('[data-mode-note]');
   const modeConfirm = dialog.querySelector('[data-mode-confirm]');
@@ -179,16 +182,31 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       settings.mode = nextMode;
       autoSplit = undefined;
       if (nextMode === 'book') {
-        settings.split ??= null;
-        settings.spreadTurns ??= 0;
-        settings.straighten ??= true;
+        if (bookDraft) {
+          for (const key of bookKeys) {
+            if (Object.hasOwn(bookDraft.settings, key)) settings[key] = bookDraft.settings[key];
+            else delete settings[key];
+          }
+          const { erasures } = settings;
+          if (erasures.length === bookDraft.documentErasures.length
+            && erasures.every((spot, index) => spot === bookDraft.documentErasures[index])) {
+            settings.erasures = bookDraft.settings.erasures;
+            legacyChecked = false;
+          }
+        } else {
+          settings.split ??= null;
+          settings.spreadTurns ??= 0;
+          settings.straighten ??= true;
+        }
         settings.erasures = rebindSpreadErasures(pixels, settings);
+        straightenInput.checked = Boolean(settings.straighten);
       } else {
-        for (const key of ['split', 'spreadTurns', 'straighten']) {
+        for (const key of bookKeys) {
           if (Object.hasOwn(initialSettings, key)) settings[key] = initialSettings[key];
           else delete settings[key];
         }
         settings.erasures = settings.erasures.map((spot) => (spot ? { ...spot, side: 0 } : spot));
+        bookDraft = { settings: settingsSnapshot, documentErasures: settings.erasures.slice() };
         activeSide = 0;
       }
     } catch (error) {
