@@ -290,6 +290,46 @@ function storedSummary(summary) {
   return stored;
 }
 
+function sameIdSequence(first, second) {
+  return first.length === second.length && first.every((value, index) => value === second[index]);
+}
+
+function sameIdSet(first, second) {
+  if (first.length !== second.length || new Set(first).size !== first.length) return false;
+  const secondSet = new Set(second);
+  return first.every((value) => secondSet.has(value));
+}
+
+function storedLayout(main, tail) {
+  return {
+    inlineIds: Array.isArray(main?.pages) ? main.pages.map((page) => page.id) : [],
+    legacyIds: Array.isArray(tail?.pageIds) ? [...tail.pageIds] : [],
+    orderCount: Number.isInteger(tail?.count) ? tail.count : 0,
+  };
+}
+
+function refreshedSummary(current, { title, updatedAt, revision, pages, rebuildCover = false }) {
+  const { ocrTexts, ocrPages } = collectOcrPages(pages);
+  const summary = { ...current, title, updatedAt, revision, pageCount: pages.length };
+  if (Array.isArray(current?.ocrPages)) {
+    summary.ocrPages = ocrPages;
+    summary.ocrTexts = ocrTexts;
+  } else {
+    summary.ocrTexts = ocrTexts;
+    delete summary.ocrPages;
+  }
+  if (rebuildCover) {
+    if (pages[0]?.thumbnail) {
+      summary.coverThumbnail = pages[0].thumbnail;
+      delete summary.cover;
+    } else {
+      summary.cover = pages[0]?.image ?? null;
+      delete summary.coverThumbnail;
+    }
+  }
+  return storedSummary(summary);
+}
+
 export async function openLibrary({ onBlocked, onChange } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
@@ -384,7 +424,7 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
         : doc.pages;
       const revision = summary?.revision ?? tail?.revision ?? doc.revision ?? 0;
       const updatedAt = Math.max(doc.updatedAt ?? 0, tail?.updatedAt ?? 0, summary?.updatedAt ?? 0);
-      return { ...doc, pages, updatedAt, revision };
+      return { ...doc, title: summary?.title ?? doc.title, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
     async save(doc, { source, sources = [], removedSources = [] } = {}) {
@@ -497,6 +537,217 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
+    },
+    async renameDocument(doc, title, updatedAt = Date.now()) {
+      const nextRevision = (doc.revision ?? 0) + 1;
+      let summary;
+      await write(['documents', 'summaries'], doc, (tx, current, fail) => {
+        const docs = tx.objectStore('documents');
+        const mainReq = docs.get(doc.id);
+        mainReq.onerror = () => fail(mainReq.error);
+        mainReq.onsuccess = () => {
+          try {
+            if (!current) {
+              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            }
+            summary = storedSummary({ ...current, title, updatedAt, revision: nextRevision });
+            tx.objectStore('summaries').put(summary);
+            if (mainReq.result) docs.put({ ...mainReq.result, title, updatedAt, revision: nextRevision });
+          } catch (error) {
+            fail(error);
+          }
+        };
+      });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
+      return { doc: { ...doc, title, updatedAt, revision: nextRevision }, summary };
+    },
+    async updatePageTexts(doc, pages, updatedAt = Date.now()) {
+      if (!Array.isArray(doc.pages) || !Array.isArray(pages)) {
+        throw new Error('문서를 불러온 뒤 다시 시도해 주세요. 기존 문서는 그대로 있어요.');
+      }
+      const indexById = new Map(doc.pages.map((page, index) => [page.id, index]));
+      const updatedById = new Map();
+      for (const page of pages) {
+        if (!page || !indexById.has(page.id) || updatedById.has(page.id)) {
+          throw new Error('페이지를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+        }
+        updatedById.set(page.id, page);
+      }
+      if (updatedById.size === 0) {
+        throw new Error('바꾸려는 페이지가 없어요. 기존 문서는 그대로 있어요.');
+      }
+      const orderedPages = doc.pages.map((page) => updatedById.get(page.id) ?? page);
+      const nextRevision = (doc.revision ?? 0) + 1;
+      let summary;
+      await write(['documents', 'summaries'], doc, (tx, current, fail) => {
+        const docs = tx.objectStore('documents');
+        let mainRecord;
+        let tailRecord;
+        let remaining = 2;
+        const apply = () => {
+          try {
+            if (!current) {
+              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            }
+            const layout = storedLayout(mainRecord, tailRecord);
+            const prefixLength = layout.inlineIds.length + layout.legacyIds.length;
+            const storedCount = prefixLength + layout.orderCount;
+            const prefixMatches = sameIdSequence(
+              [...layout.inlineIds, ...layout.legacyIds],
+              doc.pages.slice(0, prefixLength).map((page) => page.id),
+            );
+            if (storedCount !== doc.pages.length || !prefixMatches) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
+            let nextInline = null;
+            for (const page of updatedById.values()) {
+              const index = indexById.get(page.id);
+              if (index < layout.inlineIds.length) {
+                nextInline ??= [...mainRecord.pages];
+                nextInline[index] = page;
+              } else if (index < prefixLength) {
+                docs.put({ id: pageKey(doc.id, page.id), page });
+              } else {
+                docs.put({ id: orderKey(doc.id, index - prefixLength), page });
+              }
+            }
+            if (nextInline) {
+              docs.put({ ...mainRecord, pages: nextInline, updatedAt, revision: nextRevision });
+            } else if (mainRecord && layout.inlineIds.length === 0) {
+              docs.put({ ...mainRecord, updatedAt, revision: nextRevision });
+            }
+            summary = refreshedSummary(current, {
+              title: current.title ?? doc.title,
+              updatedAt,
+              revision: nextRevision,
+              pages: orderedPages,
+            });
+            tx.objectStore('summaries').put(summary);
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const finishRead = () => {
+          remaining -= 1;
+          if (remaining === 0) apply();
+        };
+        const mainReq = docs.get(doc.id);
+        mainReq.onerror = () => fail(mainReq.error);
+        mainReq.onsuccess = () => {
+          mainRecord = mainReq.result;
+          finishRead();
+        };
+        const tailReq = docs.get(tailKey(doc.id));
+        tailReq.onerror = () => fail(tailReq.error);
+        tailReq.onsuccess = () => {
+          tailRecord = tailReq.result;
+          finishRead();
+        };
+      });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
+      return { doc: { ...doc, pages: orderedPages, updatedAt, revision: nextRevision }, summary };
+    },
+    async reorderPages(doc, pageIds, updatedAt = Date.now()) {
+      if (!Array.isArray(doc.pages)
+        || !Array.isArray(pageIds)
+        || pageIds.length !== doc.pages.length
+        || !sameIdSet(pageIds, doc.pages.map((page) => page.id))) {
+        throw new Error('페이지 순서를 바꿀 수 없어요. 기존 순서는 그대로 있어요.');
+      }
+      const pageById = new Map(doc.pages.map((page) => [page.id, page]));
+      const orderedPages = pageIds.map((pageId) => pageById.get(pageId));
+      const nextRevision = (doc.revision ?? 0) + 1;
+      let summary;
+      await write(['documents', 'summaries'], doc, (tx, current, fail) => {
+        const docs = tx.objectStore('documents');
+        let mainRecord;
+        let tailRecord;
+        let remaining = 2;
+        const apply = () => {
+          try {
+            if (!current) {
+              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            }
+            const layout = storedLayout(mainRecord, tailRecord);
+            const prefixLength = layout.inlineIds.length + layout.legacyIds.length;
+            const storedCount = prefixLength + layout.orderCount;
+            const prefixMatches = sameIdSequence(
+              [...layout.inlineIds, ...layout.legacyIds],
+              doc.pages.slice(0, prefixLength).map((page) => page.id),
+            );
+            if (storedCount !== doc.pages.length || !prefixMatches) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
+            const oldOrderIds = doc.pages.slice(prefixLength).map((page) => page.id);
+            const newInlineIds = pageIds.slice(0, layout.inlineIds.length);
+            const newLegacyIds = pageIds.slice(layout.inlineIds.length, prefixLength);
+            const newOrderIds = pageIds.slice(prefixLength);
+            if (sameIdSet(newInlineIds, layout.inlineIds) && sameIdSet(newLegacyIds, layout.legacyIds)) {
+              if (!sameIdSequence(newInlineIds, layout.inlineIds)) {
+                docs.put({
+                  ...mainRecord,
+                  pages: newInlineIds.map((pageId) => pageById.get(pageId)),
+                  updatedAt,
+                  revision: nextRevision,
+                });
+              }
+              if (!sameIdSequence(newLegacyIds, layout.legacyIds)) {
+                docs.put({ ...tailRecord, pageIds: newLegacyIds, updatedAt, revision: nextRevision });
+              }
+              newOrderIds.forEach((pageId, seq) => {
+                if (pageId !== oldOrderIds[seq]) docs.put({ id: orderKey(doc.id, seq), page: pageById.get(pageId) });
+              });
+            } else {
+              if (mainRecord) {
+                docs.put({ ...mainRecord, pages: [], updatedAt, revision: nextRevision });
+              } else {
+                docs.put({
+                  id: doc.id,
+                  title: doc.title,
+                  createdAt: doc.createdAt ?? updatedAt,
+                  updatedAt,
+                  revision: nextRevision,
+                  pages: [],
+                });
+              }
+              for (const pageId of layout.legacyIds) docs.delete(pageKey(doc.id, pageId));
+              docs.put({ id: tailKey(doc.id), count: orderedPages.length, updatedAt, revision: nextRevision });
+              orderedPages.forEach((page, seq) => {
+                if (seq < oldOrderIds.length && oldOrderIds[seq] === page.id) return;
+                docs.put({ id: orderKey(doc.id, seq), page });
+              });
+            }
+            summary = refreshedSummary(current, {
+              title: current.title ?? doc.title,
+              updatedAt,
+              revision: nextRevision,
+              pages: orderedPages,
+              rebuildCover: pageIds[0] !== doc.pages[0]?.id,
+            });
+            tx.objectStore('summaries').put(summary);
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const finishRead = () => {
+          remaining -= 1;
+          if (remaining === 0) apply();
+        };
+        const mainReq = docs.get(doc.id);
+        mainReq.onerror = () => fail(mainReq.error);
+        mainReq.onsuccess = () => {
+          mainRecord = mainReq.result;
+          finishRead();
+        };
+        const tailReq = docs.get(tailKey(doc.id));
+        tailReq.onerror = () => fail(tailReq.error);
+        tailReq.onsuccess = () => {
+          tailRecord = tailReq.result;
+          finishRead();
+        };
+      });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
+      return { doc: { ...doc, pages: orderedPages, updatedAt, revision: nextRevision }, summary };
     },
     async restore(entries) {
       for (const entry of entries ?? []) {
