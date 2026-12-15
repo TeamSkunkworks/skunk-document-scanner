@@ -11,6 +11,7 @@ test('the deploy gate runs before checkout and build for the same commit', () =>
   assert.ok(gateIndex >= 0);
   assert.ok(checkoutIndex > gateIndex);
   assert.ok(deploy.indexOf('- name: Build') > checkoutIndex);
+  assert.match(gate, /^\s+shell: bash\s*$/m);
   assert.match(gate, /gh run list/);
   assert.match(gate, /--repo "\$GITHUB_REPOSITORY"/);
   assert.match(gate, /--workflow ci\.yml/);

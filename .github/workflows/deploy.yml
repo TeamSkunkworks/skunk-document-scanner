@@ -21,6 +21,7 @@ jobs:
     steps:
       - name: Wait for PR Verification for this commit
         timeout-minutes: 35
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
