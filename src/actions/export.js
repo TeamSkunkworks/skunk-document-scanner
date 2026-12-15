@@ -233,6 +233,7 @@ export function openExport(doc, currentPage = null) {
       </section>
       <p class="inline-message" role="status" aria-busy="false"></p>
       <p class="export-progress" aria-live="off"></p>
+      <button type="button" class="button secondary export-cancel" data-export-cancel hidden>파일 만들기 중단</button>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
       <p class="share-status" role="status" aria-busy="false"></p>
@@ -254,9 +255,31 @@ export function openExport(doc, currentPage = null) {
   const summaryFiles = dialog.querySelector('[data-summary-files] span');
   const pdfResourceStatus = dialog.querySelector('[data-pdf-resource-status]');
   const preparePdfButton = dialog.querySelector('[data-prepare-pdf]');
+  const cancelExportButton = dialog.querySelector('[data-export-cancel]');
+  let activeExportController = null;
   let hasSearchableText = summary.recognized > 0;
   let pdfResourceState = 'checking';
   let pdfResourceRequest = 0;
+
+  function syncExportCancelButton() {
+    const running = Boolean(activeExportController);
+    cancelExportButton.hidden = !running;
+    cancelExportButton.disabled = !running || activeExportController.signal.aborted;
+  }
+
+  function abortActiveExport() {
+    if (!activeExportController || activeExportController.signal.aborted) return;
+    activeExportController.abort();
+    cancelExportButton.disabled = true;
+    status.textContent = '파일 만들기를 중단하는 중…';
+  }
+
+  cancelExportButton.addEventListener('click', abortActiveExport);
+  dialog.addEventListener('cancel', (event) => {
+    if (!activeExportController) return;
+    event.preventDefault();
+    abortActiveExport();
+  });
 
   function clearReady() {
     if (url) {
@@ -403,14 +426,25 @@ export function openExport(doc, currentPage = null) {
     const finishFocus = handoffDialogFocus(dialog, button);
     let focusTarget = button;
     let lastProgressBucket = -1;
+    const controller = new AbortController();
+    activeExportController = controller;
+    let cancelButtonFocused = false;
+    const handleCancelFocusIn = (event) => {
+      if (event.target !== cancelExportButton) cancelButtonFocused = false;
+    };
+    dialog.addEventListener('focusin', handleCancelFocusIn);
     clearReady();
     setBusy(dialog, true);
     syncSelectionUi();
+    syncExportCancelButton();
+    cancelExportButton.focus({ preventScroll: true });
+    cancelButtonFocused = document.activeElement === cancelExportButton;
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
     try {
       const { exportDocument } = await import('../output.js');
       if (!dialog.open) return;
+      if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
         if (!dialog.open) return;
         progress.textContent = `${completed}/${total}장`;
@@ -419,8 +453,9 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices });
+      }, { pageIndices: selectedIndices, signal: controller.signal });
       if (!dialog.open) return;
+      if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(blob);
       file = prepareShareFile(blob, filename);
       const canShare = Boolean(file && navigator.canShare?.({ files: [file] }));
@@ -438,13 +473,28 @@ export function openExport(doc, currentPage = null) {
       focusTarget = anchor;
     } catch (error) {
       if (!dialog.open) return;
-      console.error('Scan export failed:', error);
-      status.textContent = message(error, '파일을 만들지 못했어요.');
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        status.textContent = '파일 만들기를 중단했어요. 같은 페이지 범위와 순서로 다시 시도할 수 있어요.';
+      } else {
+        console.error('Scan export failed:', error);
+        status.textContent = message(error, '파일을 만들지 못했어요.');
+      }
     } finally {
+      dialog.removeEventListener('focusin', handleCancelFocusIn);
+      const focusWasCancelButton = cancelButtonFocused
+        && (document.activeElement === cancelExportButton || document.activeElement === document.body);
+      activeExportController = null;
+      syncExportCancelButton();
       progress.textContent = '';
       setBusy(dialog, false);
       syncSelectionUi();
-      finishFocus?.(focusTarget);
+      if (dialog.open && focusWasCancelButton) {
+        const nextFocus = focusTarget === anchor && !ready.hidden ? anchor : button;
+        if (nextFocus.disabled) finishFocus?.(focusTarget);
+        else nextFocus.focus({ preventScroll: true });
+      } else {
+        finishFocus?.(focusTarget);
+      }
     }
   });
   share.addEventListener('click', async () => {

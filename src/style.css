@@ -352,6 +352,7 @@ dialog::backdrop { background: #12251db0; }
 .format-icon.pdf { background: #f8e5e4; color: #8c3034; }
 .format-icon.jpg { background: #e2f0e2; color: #245638; }
 .format-icon.txt { background: #e7eaf9; color: #384d86; }
+.export-cancel { justify-self: start; }
 .export-ready { padding: 9px; border-radius: 9px; background: var(--soft); }
 .filename { margin-bottom: 8px; font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
 .confirmation { color: var(--muted); line-height: 1.55; font-size: 14px; overflow-wrap: anywhere; }

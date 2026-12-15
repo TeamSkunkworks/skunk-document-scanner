@@ -1,5 +1,5 @@
 import { safeName } from './filename.js';
-import { makePdf, yieldToPaint } from './output/pdf-export.js';
+import { makePdf, throwIfAborted, yieldToPaint } from './output/pdf-export.js';
 import { prepareJpgZip } from './output/zip-limits.js';
 
 export { releaseOcrWorker, recognizePages } from './output/ocr-engine.js';
@@ -42,6 +42,8 @@ function selectExportPages(doc, options = {}) {
 }
 
 export async function exportDocument(doc, format, onProgress, options = {}) {
+  const signal = options.signal;
+  throwIfAborted(signal);
   const { pages, pageNumbers } = selectExportPages(doc, options);
   const targetDoc = pages === doc.pages ? doc : { ...doc, pages };
   const basename = safeName(targetDoc.title);
@@ -55,16 +57,21 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
   }
   if (!targetDoc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress, pageNumbers);
+    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress, pageNumbers, { signal });
+    throwIfAborted(signal);
     return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
     if (targetDoc.pages.length === 1) {
+      throwIfAborted(signal);
       onProgress?.({ completed: 1, total: 1 });
+      throwIfAborted(signal);
       return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
     }
     const entryName = prepareJpgZip(targetDoc.pages, basename);
+    throwIfAborted(signal);
     const { Zip, ZipPassThrough } = await import('fflate');
+    throwIfAborted(signal);
     const chunks = [];
     let zipError;
     const archive = new Zip((error, data) => {
@@ -75,6 +82,7 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       if (data) chunks.push(new Blob([data]));
     });
     for (const [index, page] of targetDoc.pages.entries()) {
+      throwIfAborted(signal);
       const entry = new ZipPassThrough(entryName(index));
       archive.add(entry);
       if (page.image.size === 0) {
@@ -82,16 +90,22 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       } else {
         for (let offset = 0; offset < page.image.size; offset += JPG_ENTRY_CHUNK_BYTES) {
           const end = Math.min(page.image.size, offset + JPG_ENTRY_CHUNK_BYTES);
-          entry.push(new Uint8Array(await page.image.slice(offset, end).arrayBuffer()), end >= page.image.size);
+          const chunk = new Uint8Array(await page.image.slice(offset, end).arrayBuffer());
+          throwIfAborted(signal);
+          entry.push(chunk, end >= page.image.size);
           if (zipError) throw zipError;
         }
       }
       if (zipError) throw zipError;
+      throwIfAborted(signal);
       onProgress?.({ completed: index + 1, total: targetDoc.pages.length });
+      throwIfAborted(signal);
       if (index + 1 < targetDoc.pages.length) await yieldToPaint();
     }
+    throwIfAborted(signal);
     archive.end();
     if (zipError) throw zipError;
+    throwIfAborted(signal);
     return { blob: new Blob(chunks, { type: 'application/zip' }), filename: `${basename}.zip` };
   }
   throw new Error('지원하지 않는 내보내기 형식입니다.');
