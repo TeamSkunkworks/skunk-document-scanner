@@ -6,7 +6,7 @@ Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), sea
 
 - **Node.js**: `^20.19.0 || >=22.12.0` (see `package.json`)
 - **Browsers**: Modern Chromium-based, Firefox, and Safari browsers with Service Worker, IndexedDB, WebAssembly, and `MediaDevices` support.
-- **Automated PR Browser**: Pinned Playwright Chromium (`playwright-core`).
+- **Automated PR Browsers**: Pinned Playwright Chromium (`playwright-core`), plus Firefox/WebKit compat checks when those engines are installed; see `tests/issue-167-firefox-webkit-compat.test.js`. These automated checks do not replace real-device Safari/Android verification.
 
 ## Clean Checkout Setup & Verification
 
@@ -60,7 +60,7 @@ Open **새 스캔** (New Scan), choose **카메라 켜기** (Turn on camera), an
 
 ## Mobile PWA Release Checklist
 
-Automated PR checks cover the build, core engine, and Chromium-emulated flows. Before cutting a release, verify the following real-device platform contracts on iOS Safari and Android Chrome over HTTPS:
+Automated PR checks cover the build, core engine, and Chromium-emulated flows, plus lightweight Firefox and WebKit (`playwright-core`) checks for subpath start, photo import, library reopen, and basic offline start. Passing those automated engine checks does not confirm the real-device Safari/Android contracts below. Before cutting a release, verify the following real-device platform contracts on iOS Safari and Android Chrome over HTTPS:
 
 - [ ] **Home Screen Install**: Install the PWA from the browser prompt/share sheet (including subpath URLs) and launch in standalone mode.
 - [ ] **Camera Switching & Permission Recovery**: Grant/deny camera permission, recover from denied state, and confirm pages captured before and after switching between front and back cameras are saved in the same scan.
