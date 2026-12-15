@@ -421,6 +421,8 @@ test('E2E: cancel mid-run, unresponsive timeout, partial apply, and resume witho
     assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '보존될 텍스트');
 
     await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.locator('[data-ocr-discard-confirm]').waitFor({ state: 'visible' });
+    await dialog.locator('[data-ocr-discard-results]').click();
     await dialog.waitFor({ state: 'hidden' });
     await page.reload();
 

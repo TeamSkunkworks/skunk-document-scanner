@@ -5,6 +5,8 @@ export {
   mergePreservedOcr,
   preservedOcrWithoutLines,
   savedTextStatus,
+  unappliedOcrPages,
+  hasUnappliedOcrResults,
 } from './actions/ocr-state.js';
 
 export {

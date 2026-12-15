@@ -44,6 +44,15 @@ export function preservedOcrWithoutLines(preservedOcr) {
   return rest;
 }
 
+export function unappliedOcrPages(session) {
+  if (!session?.resultsByPageId || !Array.isArray(session?.pages)) return [];
+  return session.pages.filter((item) => session.resultsByPageId.has(item.id) && !session.appliedIds?.has(item.id));
+}
+
+export function hasUnappliedOcrResults(session) {
+  return unappliedOcrPages(session).length > 0;
+}
+
 export function savedTextStatus(placement, text, readyStatus) {
   if (!text.trim() || placement === 'full') return readyStatus;
   if (placement === 'partial') {
