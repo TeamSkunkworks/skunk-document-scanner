@@ -931,7 +931,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     });
   }
   function pickFiles(input) {
-    if (busy || activeFilePicker || ended || !dialog.open) return;
+    if (busy || ended || !dialog.open) return;
+    if (activeFilePicker && activeFilePicker !== input) return;
     activeFilePicker = input;
     stableFrames = 0;
     lastFrame = null;
