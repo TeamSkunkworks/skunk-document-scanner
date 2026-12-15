@@ -300,6 +300,17 @@ function sameIdSet(first, second) {
   return first.every((value) => secondSet.has(value));
 }
 
+export function pageIdsAfterMove(pages, pageId, position) {
+  if (!Number.isInteger(position) || position < 1 || position > pages.length) return null;
+  const from = pages.findIndex((page) => page.id === pageId);
+  const to = position - 1;
+  if (from < 0 || from === to) return null;
+  const ids = pages.map((page) => page.id);
+  ids.splice(from, 1);
+  ids.splice(to, 0, pageId);
+  return ids;
+}
+
 function storedLayout(main, tail) {
   return {
     inlineIds: Array.isArray(main?.pages) ? main.pages.map((page) => page.id) : [],
