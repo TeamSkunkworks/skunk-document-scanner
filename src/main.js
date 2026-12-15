@@ -1039,6 +1039,7 @@ app.addEventListener('click', async (event) => {
           libraryCards.delete(doc.id);
           dropLegacyOcrPages(doc.id);
           pruneLibraryUrls();
+          await storageUI.refreshStatus();
         },
         onSaved() { go(null, undefined, true, '[data-library-title]'); toast('문서를 삭제했어요.'); },
       }); break;
@@ -1062,12 +1063,13 @@ app.addEventListener('click', async (event) => {
               await refreshSummaries();
               activeDoc = latest;
               pageId = latest.pages[0]?.id;
-              return;
+            } else {
+              const built = build(latest);
+              await saveDoc(built.nextDoc, { removedSources: built.removedSources });
+              pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
             }
-            const built = build(latest);
-            await saveDoc(built.nextDoc, { removedSources: built.removedSources });
-            pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
           }
+          await storageUI.refreshStatus();
         }, onSaved() { saved('페이지를 삭제했어요.', focusPageRow); },
       }); break;
       case 'move-before':

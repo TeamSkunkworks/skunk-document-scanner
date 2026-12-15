@@ -84,6 +84,69 @@ test('import quota failure guidance matches in-dialog retry flow', () => {
   assert.match(guidance, /원본 사진 파일이 기기에 있으면 다시 선택해도 돼요/);
 });
 
+test('refreshes library usage and warnings after deleting pages and documents', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.addInitScript(() => {
+    window.estimatedUsage = 960;
+    Object.defineProperty(navigator.storage, 'estimate', {
+      value: async () => ({ usage: window.estimatedUsage, quota: 1000 }),
+    });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(origin);
+
+  const panel = page.locator('[data-storage-panel]');
+  const warning = panel.locator('.storage-warning');
+  const checkUsage = async (percent, nearFull) => {
+    await panel.getByText(new RegExp(`${percent}% 사용`)).waitFor();
+    await warning.waitFor({ state: nearFull ? 'visible' : 'hidden' });
+  };
+  await checkUsage(96, true);
+
+  const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const importer = page.getByRole('dialog', { name: '사진 가져오기' });
+  await importer.locator('input[type=file]').setInputFiles(['first.png', 'second.png'].map((name) => ({ name, mimeType: 'image/png', buffer: photo })));
+  await importer.getByRole('button', { name: '완료 · 2장' }).click();
+  await page.locator('.back-link').click();
+  await checkUsage(96, true);
+
+  const card = page.locator('.document-card-open');
+  const confirmDelete = (tab) => tab.getByRole('dialog').getByRole('button', { name: '삭제', exact: true }).click();
+  const pageDeleted = (tab) => tab.getByText('페이지를 삭제했어요.', { exact: true }).waitFor();
+  await card.click();
+  await page.locator('[data-action="delete-page"]').click();
+  await page.evaluate(() => { window.estimatedUsage = 700; });
+  await confirmDelete(page);
+  await pageDeleted(page);
+  await page.locator('.back-link').click();
+  await checkUsage(70, false);
+
+  await card.click();
+  await page.locator('[data-action="delete-page"]').click();
+  const other = await context.newPage();
+  other.setDefaultTimeout(7000);
+  await other.goto(page.url());
+  await other.locator('[data-action="delete-page"]').click();
+  await confirmDelete(other);
+  await pageDeleted(other);
+  await other.close();
+  await page.evaluate(() => { window.estimatedUsage = 950; });
+  await confirmDelete(page);
+  await pageDeleted(page);
+  await page.locator('.back-link').click();
+  await checkUsage(95, true);
+
+  await card.click();
+  await page.locator('[data-action="delete-doc"]').click();
+  await page.evaluate(() => { window.estimatedUsage = 600; });
+  await confirmDelete(page);
+  await card.waitFor({ state: 'hidden' });
+  await checkUsage(60, false);
+});
+
 test('clears stale storageMessage after navigating and after scan refresh', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext();
