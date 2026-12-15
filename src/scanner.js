@@ -871,7 +871,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         ? `${savedCount ? `${savedCount}장을 저장했어요. ` : ''}${failure}`
         : `${savedCount}장을 다시 저장했어요. 더 촬영하거나 완료를 누르세요.`);
     } finally {
+      const active = document.activeElement;
       lock(false);
+      if (!ended && dialog.open && (active === document.body || active === retryButton || active?.matches(':disabled'))) {
+        const target = pendingRetry.length && !retryButton.disabled ? retryButton : done;
+        if (!target.disabled) target.focus();
+      }
     }
   }
 
