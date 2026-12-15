@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { extractImages, extractText, getDocumentProxy } from 'unpdf';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { launchChromium } from './launch-chromium.js';
 
 const PAGE_COUNT = 12;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { preview } from 'vite';
+import { preview } from './test-vite.js';
 import { launchChromium } from './launch-chromium.js';
 
 test('startup retry repairs a corrupted precached entry without mixing releases or deleting documents', { timeout: 25_000 }, async (t) => {

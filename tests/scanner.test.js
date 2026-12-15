@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
-import { launchChromium } from './launch-chromium.js';
+import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractImages, extractText, extractTextItems, getDocumentProxy } from 'unpdf';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 
 async function videoFixture(path) {
   const width = 320;
@@ -118,7 +118,7 @@ async function download(page, dialog, format) {
     throw new Error(`${format}: ${status}`, { cause: error });
   }
   const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
-  return { name: file.suggestedFilename(), bytes: await readFile(await file.path()) };
+  return { name: file.suggestedFilename(), bytes: await downloadBytes(file) };
 }
 
 async function screenshot(page, name) {

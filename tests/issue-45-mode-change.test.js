@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from '../src/mode-change.js';
 
 function editedPage(id, sourceId, side, text, extra = {}) {

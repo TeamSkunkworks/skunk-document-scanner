@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
-import { build, preview } from 'vite';
-import { launchChromium } from './launch-chromium.js';
+import { build, preview } from './test-vite.js';
+import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { BACKUP_FORMAT, BACKUP_VERSION, createBackupBlob, parseBackupBlob } from '../src/backup.js';
 import { openLibrary } from '../src/store.js';
 
@@ -645,7 +645,7 @@ test('document backup restores offline into a new library and stays editable and
   await backupLink.waitFor();
   const [download] = await Promise.all([first.page.waitForEvent('download'), backupLink.click()]);
   assert.equal(download.suggestedFilename(), 'book-백업.zip');
-  const backupBytes = await readFile(await download.path());
+  const backupBytes = await downloadBytes(download);
   await dialog.getByRole('button', { name: '닫기' }).click();
 
   const backupEntries = entriesOfBytes(new Uint8Array(backupBytes));
@@ -672,7 +672,7 @@ test('document backup restores offline into a new library and stays editable and
   await libraryLink.waitFor();
   const [libraryDownload] = await Promise.all([first.page.waitForEvent('download'), libraryLink.click()]);
   assert.equal(libraryDownload.suggestedFilename(), '스컹크 스캔 전체 백업.zip');
-  const libraryBytes = await readFile(await libraryDownload.path());
+  const libraryBytes = await downloadBytes(libraryDownload);
   assert.equal(manifestOf(entriesOfBytes(new Uint8Array(libraryBytes))).documents.length, 1);
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
@@ -728,7 +728,7 @@ test('document backup restores offline into a new library and stays editable and
   const txtLink = dialog.getByRole('link', { name: '파일 저장' });
   await txtLink.waitFor();
   const [txtDownload] = await Promise.all([second.page.waitForEvent('download'), txtLink.click()]);
-  assert.equal((await readFile(await txtDownload.path())).toString('utf8'), '[1페이지]\n복원할 왼쪽 교정본\n\n[2페이지]\n복원할 오른쪽 교정본');
+  assert.equal((await downloadBytes(txtDownload)).toString('utf8'), '[1페이지]\n복원할 왼쪽 교정본\n\n[2페이지]\n복원할 오른쪽 교정본');
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
 

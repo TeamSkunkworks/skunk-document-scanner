@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { describeImportResult, describeSkippedImport, importFileKey, partitionImport, renderImportFailures } from '../src/scanner.js';
 
 function file(name, size, lastModified) {

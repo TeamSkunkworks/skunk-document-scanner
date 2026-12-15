@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
-import { build, preview } from 'vite';
+import { build, preview } from './test-vite.js';
 import { clampedPan, createPinchController, maxZoom, minZoom, pinchTransform } from '../src/zoom.js';
 
 test('pinchTransform scales by distance ratio, clamps to zoom bounds, and shifts by midpoint delta', () => {
