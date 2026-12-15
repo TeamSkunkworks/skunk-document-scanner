@@ -206,50 +206,30 @@ export function partitionImport(files, savedKeys, keyOf = importFileKey) {
   return { pending, skipped };
 }
 
-function importFailureIdentities(failure) {
-  const identities = [];
-  if (failure.key) identities.push(failure.key);
-  if (failure.file) identities.push(importFileKey(failure.file));
-  if (!identities.length) identities.push(`${failure.name}\0${failure.reason}`);
-  return identities;
-}
+export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedIdentities = []) {
+  const resolved = resolvedIdentities instanceof Set ? resolvedIdentities : new Set(resolvedIdentities);
+  const keysByFile = new Map();
+  const rememberKeys = (failures) => {
+    for (const { file, key } of failures) {
+      if (file && key) keysByFile.set(file, key);
+    }
+  };
+  rememberKeys(unresolved);
+  rememberKeys(batchFailures);
 
-export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedKeys = []) {
-  const resolved = new Set(resolvedKeys);
-  const merged = [];
-  const mergedIdentities = [];
-  const indexByIdentity = new Map();
-  const registerIdentities = (index, identities) => {
-    for (const identity of identities) indexByIdentity.set(identity, index);
-  };
-  const append = (failure) => {
-    const identities = importFailureIdentities(failure);
-    if (failure.key ? resolved.has(failure.key) : identities.some((identity) => resolved.has(identity))) return;
-    let targetIndex;
-    for (const identity of identities) {
-      const candidateIndex = indexByIdentity.get(identity);
-      if (candidateIndex === undefined) continue;
-      const candidate = merged[candidateIndex];
-      if (failure.key && candidate.key && failure.key !== candidate.key) continue;
-      targetIndex = candidateIndex;
-      break;
+  const merged = new Map();
+  const addFailures = (failures) => {
+    for (const failure of failures) {
+      const { file } = failure;
+      const key = failure.key ?? keysByFile.get(file);
+      if ((key && resolved.has(key)) || (file && resolved.has(file))) continue;
+      const identity = key ?? file ?? `${failure.name}\0${failure.reason}`;
+      merged.set(identity, key && !failure.key ? { ...failure, key } : failure);
     }
-    if (targetIndex !== undefined) {
-      for (const identity of mergedIdentities[targetIndex]) {
-        if (indexByIdentity.get(identity) === targetIndex) indexByIdentity.delete(identity);
-      }
-      merged[targetIndex] = failure;
-      mergedIdentities[targetIndex] = identities;
-      registerIdentities(targetIndex, identities);
-      return;
-    }
-    registerIdentities(merged.length, identities);
-    mergedIdentities.push(identities);
-    merged.push(failure);
   };
-  for (const failure of unresolved) append(failure);
-  for (const failure of batchFailures) append(failure);
-  return merged;
+  addFailures(unresolved);
+  addFailures(batchFailures);
+  return Array.from(merged.values());
 }
 
 export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
@@ -744,17 +724,17 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
-  function syncUnresolvedFailures(failed = [], resolvedKeys = []) {
-    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
+  function syncUnresolvedFailures(failed, resolvedIdentities) {
+    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedIdentities);
     failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
     retryFailed.hidden = unresolvedFailures.length === 0;
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false, resolvedKeys = [] }) {
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
-    syncUnresolvedFailures(failed, resolvedKeys);
+    syncUnresolvedFailures(failed, resolvedIdentities);
     say([summary, skip, quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
   }
 
@@ -763,7 +743,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (!chosen.length || busy) return;
     lock(true);
     const failed = [];
-    const resolvedKeys = new Set();
+    const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
     let quotaFailed = false;
@@ -801,11 +781,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       }
       const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
       for (const file of skipped) {
-        resolvedKeys.add(fileKeys.get(file));
-        resolvedKeys.add(importFileKey(file));
+        resolvedIdentities.add(fileKeys.get(file));
+        resolvedIdentities.add(file);
       }
       if (!pending.length && !failed.length) {
-        syncUnresolvedFailures([], resolvedKeys);
+        syncUnresolvedFailures([], resolvedIdentities);
         say([describeSkippedImport(skipped), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
         return;
       }
@@ -815,8 +795,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           const fileKey = fileKeys.get(file);
           const count = await append(file, { mode, fileKey });
           savedKeys.add(fileKey);
-          resolvedKeys.add(fileKey);
-          resolvedKeys.add(importFileKey(file));
+          resolvedIdentities.add(fileKey);
+          resolvedIdentities.add(file);
           noteSaved(count);
           pageCount += count;
           savedFiles += 1;
@@ -847,7 +827,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pageCount,
         skipped,
         quotaFailed,
-        resolvedKeys,
+        resolvedIdentities,
       });
     } finally {
       lock(false);

@@ -15,35 +15,40 @@ function countOccurrences(text, fragment) {
   return text.split(fragment).length - 1;
 }
 
-test('mergeImportFailures merges a metadata-only failure with a fingerprint failure for the same file', () => {
+test('mergeImportFailures replaces a failure for the exact same file and retains its known fingerprint', () => {
   const other = { name: 'other.png', reason: '저장 공간이 부족해요', file: fakeFile('other.png', 2, 20), key: 'sha256:other.png:bbb' };
-  const metadataOnly = { name: 'a.png', reason: '사진을 읽지 못했어요', file: fakeFile('a.png', 1, 10) };
-  const keyed = { name: 'a.png', reason: '저장 공간이 부족해 저장되지 않았어요', file: fakeFile('a.png', 1, 10), key: 'sha256:a.png:aaa', quota: true };
-  assert.deepEqual(mergeImportFailures([metadataOnly, other], [keyed]), [keyed, other]);
-  assert.deepEqual(mergeImportFailures([keyed, other], [metadataOnly]), [metadataOnly, other]);
+  const keyless = { name: 'a.png', reason: '사진을 읽지 못했어요', file: fakeFile('a.png', 1, 10) };
+  const keyed = { ...keyless, reason: '저장 공간이 부족해 저장되지 않았어요', key: 'sha256:a.png:aaa', quota: true };
+  assert.deepEqual(mergeImportFailures([keyless, other], [keyed]), [keyed, other]);
+  const retried = mergeImportFailures([keyed, other], [keyless]);
+  assert.deepEqual(retried, [{ ...keyless, key: keyed.key }, other]);
+  assert.deepEqual(mergeImportFailures(retried, [], [keyed.key]), [other]);
 });
 
-test('mergeImportFailures resolves keyed failures by fingerprint and metadata-only failures by metadata', () => {
-  const keyed = { name: 'a.png', reason: '저장 공간이 부족해요', file: fakeFile('a.png', 1, 10), key: 'sha256:a.png:aaa', quota: true };
-  const other = { name: 'other.png', reason: '저장 공간이 부족해요', file: fakeFile('other.png', 2, 20), key: 'sha256:other.png:bbb' };
-  assert.deepEqual(mergeImportFailures([keyed], [], [importFileKey(keyed.file)]), [keyed]);
-  assert.deepEqual(mergeImportFailures([keyed], [], [keyed.key]), []);
-  const metadataOnly = { name: 'a.png', reason: '사진을 읽지 못했어요', file: fakeFile('a.png', 1, 10) };
-  assert.deepEqual(mergeImportFailures([metadataOnly, other], [], [keyed.key, importFileKey(keyed.file)]), [other]);
+test('mergeImportFailures neither merges nor resolves distinct keyed and keyless files with matching metadata', () => {
+  const keyed = { name: 'a.png', reason: '저장 공간이 부족해요', file: new File(['a'], 'a.png', { lastModified: 10 }), key: 'sha256:a.png:aaa' };
+  const keyless = { name: 'a.png', reason: '사진을 읽지 못했어요', file: new File(['b'], 'a.png', { lastModified: 10 }) };
+  assert.equal(importFileKey(keyed.file), importFileKey(keyless.file));
+  assert.deepEqual(mergeImportFailures([keyless], [keyed]), [keyless, keyed]);
+  assert.deepEqual(mergeImportFailures([keyed], [keyless]), [keyed, keyless]);
+  const resolved = new Set([keyed.key, keyed.file]);
+  assert.deepEqual(mergeImportFailures([], [keyless], resolved), [keyless]);
+  assert.deepEqual(mergeImportFailures([keyless, keyed], [], resolved), [keyless]);
+  assert.deepEqual(mergeImportFailures([keyless], [], [keyless.file]), []);
 });
 
 test('mergeImportFailures keeps same-name failures with different fingerprints separate', () => {
   const first = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:aaa' };
   const second = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:bbb' };
   assert.deepEqual(mergeImportFailures([first], [second]), [first, second]);
-  assert.deepEqual(mergeImportFailures([first], [second], [first.key, importFileKey(first.file)]), [second]);
-  assert.deepEqual(mergeImportFailures([second], [first], [first.key, importFileKey(first.file)]), [second]);
+  assert.deepEqual(mergeImportFailures([first], [second], [first.key, first.file]), [second]);
+  assert.deepEqual(mergeImportFailures([second], [first], [first.key, first.file]), [second]);
 });
 
 test('mergeImportFailures does not resolve a different-fingerprint failure by another file metadata', () => {
   const saved = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:aaa' };
   const failed = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:bbb' };
-  const resolvedKeys = [saved.key, importFileKey(saved.file)];
+  const resolvedKeys = [saved.key, saved.file];
   assert.deepEqual(mergeImportFailures([], [failed], resolvedKeys), [failed]);
   assert.deepEqual(mergeImportFailures([failed], [], resolvedKeys), [failed]);
   assert.deepEqual(mergeImportFailures([saved], [], resolvedKeys), []);
@@ -98,7 +103,7 @@ async function dropFiles(page, validBytes, specs) {
     const raw = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
     const make = (spec) => spec.valid
       ? new File([raw], spec.name, { type: spec.type ?? 'image/png', lastModified: spec.lastModified })
-      : new File([spec.content ?? ''], spec.name, { type: spec.type ?? 'image/png', lastModified: spec.lastModified });
+      : new File([spec.matchSize ? new Uint8Array(raw.length) : spec.content ?? ''], spec.name, { type: spec.type ?? 'image/png', lastModified: spec.lastModified });
     const dataTransfer = new DataTransfer();
     for (const spec of picked) dataTransfer.items.add(make(spec));
     document.querySelector('.drop-zone').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
@@ -213,8 +218,11 @@ test('metadata-only failures survive a later success and retries that go through
   const failuresBox = dialog.locator('[data-import-failures]');
 
   await installFingerprintFailure(page, 'fp.png');
-  await dropFiles(page, validBytes, [{ name: 'note.txt', content: 'hello', type: 'text/plain', lastModified: 401 }]);
-  await waitForStatus(page, ['note.txt — 이미지 파일만 가져올 수 있어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
+  await dropFiles(page, validBytes, [
+    { name: 'note.txt', matchSize: true, type: 'text/plain', lastModified: 401 },
+    { name: 'note.txt', valid: true, lastModified: 401 },
+  ]);
+  await waitForStatus(page, ['파일 2개 중 1개', 'note.txt — 이미지 파일만 가져올 수 있어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
   await retry.waitFor({ state: 'visible' });
   assert.equal(countOccurrences(await failuresBox.textContent(), 'note.txt'), 1);
 
@@ -229,14 +237,14 @@ test('metadata-only failures survive a later success and retries that go through
   await retry.waitFor({ state: 'visible' });
   assert.equal(countOccurrences(await failuresBox.textContent(), 'note.txt'), 1);
   assert.equal(countOccurrences(await failuresBox.textContent(), 'fp.png'), 1);
-  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 2장');
 
   await retry.click();
   await waitForStatus(page, ['파일 2개를 저장하지 못했어요.', '아직 저장되지 않은 실패가 2개 남아 있어요.']);
   await retry.waitFor({ state: 'visible' });
   assert.equal(countOccurrences(await failuresBox.textContent(), 'note.txt'), 1);
   assert.equal(countOccurrences(await failuresBox.textContent(), 'fp.png'), 1);
-  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 2장');
 
   await setFingerprintFailure(page, false);
   await retry.click();
@@ -244,7 +252,7 @@ test('metadata-only failures survive a later success and retries that go through
   await retry.waitFor({ state: 'visible' });
   assert.equal(countOccurrences(await failuresBox.textContent(), 'note.txt'), 1);
   assert.equal(countOccurrences(await failuresBox.textContent(), 'fp.png'), 0);
-  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 2장');
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 3장');
 });
 
 test('a partial retry keeps the remaining failure and an all-skipped import removes a resolved failure', async (t) => {
@@ -286,21 +294,6 @@ test('a partial retry keeps the remaining failure and an all-skipped import remo
   assert.equal(countOccurrences(await failuresBox.textContent(), 'retry-b.png'), 1);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
 
-  await installFingerprintFailure(page, 'already.png');
-  await dropFiles(page, validBytes, [{ name: 'already.png', valid: true, lastModified: 501 }]);
-  await waitForStatus(page, ['already.png — 사진을 읽지 못했어요.', '아직 저장되지 않은 실패가 2개 남아 있어요.']);
-  await retry.waitFor({ state: 'visible' });
-  assert.equal(countOccurrences(await failuresBox.textContent(), 'already.png'), 1);
-  assert.equal(countOccurrences(await failuresBox.textContent(), 'retry-b.png'), 1);
-
-  await setFingerprintFailure(page, false);
-  await dropFiles(page, validBytes, [{ name: 'already.png', valid: true, lastModified: 501 }]);
-  await waitForStatus(page, ['이미 저장한 파일 1개(already.png)는 다시 추가하지 않았어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
-  await retry.waitFor({ state: 'visible' });
-  assert.equal(countOccurrences(await failuresBox.textContent(), 'already.png'), 0);
-  assert.equal(countOccurrences(await failuresBox.textContent(), 'retry-b.png'), 1);
-  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
-
   await stubBrokenDecodeAsValid(page, validBytes, ['retry-b.png']);
   await retry.click();
   await page.waitForFunction(() => {
@@ -308,6 +301,18 @@ test('a partial retry keeps the remaining failure and an all-skipped import remo
     const failures = document.querySelector('[data-import-failures]')?.textContent ?? '';
     return status.includes('파일 1개 중 1개') && failures === '';
   });
+  await retry.waitFor({ state: 'hidden' });
+  assert.equal(await failuresBox.textContent(), '');
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 2장');
+
+  await installFingerprintFailure(page, 'already.png');
+  await dropFiles(page, validBytes, [{ name: 'already.png', valid: true, lastModified: 501 }]);
+  await waitForStatus(page, ['already.png — 사진을 읽지 못했어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
+  await retry.waitFor({ state: 'visible' });
+
+  await setFingerprintFailure(page, false);
+  await retry.click();
+  await waitForStatus(page, '이미 저장한 파일 1개(already.png)는 다시 추가하지 않았어요.');
   await retry.waitFor({ state: 'hidden' });
   assert.equal(await failuresBox.textContent(), '');
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 2장');
