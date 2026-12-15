@@ -207,3 +207,95 @@ test('cancelling during hashing by keyboard writes no files and closing reports 
   assert.doesNotMatch(toast, /실패한 사진/);
   assert.equal(await page.locator('.page-row').count(), 0);
 });
+
+async function cancelSequentialSave(page, dialog) {
+  await holdNextCanvasBlob(page);
+  const buffer = await readFile(new URL('../public/scan-512.png', import.meta.url));
+  const selection = ['first.png', 'second.png', 'third.png'].map((name) => ({ name, mimeType: 'image/png', buffer }));
+  await dialog.locator('#scan-files').setInputFiles(selection);
+  await page.waitForFunction(() => typeof window.releaseCapture === 'function');
+  await dialog.getByRole('button', { name: '남은 파일 중단' }).waitFor();
+  await dialog.getByRole('button', { name: '남은 파일 중단' }).click();
+  await page.evaluate(() => window.releaseCapture());
+  await dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(2개\)/ }).waitFor();
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  return buffer;
+}
+
+test('cancelled files survive a later successful import and can still be resumed', { timeout: 60_000 }, async (t) => {
+  const { page, dialog } = await openImportScanner(t);
+  const buffer = await cancelSequentialSave(page, dialog);
+
+  await dialog.locator('#scan-files').setInputFiles([{ name: 'later.png', mimeType: 'image/png', buffer }]);
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  const resume = dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(2개\)/ });
+  await resume.waitFor();
+  const status = await dialog.locator('.scan-status').textContent();
+  assert.match(status, /파일 1개 중 1개를 저장했어요/);
+  assert.match(status, /남은 파일 2개는 중단해 아직 가져오지 않았어요/);
+
+  await resume.click();
+  await dialog.getByRole('button', { name: '완료 · 4장' }).waitFor();
+  assert.equal(await dialog.locator('[data-resume-cancelled]').isVisible(), false);
+
+  await dialog.locator('[data-done]').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 4);
+});
+
+test('reselecting a cancelled file removes only that file from the preserved queue', { timeout: 60_000 }, async (t) => {
+  const { page, dialog } = await openImportScanner(t);
+  const buffer = await cancelSequentialSave(page, dialog);
+
+  await dialog.locator('#scan-files').setInputFiles([{ name: 'second.png', mimeType: 'image/png', buffer }]);
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  await dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(1개\)/ }).waitFor();
+  const status = await dialog.locator('.scan-status').textContent();
+  assert.match(status, /남은 파일 1개는 중단해 아직 가져오지 않았어요/);
+
+  await dialog.locator('[data-done]').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 2);
+  await page.waitForFunction(() => document.querySelector('#toast')?.textContent.includes('중단해 가져오지 않은 사진'));
+  const toast = await page.locator('#toast').textContent();
+  assert.match(toast, /중단해 가져오지 않은 사진 1장은 보관함에 없어요\./);
+  assert.doesNotMatch(toast, /실패한 사진/);
+});
+
+test('cancelled files survive failing and retrying a later import', { timeout: 60_000 }, async (t) => {
+  const { page, dialog } = await openImportScanner(t);
+  const buffer = await cancelSequentialSave(page, dialog);
+
+  await dialog.locator('#scan-files').setInputFiles([{ name: 'broken-later.png', mimeType: 'image/png', buffer: Buffer.from('not-an-image-broken-later') }]);
+  await dialog.locator('[data-retry-failed]').waitFor({ state: 'visible' });
+  let status = await dialog.locator('.scan-status').textContent();
+  assert.match(status, /파일 1개를 저장하지 못했어요/);
+  assert.match(status, /남은 파일 2개는 중단해 아직 가져오지 않았어요/);
+  await dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(2개\)/ }).waitFor();
+
+  await page.evaluate(({ bytes, pickedNames }) => {
+    const raw = Uint8Array.from(atob(bytes), (character) => character.charCodeAt(0));
+    const valid = new File([raw], 'ok.png', { type: 'image/png', lastModified: 111 });
+    const original = window.createImageBitmap.bind(window);
+    window.createImageBitmap = async (blob, options) => {
+      if (pickedNames.includes(blob?.name)) return original(valid, options);
+      return original(blob, options);
+    };
+  }, { bytes: buffer.toString('base64'), pickedNames: ['broken-later.png'] });
+  await dialog.locator('[data-retry-failed]').click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  await dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(2개\)/ }).waitFor();
+  assert.equal(await dialog.locator('[data-retry-failed]').isVisible(), false);
+
+  await dialog.getByRole('button', { name: /중단한 파일 이어서 가져오기 \(2개\)/ }).click();
+  await dialog.getByRole('button', { name: '완료 · 4장' }).waitFor();
+  status = await dialog.locator('.scan-status').textContent();
+  assert.match(status, /파일 2개 중 2개를 저장했어요/);
+
+  await dialog.locator('[data-done]').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 4);
+});

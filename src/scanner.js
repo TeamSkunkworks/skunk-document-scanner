@@ -298,6 +298,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let stableFrames = 0;
   let pendingRetry = [];
   let cancelledFiles = [];
+  const cancelledFileKeys = new Map();
   let importInProgress = false;
   let importCancelRequested = false;
   let confirmingDiscard = false;
@@ -420,6 +421,32 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     resumeCancelled.hidden = !cancelledFiles.length;
     if (cancelledFiles.length) resumeCancelled.textContent = `중단한 파일 이어서 가져오기 (${cancelledFiles.length}개)`;
   };
+  function syncCancelledFiles(batchCancelledFiles, fileKeys, resolvedIdentities, failed) {
+    const resolved = new Set(resolvedIdentities);
+    for (const item of failed) {
+      resolved.add(item.file);
+      if (item.key) resolved.add(item.key);
+    }
+    cancelledFiles = cancelledFiles.filter((file) => {
+      const key = cancelledFileKeys.get(file);
+      if (resolved.has(file) || (key && resolved.has(key))) {
+        cancelledFileKeys.delete(file);
+        return false;
+      }
+      return true;
+    });
+    const preserved = [...cancelledFiles];
+    for (const file of batchCancelledFiles) {
+      const key = fileKeys.get(file);
+      const preservedFile = preserved.find((item) => item === file || (key && cancelledFileKeys.get(item) === key));
+      if (preservedFile) {
+        if (key && preservedFile === file) cancelledFileKeys.set(file, key);
+        continue;
+      }
+      cancelledFiles.push(file);
+      if (key) cancelledFileKeys.set(file, key);
+    }
+  }
   function requestImportCancel() {
     if (!importInProgress || importCancelRequested || ended) return;
     importCancelRequested = true;
@@ -772,12 +799,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     retryFailed.hidden = unresolvedFailures.length === 0;
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities, cancelledCount = 0 }) {
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities, cancelledCount = 0, outstandingCancelledCount = cancelledCount }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount, cancelledCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
     syncUnresolvedFailures(failed, resolvedIdentities);
-    say([summary, skip, describeCancelledImport(cancelledCount), quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
+    say([summary, skip, describeCancelledImport(outstandingCancelledCount), quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
@@ -786,7 +813,6 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     lock(true);
     importInProgress = true;
     importCancelRequested = false;
-    cancelledFiles = [];
     cancelImport.hidden = false;
     cancelImport.disabled = false;
     cancelImport.textContent = '남은 파일 중단';
@@ -841,8 +867,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       }
       if (importCancelRequested || ended) batchCancelledFiles = [...pending, ...unexaminedFiles];
       if (!pending.length && !failed.length && !batchCancelledFiles.length) {
+        syncCancelledFiles(batchCancelledFiles, fileKeys, resolvedIdentities, failed);
         syncUnresolvedFailures([], resolvedIdentities);
-        say([describeSkippedImport(skipped), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
+        say([describeSkippedImport(skipped), describeCancelledImport(cancelledFiles.length), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
         return;
       }
       if (!batchCancelledFiles.length) {
@@ -882,8 +909,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           }
         }
       }
+      syncCancelledFiles(batchCancelledFiles, fileKeys, resolvedIdentities, failed);
       if (batchCancelledFiles.length) {
-        cancelledFiles = batchCancelledFiles;
         const cancelledKeys = new Set(batchCancelledFiles.map((file) => fileKeys.get(file)).filter(Boolean));
         unresolvedFailures = unresolvedFailures.filter((item) => !batchCancelledFiles.includes(item.file) && !(item.key && cancelledKeys.has(item.key)));
       }
@@ -896,6 +923,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         quotaFailed,
         resolvedIdentities,
         cancelledCount: batchCancelledFiles.length,
+        outstandingCancelledCount: cancelledFiles.length,
       });
     } finally {
       const cancelWasFocused = document.activeElement === cancelImport;
@@ -1047,10 +1075,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   cancelImport.addEventListener('click', requestImportCancel);
   resumeCancelled.addEventListener('click', () => {
     if (busy || ended || !cancelledFiles.length) return;
-    const filesToResume = cancelledFiles;
-    cancelledFiles = [];
-    updateCancelledButton();
-    void bring(filesToResume, { restoreRetryFocus: true });
+    void bring([...cancelledFiles], { restoreRetryFocus: true });
   });
   dialog.addEventListener('cancel', (event) => {
     if (importInProgress) {
