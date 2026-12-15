@@ -23,10 +23,10 @@ test('mergeImportFailures merges a metadata-only failure with a fingerprint fail
   assert.deepEqual(mergeImportFailures([keyed, other], [metadataOnly]), [metadataOnly, other]);
 });
 
-test('mergeImportFailures resolves a failure by either its fingerprint or its file metadata', () => {
+test('mergeImportFailures resolves keyed failures by fingerprint and metadata-only failures by metadata', () => {
   const keyed = { name: 'a.png', reason: '저장 공간이 부족해요', file: fakeFile('a.png', 1, 10), key: 'sha256:a.png:aaa', quota: true };
   const other = { name: 'other.png', reason: '저장 공간이 부족해요', file: fakeFile('other.png', 2, 20), key: 'sha256:other.png:bbb' };
-  assert.deepEqual(mergeImportFailures([keyed], [], [importFileKey(keyed.file)]), []);
+  assert.deepEqual(mergeImportFailures([keyed], [], [importFileKey(keyed.file)]), [keyed]);
   assert.deepEqual(mergeImportFailures([keyed], [], [keyed.key]), []);
   const metadataOnly = { name: 'a.png', reason: '사진을 읽지 못했어요', file: fakeFile('a.png', 1, 10) };
   assert.deepEqual(mergeImportFailures([metadataOnly, other], [], [keyed.key, importFileKey(keyed.file)]), [other]);
@@ -36,6 +36,8 @@ test('mergeImportFailures keeps same-name failures with different fingerprints s
   const first = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:aaa' };
   const second = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:bbb' };
   assert.deepEqual(mergeImportFailures([first], [second]), [first, second]);
+  assert.deepEqual(mergeImportFailures([first], [second], [first.key, importFileKey(first.file)]), [second]);
+  assert.deepEqual(mergeImportFailures([second], [first], [first.key, importFileKey(first.file)]), [second]);
 });
 
 test('describeRemainingImportFailures announces the accumulated failure count only when failures remain', () => {

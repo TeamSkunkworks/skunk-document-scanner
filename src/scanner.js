@@ -224,7 +224,7 @@ export function mergeImportFailures(unresolved = [], batchFailures = [], resolve
   };
   const append = (failure) => {
     const identities = importFailureIdentities(failure);
-    if (identities.some((identity) => resolved.has(identity))) return;
+    if (failure.key ? resolved.has(failure.key) : identities.some((identity) => resolved.has(identity))) return;
     let targetIndex;
     for (const identity of identities) {
       const candidateIndex = indexByIdentity.get(identity);
