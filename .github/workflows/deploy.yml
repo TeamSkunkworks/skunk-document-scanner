@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, free-tier-amd-2]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -51,7 +51,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, free-tier-amd-2]
     needs: build
     steps:
       - name: Deploy to GitHub Pages
@@ -60,7 +60,7 @@ jobs:
 
   release:
     if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, free-tier-amd-2]
     needs: deploy
     permissions:
       contents: write
