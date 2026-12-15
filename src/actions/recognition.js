@@ -1,6 +1,6 @@
 import { dialogHeader, icon, message, openDialog, setBusy } from '../ui.js';
 import { alignEditedLines } from '../output/search-lines.js';
-import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedEditedOcr, savedTextStatus } from './ocr-state.js';
+import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, preservedEditedOcr, savedTextStatus, unappliedOcrPages } from './ocr-state.js';
 import {
   OCR_RESOURCE_LABELS,
   describeOcrResourceStatus,
@@ -55,6 +55,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
           <button type="button" class="button secondary" data-ocr-apply-partial hidden>완료한 결과 적용</button>
         </div>
       </div>
+      <div class="ocr-guard" data-ocr-discard-confirm hidden>
+        <p data-ocr-discard-message></p>
+        <div class="actions-row">
+          <button type="button" class="button danger" data-ocr-discard-results>결과 버리기</button>
+          <button type="button" class="button quiet" data-ocr-keep-results>결과 유지</button>
+        </div>
+      </div>
       <div class="ocr-guard" data-conflict-panel hidden>
         <p data-conflict-message></p>
         <div class="actions-row">
@@ -97,6 +104,11 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const recoverySummary = dialog.querySelector('[data-ocr-recovery-summary]');
   const resumeButton = dialog.querySelector('[data-ocr-resume]');
   const applyPartialButton = dialog.querySelector('[data-ocr-apply-partial]');
+  const discardPanel = dialog.querySelector('[data-ocr-discard-confirm]');
+  const discardMessage = dialog.querySelector('[data-ocr-discard-message]');
+  const discardResultsButton = dialog.querySelector('[data-ocr-discard-results]');
+  const keepResultsButton = dialog.querySelector('[data-ocr-keep-results]');
+  let pendingDiscardAction = null;
   const progress = dialog.querySelector('progress');
   const status = dialog.querySelector('.inline-message');
   const textarea = dialog.querySelector('textarea');
@@ -293,6 +305,44 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     syncRecoveryPanel();
   }
 
+  function clearDiscardConfirm() {
+    pendingDiscardAction = null;
+    discardPanel.hidden = true;
+    discardMessage.textContent = '';
+  }
+
+  function keepResultsStatus() {
+    if (!pendingSession) return '인식 결과를 유지했어요.';
+    const remainingCount = pendingSession.pages.filter((item) => !pendingSession.resultsByPageId.has(item.id)).length;
+    return remainingCount > 0
+      ? '인식 결과를 유지했어요. 완료한 결과를 적용하거나 남은 페이지를 이어서 인식할 수 있어요.'
+      : '인식 결과를 유지했어요. 완료한 결과를 적용할 수 있어요.';
+  }
+
+  function focusRecoveryAction() {
+    if (!applyPartialButton.hidden && !applyPartialButton.disabled) {
+      applyPartialButton.focus({ preventScroll: true });
+      return;
+    }
+    if (!resumeButton.hidden && !resumeButton.disabled) {
+      resumeButton.focus({ preventScroll: true });
+      return;
+    }
+    submitButton.focus({ preventScroll: true });
+  }
+
+  function showDiscardConfirm(action) {
+    const count = unappliedOcrPages(pendingSession).length;
+    if (count === 0) return false;
+    pendingDiscardAction = action;
+    clearConfirm();
+    discardMessage.textContent = `아직 적용하지 않은 인식 결과가 ${count}장 있어요. 적용하거나 이어서 인식하려면 결과 유지를 눌러 주세요. 버리면 이 결과는 사라져요.`;
+    discardResultsButton.textContent = action.discardLabel;
+    discardPanel.hidden = false;
+    keepResultsButton.focus({ preventScroll: true });
+    return true;
+  }
+
   function syncPreservedPanel() {
     const preserved = livePage?.preservedOcr;
     preservedPanel.hidden = !preserved;
@@ -439,6 +489,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const controller = new AbortController();
     activeController = controller;
     clearConfirm();
+    clearDiscardConfirm();
     recoveryPanel.hidden = true;
     beginBusyOperation();
     cancelOcrButton.focus({ preventScroll: true });
@@ -522,6 +573,26 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   async function runRecognition(skipEdited) {
     if (dialog.hasAttribute('aria-busy')) return;
+    if (hasUnappliedOcrResults(pendingSession)) {
+      clearConfirm();
+      showDiscardConfirm({
+        discardLabel: '버리고 새로 인식',
+        proceed: async () => {
+          clearRecovery();
+          await startRecognition(skipEdited);
+        },
+        cancel: () => {
+          status.textContent = keepResultsStatus();
+          focusRecoveryAction();
+        },
+      });
+      return;
+    }
+    await startRecognition(skipEdited);
+  }
+
+  async function startRecognition(skipEdited) {
+    if (dialog.hasAttribute('aria-busy')) return;
     if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
     clearConfirm();
     const language = form.elements.language.value;
@@ -569,6 +640,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const session = pendingSession;
     const unappliedPages = session.pages.filter((item) => session.resultsByPageId.has(item.id) && !session.appliedIds.has(item.id));
     if (!unappliedPages.length) return;
+    clearDiscardConfirm();
     beginBusyOperation();
     try {
       const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
@@ -608,17 +680,52 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     status.textContent = '문자 인식을 취소했어요.';
     submitButton.focus();
   });
-  form.elements.scope.addEventListener('change', () => {
-    clearConfirm();
-    clearRecovery();
+  discardResultsButton.addEventListener('click', () => {
+    const action = pendingDiscardAction;
+    clearDiscardConfirm();
+    void action?.proceed();
   });
-  form.elements.language.addEventListener('change', () => {
-    clearConfirm();
-    clearRecovery();
-    void refreshOcrResourceStatus();
+  keepResultsButton.addEventListener('click', () => {
+    const action = pendingDiscardAction;
+    clearDiscardConfirm();
+    if (action?.cancel) action.cancel();
+    else {
+      status.textContent = keepResultsStatus();
+      focusRecoveryAction();
+    }
   });
+  function handleSettingsChange(select) {
+    clearConfirm();
+    const isLanguage = select === form.elements.language;
+    if (!hasUnappliedOcrResults(pendingSession)) {
+      clearRecovery();
+      if (isLanguage) void refreshOcrResourceStatus();
+      return;
+    }
+    const session = pendingSession;
+    const newValue = select.value;
+    select.value = isLanguage ? session.language : session.scope;
+    showDiscardConfirm({
+      discardLabel: '버리고 설정 변경',
+      proceed: () => {
+        select.value = newValue;
+        clearRecovery();
+        status.textContent = '인식 결과를 버리고 설정을 변경했어요.';
+        if (isLanguage) void refreshOcrResourceStatus();
+        select.focus({ preventScroll: true });
+      },
+      cancel: () => {
+        status.textContent = keepResultsStatus();
+        if (isLanguage) void refreshOcrResourceStatus();
+        focusRecoveryAction();
+      },
+    });
+  }
+  form.elements.scope.addEventListener('change', (event) => handleSettingsChange(event.target));
+  form.elements.language.addEventListener('change', (event) => handleSettingsChange(event.target));
   textarea.addEventListener('input', () => {
     clearConfirm();
+    clearDiscardConfirm();
     sync();
   });
   dialog.addEventListener('cancel', (event) => {
@@ -627,13 +734,35 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       abortActiveRecognition();
       return;
     }
-    if (event.defaultPrevented || !hasDraft()) return;
+    if (event.defaultPrevented) return;
+    if (!discardPanel.hidden) {
+      event.preventDefault();
+      keepResultsButton.click();
+      return;
+    }
+    if (hasDraft()) {
+      event.preventDefault();
+      status.textContent = '닫으려면 수정한 텍스트를 저장하거나 수정을 취소해 주세요.';
+      textarea.focus();
+      return;
+    }
+    if (!hasUnappliedOcrResults(pendingSession)) return;
     event.preventDefault();
-    status.textContent = '닫으려면 수정한 텍스트를 저장하거나 수정을 취소해 주세요.';
-    textarea.focus();
+    showDiscardConfirm({
+      discardLabel: '버리고 닫기',
+      proceed: () => {
+        clearRecovery();
+        dialog.close();
+      },
+      cancel: () => {
+        status.textContent = keepResultsStatus();
+        focusRecoveryAction();
+      },
+    });
   });
   discard.addEventListener('click', () => {
     clearConfirm();
+    clearDiscardConfirm();
     textarea.value = savedText;
     status.textContent = '저장된 텍스트로 되돌렸어요.';
     sync();
