@@ -101,7 +101,9 @@ jobs:
   verify:
     runs-on: [self-hosted, windows]
     needs: deploy
-    timeout-minutes: 5
+    permissions:
+      contents: read
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -123,6 +125,7 @@ jobs:
         env:
           PAGE_URL: ${{ needs.deploy.outputs.page_url }}
           DIST_DIR: dist
+          # PAGES_AUTHORIZATION must be a full Authorization header value, e.g. Bearer <token>.
           PAGES_AUTHORIZATION: ${{ secrets.PAGES_AUTHORIZATION }}
         run: node scripts/verify-pages.js
 

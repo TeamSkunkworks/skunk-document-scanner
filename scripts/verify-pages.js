@@ -4,7 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 
 const javascriptTypes = ['text/javascript', 'application/javascript'];
 const maxAttempts = 6;
-const retryDelayMs = 10_000;
+const defaultRetryDelayMs = 10_000;
 const requestTimeoutMs = 10_000;
 
 function getPageUrl(value) {
@@ -23,6 +23,26 @@ function getPageUrl(value) {
 
 function revision(source) {
   return source.match(/^\s*const REVISION = "([^"\r\n]+)";/m)?.[1];
+}
+
+function releaseId(html) {
+  const markup = html.replace(/<!--[\s\S]*?-->/g, '');
+  for (const [, attributes] of markup.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attrs = new Map(
+      [...attributes.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]
+        .map(([, name, doubleQuoted, singleQuoted]) => [name.toLowerCase(), doubleQuoted ?? singleQuoted]),
+    );
+    if (attrs.get('name')?.toLowerCase() === 'skunk-release') return attrs.get('content') || undefined;
+  }
+}
+
+function errorDetail(error) {
+  const parts = [];
+  if (typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9]*$/.test(error.name)) parts.push(error.name);
+  const code = error?.cause?.code;
+  if (typeof code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(code)) parts.push(code);
+  else if (typeof code === 'number' && Number.isFinite(code)) parts.push(String(code));
+  return parts.join(' ');
 }
 
 function requiredAssets(html, pageUrl) {
@@ -64,8 +84,9 @@ async function request(url, label, types, headers, readBody = false) {
       cache: 'no-store',
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
-  } catch {
-    throw new Error(label + ' request failed. Check the Pages URL, network and request timeout.');
+  } catch (error) {
+    const detail = errorDetail(error);
+    throw new Error(label + ' request failed' + (detail ? ' (' + detail + ')' : '') + '. Check the Pages URL, network and request timeout.');
   }
 
   const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -81,8 +102,9 @@ async function request(url, label, types, headers, readBody = false) {
   if (readBody) {
     try {
       return await response.text();
-    } catch {
-      throw new Error(label + ' body could not be read. Check the Pages response and network.');
+    } catch (error) {
+      const detail = errorDetail(error);
+      throw new Error(label + ' body could not be read' + (detail ? ' (' + detail + ')' : '') + '. Check the Pages response and network.');
     }
   }
 }
@@ -93,6 +115,10 @@ async function verify() {
   const attempts = Number(process.env.PAGES_VERIFY_ATTEMPTS ?? maxAttempts);
   if (!Number.isInteger(attempts) || attempts < 1 || attempts > maxAttempts) {
     throw new Error('PAGES_VERIFY_ATTEMPTS must be an integer between 1 and ' + maxAttempts + '.');
+  }
+  const delayMs = Number(process.env.PAGES_VERIFY_DELAY_MS ?? defaultRetryDelayMs);
+  if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > defaultRetryDelayMs) {
+    throw new Error('PAGES_VERIFY_DELAY_MS must be an integer between 0 and ' + defaultRetryDelayMs + '.');
   }
 
   const headers = {};
@@ -109,6 +135,9 @@ async function verify() {
   });
   const localRevision = revision(localWorker);
   if (!localRevision) throw new Error('Local sw.js has no REVISION. Check the build artifact.');
+  const localRelease = releaseId(localHtml);
+  if (!localRelease) throw new Error('Local index.html has no skunk-release. Check the build artifact.');
+  if (localRelease !== localRevision) throw new Error('Local index.html release does not match sw.js REVISION. Check the build artifact.');
 
   const expectedAssets = requiredAssets(localHtml, pageUrl);
   const manifestUrl = new URL('manifest.webmanifest', pageUrl).href;
@@ -125,6 +154,9 @@ async function verify() {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const html = await request(pageUrl, 'Start HTML', ['text/html'], headers, true);
+      if (releaseId(html) !== localRelease) {
+        throw new Error('Start HTML release mismatch. Check Pages propagation and the deployed build artifact.');
+      }
       const actualAssets = requiredAssets(html, pageUrl);
       if (actualAssets.size !== expectedAssets.size ||
           [...expectedAssets].some(([url, type]) => actualAssets.get(url) !== type)) {
@@ -139,7 +171,7 @@ async function verify() {
       for (const [url, type] of actualAssets) {
         await request(url, type === 'manifest' ? 'manifest.webmanifest' : type + ' asset', mimeTypes[type], headers);
       }
-      console.log('Pages verified: start HTML, sw.js REVISION, JS/CSS and manifest.webmanifest.');
+      console.log('Pages verified: start HTML release, sw.js REVISION, JS/CSS and manifest.webmanifest.');
       return;
     } catch (error) {
       console.error('Pages check ' + attempt + '/' + attempts + ': ' + error.message);
@@ -147,7 +179,7 @@ async function verify() {
         process.exitCode = 1;
         return;
       }
-      await setTimeout(retryDelayMs);
+      await setTimeout(delayMs);
     }
   }
 }

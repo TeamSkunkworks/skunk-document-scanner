@@ -12,13 +12,14 @@ const run = promisify(execFile);
 const verifier = fileURLToPath(new URL('../scripts/verify-pages.js', import.meta.url));
 const subpath = '/scanner/';
 const html = [
+  '<meta name="skunk-release" content="current">',
   '<link rel="manifest" href="./manifest.webmanifest">',
   '<script type="module" src="./assets/index.js"></script>',
   '<link rel="stylesheet" href="./assets/index.css">',
 ].join('\n');
 const worker = 'const REVISION = "current";';
 
-async function servePages(t, override = {}) {
+async function servePages(t, override = {}, options = {}) {
   const distDir = await mkdtemp(join(tmpdir(), 'issue-158-pages-'));
   t.after(() => rm(distDir, { recursive: true, force: true }));
   await Promise.all([
@@ -35,8 +36,17 @@ async function servePages(t, override = {}) {
     ...override,
   };
   const requests = [];
+  let startHtmlRequests = 0;
   const server = createServer((req, res) => {
     requests.push(req.url);
+    if (req.url === subpath) {
+      startHtmlRequests += 1;
+      if (startHtmlRequests <= (options.transientHtmlFailures ?? 0)) {
+        res.writeHead(503, { 'Content-Type': 'text/plain' });
+        res.end('Unavailable');
+        return;
+      }
+    }
     const [status, mime, body] = responses[req.url] ?? [404, 'text/plain', 'Not found'];
     res.writeHead(status, { 'Content-Type': mime });
     res.end(body);
@@ -46,13 +56,14 @@ async function servePages(t, override = {}) {
 
   return {
     requests,
-    verify: () => run(process.execPath, [verifier], {
+    verify: (overrides = {}) => run(process.execPath, [verifier], {
       env: {
         ...process.env,
         PAGE_URL: 'http://127.0.0.1:' + server.address().port + subpath.slice(0, -1),
         DIST_DIR: distDir,
         PAGES_VERIFY_ATTEMPTS: '1',
         PAGES_AUTHORIZATION: '',
+        ...overrides,
       },
       timeout: 15_000,
     }),
@@ -96,4 +107,31 @@ test('fails when the start HTML references an asset outside the Pages subpath', 
   });
   await assert.rejects(verify, { code: 1, stderr: /JS reference is outside the Pages subpath/ });
   assert.deepEqual(requests, [subpath]);
+});
+
+test('fails when the start HTML has an old release', async (t) => {
+  const { verify, requests } = await servePages(t, {
+    [subpath]: [200, 'text/html; charset=utf-8', html.replace('content="current"', 'content="old"')],
+  });
+  await assert.rejects(verify, { code: 1, stderr: /Start HTML release mismatch/ });
+  assert.deepEqual(requests, [subpath]);
+});
+
+test('rejects PAGES_AUTHORIZATION over HTTP without sending requests', async (t) => {
+  const { verify, requests } = await servePages(t);
+  await assert.rejects(() => verify({ PAGES_AUTHORIZATION: 'Bearer secret-token' }), {
+    code: 1,
+    stderr: /PAGES_AUTHORIZATION requires an HTTPS PAGE_URL/,
+  });
+  assert.deepEqual(requests, []);
+});
+
+test('succeeds after a transient failure when the retry delay is injected', async (t) => {
+  const { verify, requests } = await servePages(t, {}, { transientHtmlFailures: 1 });
+  const { stdout } = await verify({ PAGES_VERIFY_ATTEMPTS: '2', PAGES_VERIFY_DELAY_MS: '0' });
+  assert.match(stdout, /Pages verified/);
+  assert.deepEqual(requests, [
+    subpath, subpath, subpath + 'sw.js', subpath + 'manifest.webmanifest',
+    subpath + 'assets/index.js', subpath + 'assets/index.css',
+  ]);
 });
