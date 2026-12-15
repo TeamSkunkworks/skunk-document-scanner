@@ -389,6 +389,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       refresh();
     },
   });
+  function cancelActiveCornerDragOnPointerDown(event) {
+    if (working || zoomPan.pinchActive('crop')) return;
+    if (!event.target.closest?.('[data-corner]')) return;
+    handleDragController?.cancelActiveDrag();
+  }
+  crop.addEventListener('pointerdown', cancelActiveCornerDragOnPointerDown, { capture: true });
   dialog.addEventListener('close', () => handleDragController?.clearActiveDrag(), { once: true });
 
   eraseTarget.addEventListener('keydown', (event) => {
