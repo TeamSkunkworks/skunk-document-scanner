@@ -98,10 +98,38 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
 
+  verify:
+    runs-on: [self-hosted, windows]
+    needs: deploy
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify deployed Pages
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+          DIST_DIR: dist
+          PAGES_AUTHORIZATION: ${{ secrets.PAGES_AUTHORIZATION }}
+        run: node scripts/verify-pages.js
+
   release:
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, windows]
-    needs: deploy
+    needs: [deploy, verify]
     permissions:
       contents: write
     steps:
