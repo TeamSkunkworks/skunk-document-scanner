@@ -778,17 +778,22 @@ function scan(doc, importOnly) {
     document.removeEventListener('keydown', noteExplicit, true);
     const closedExplicitly = explicitClose;
     explicitClose = false;
-    const { quota, other } = failureSummary;
+    const { quota, other, cancelled = 0 } = failureSummary;
+    const failurePending = quota + other;
     const failureReason = quota > 0 && other > 0
       ? ` 저장 공간 부족 ${quota}장, 그 외 원인 ${other}장이에요.`
       : '';
-    const failed = !pending ? '' : count
+    const failed = !failurePending ? '' : count
       ? quota && !other
-        ? `실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요.`
-        : `실패한 사진 ${pending}장은 보관함에 저장되지 않았어요.${failureReason}`
+        ? `실패한 사진 ${failurePending}장은 저장 공간이 부족해 보관함에 없어요.`
+        : `실패한 사진 ${failurePending}장은 보관함에 저장되지 않았어요.${failureReason}`
       : quota && !other
-        ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${pending}장이에요.`
-        : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${pending}장이에요.${failureReason}`;
+        ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.`
+        : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.${failureReason}`;
+    const cancelledText = !cancelled ? '' : count
+      ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
+      : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
+    const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
     if (count) {
       storageUI.clearMessage();
       const next = target;
@@ -798,10 +803,10 @@ function scan(doc, importOnly) {
       const success = preservedAsNew
         ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
         : `${count}장을 보관함에 저장했어요.`;
-      toast(failed ? `${success} ${failed}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
+      toast(notSaved ? `${success} ${notSaved}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
     } else if (pending) {
       if (!historyPop && !routeId()) render();
-      toast(`${failed} 이미 저장된 문서는 그대로 있어요.`);
+      toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
     }
     if (count) void storageUI.refreshStatus();
   } });
