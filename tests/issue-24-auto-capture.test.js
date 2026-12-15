@@ -150,8 +150,26 @@ test('sceneDifference distinguishes small number change and page replacement fro
         for (let y = 156; y < 372; y += 44) {
           ctx.fillRect(136 + shiftX, y + shiftY, 360, 8);
         }
-        ctx.font = 'bold 34px monospace';
-        ctx.fillText(kind === 'numberChanged' ? '02' : '01', 442 + shiftX, 108 + shiftY);
+        const drawDigit = (segments, x, y) => {
+          const w = 12;
+          const h = 20;
+          const t = 3;
+          const rects = {
+            top: [x, y, w, t],
+            upperLeft: [x, y, t, h / 2],
+            upperRight: [x + w - t, y, t, h / 2],
+            middle: [x, y + h / 2 - t / 2, w, t],
+            lowerLeft: [x, y + h / 2, t, h / 2],
+            lowerRight: [x + w - t, y + h / 2, t, h / 2],
+            bottom: [x, y + h - t, w, t],
+          };
+          for (const segment of segments) {
+            const [rx, ry, rw, rh] = rects[segment];
+            ctx.fillRect(rx, ry, rw, rh);
+          }
+        };
+        drawDigit(['top', 'upperLeft', 'upperRight', 'lowerLeft', 'lowerRight', 'bottom'], 444 + shiftX, 84 + shiftY);
+        drawDigit(kind === 'numberChanged' ? ['top', 'upperRight', 'middle', 'lowerLeft', 'bottom'] : ['upperRight', 'lowerRight'], 458 + shiftX, 84 + shiftY);
       }
       return detectDocument(canvas, 'document');
     }

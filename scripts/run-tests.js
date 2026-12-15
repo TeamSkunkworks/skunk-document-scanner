@@ -14,7 +14,7 @@ if (files.length === 0) {
   console.error('tests/에 실행할 .test.js 파일이 없습니다.');
   process.exitCode = 1;
 } else {
-  const { error, status } = spawnSync(process.execPath, ['--test', ...files.sort()], {
+  const { error, status } = spawnSync(process.execPath, ['--test', '--test-concurrency=4', ...files.sort()], {
     cwd: root,
     stdio: 'inherit',
   });

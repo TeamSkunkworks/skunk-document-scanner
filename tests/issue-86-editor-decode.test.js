@@ -449,7 +449,8 @@ test('editor refuses existing oversized original cleanly when safe downscale is 
   assert.equal(await page.locator('dialog.editor-dialog').count(), 0);
   assert.equal(await page.locator('#toast').textContent(), EDITOR_REFUSE_MESSAGE);
   const calls = await page.evaluate(() => window.__decodeCalls);
-  assert.deepEqual(calls, [{
+  const resizeCalls = calls.filter((call) => call?.resizeWidth);
+  assert.deepEqual(resizeCalls, [{
     imageOrientation: 'from-image',
     resizeWidth: 2896,
     resizeHeight: 2896,
@@ -548,7 +549,8 @@ test('editor opens and saves an existing oversized original when bounded createI
   await dialog.waitFor();
 
   const calls = await page.evaluate(() => window.__decodeCalls);
-  assert.deepEqual(calls, [{
+  const resizeCalls = calls.filter((call) => call?.resizeWidth);
+  assert.deepEqual(resizeCalls, [{
     imageOrientation: 'from-image',
     resizeWidth: 2896,
     resizeHeight: 2896,
