@@ -29,15 +29,15 @@ test('mergeImportFailures replaces a repeated failure once and appends new failu
   assert.deepEqual(mergeImportFailures([previousA], [nextA, failedC]), [nextA, failedC]);
 });
 
-test('mergeImportFailures deduplicates failures that only carry file metadata', () => {
+test('mergeImportFailures replaces a keyless failure when retrying the same file fails again', () => {
   const first = { name: 'broken.png', reason: '이전 이유', file: fakeFile('broken.png', 7, 70) };
-  const second = { name: 'broken.png', reason: '새 이유', file: fakeFile('broken.png', 7, 70) };
+  const second = { ...first, reason: '새 이유' };
   assert.deepEqual(mergeImportFailures([first], [second]), [second]);
 });
 
-test('mergeImportFailures removes a metadata-only failure when its file metadata is resolved', () => {
+test('mergeImportFailures removes a keyless failure when the original file is resolved', () => {
   const failed = { name: 'broken.png', reason: '읽지 못했어요', file: fakeFile('broken.png', 7, 70) };
-  assert.deepEqual(mergeImportFailures([failed], [], [`${failed.file.name}\0${failed.file.size}\0${failed.file.lastModified}`]), []);
+  assert.deepEqual(mergeImportFailures([failed], [], [failed.file]), []);
 });
 
 test('mergeImportFailures keeps same-name failures with different fingerprints separate', () => {

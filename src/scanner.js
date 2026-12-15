@@ -206,29 +206,30 @@ export function partitionImport(files, savedKeys, keyOf = importFileKey) {
   return { pending, skipped };
 }
 
-function importFailureIdentity(failure) {
-  if (failure.key) return failure.key;
-  if (failure.file) return importFileKey(failure.file);
-  return `${failure.name}\0${failure.reason}`;
-}
-
-export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedKeys = []) {
-  const resolved = new Set(resolvedKeys);
-  const merged = [];
-  const indexByIdentity = new Map();
-  const append = (failure) => {
-    const identity = importFailureIdentity(failure);
-    if (resolved.has(identity)) return;
-    if (indexByIdentity.has(identity)) {
-      merged[indexByIdentity.get(identity)] = failure;
-      return;
+export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedIdentities = []) {
+  const resolved = resolvedIdentities instanceof Set ? resolvedIdentities : new Set(resolvedIdentities);
+  const keysByFile = new Map();
+  const rememberKeys = (failures) => {
+    for (const { file, key } of failures) {
+      if (file && key) keysByFile.set(file, key);
     }
-    indexByIdentity.set(identity, merged.length);
-    merged.push(failure);
   };
-  for (const failure of unresolved) append(failure);
-  for (const failure of batchFailures) append(failure);
-  return merged;
+  rememberKeys(unresolved);
+  rememberKeys(batchFailures);
+
+  const merged = new Map();
+  const addFailures = (failures) => {
+    for (const failure of failures) {
+      const { file } = failure;
+      const key = failure.key ?? keysByFile.get(file);
+      if ((key && resolved.has(key)) || (file && resolved.has(file))) continue;
+      const identity = key ?? file ?? `${failure.name}\0${failure.reason}`;
+      merged.set(identity, key && !failure.key ? { ...failure, key } : failure);
+    }
+  };
+  addFailures(unresolved);
+  addFailures(batchFailures);
+  return Array.from(merged.values());
 }
 
 export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
@@ -249,6 +250,11 @@ export function describeSkippedImport(skipped = []) {
   if (!skipped.length) return '';
   const names = skipped.map((item) => item.name).join(', ');
   return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
+}
+
+export function describeRemainingImportFailures(count) {
+  if (!count) return '';
+  return `아직 저장되지 않은 실패가 ${count}개 남아 있어요.`;
 }
 
 export function describeUnsavedCaptures(count) {
@@ -718,14 +724,18 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false, resolvedKeys = [] }) {
+  function syncUnresolvedFailures(failed, resolvedIdentities) {
+    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedIdentities);
+    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+    retryFailed.hidden = unresolvedFailures.length === 0;
+  }
+
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
-    say([summary, skip, quotaNote].filter(Boolean).join(' '));
-    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
-    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
-    retryFailed.hidden = unresolvedFailures.length === 0;
+    syncUnresolvedFailures(failed, resolvedIdentities);
+    say([summary, skip, quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
@@ -733,7 +743,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (!chosen.length || busy) return;
     lock(true);
     const failed = [];
-    const resolvedKeys = new Set();
+    const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
     let quotaFailed = false;
@@ -771,14 +781,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       }
       const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
       for (const file of skipped) {
-        resolvedKeys.add(fileKeys.get(file));
-        resolvedKeys.add(importFileKey(file));
+        resolvedIdentities.add(fileKeys.get(file));
+        resolvedIdentities.add(file);
       }
       if (!pending.length && !failed.length) {
-        unresolvedFailures = mergeImportFailures(unresolvedFailures, [], resolvedKeys);
-        failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
-        retryFailed.hidden = unresolvedFailures.length === 0;
-        say(describeSkippedImport(skipped));
+        syncUnresolvedFailures([], resolvedIdentities);
+        say([describeSkippedImport(skipped), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
         return;
       }
       for (const [index, file] of pending.entries()) {
@@ -787,8 +795,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           const fileKey = fileKeys.get(file);
           const count = await append(file, { mode, fileKey });
           savedKeys.add(fileKey);
-          resolvedKeys.add(fileKey);
-          resolvedKeys.add(importFileKey(file));
+          resolvedIdentities.add(fileKey);
+          resolvedIdentities.add(file);
           noteSaved(count);
           pageCount += count;
           savedFiles += 1;
@@ -819,7 +827,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pageCount,
         skipped,
         quotaFailed,
-        resolvedKeys,
+        resolvedIdentities,
       });
     } finally {
       lock(false);
