@@ -5,6 +5,7 @@ import {
   prepareOptionalResources,
   queryOptionalResources,
   restoreOptionalResourceFocus,
+  watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { prepareShareFile } from './dialogs.js';
 
@@ -394,6 +395,9 @@ export function openExport(doc, currentPage = null) {
     else if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
   });
 
+  watchOptionalResourceConnection(dialog, () => {
+    if (pdfResourceState !== 'preparing') applyPdfResourceState();
+  });
   void refreshPdfResourceStatus();
   for (const button of formats) button.addEventListener('click', async () => {
     const finishFocus = handoffDialogFocus(dialog, button);

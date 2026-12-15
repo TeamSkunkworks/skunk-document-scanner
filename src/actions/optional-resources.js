@@ -113,6 +113,18 @@ function requestOptionalResources(type, groups, onProgress) {
   })();
 }
 
+export function watchOptionalResourceConnection(dialog, update) {
+  const controller = new AbortController();
+  function onConnectionChange() {
+    if (dialog.open && !dialog.hasAttribute('aria-busy')) update();
+  }
+
+  const options = { signal: controller.signal };
+  window.addEventListener('online', onConnectionChange, options);
+  window.addEventListener('offline', onConnectionChange, options);
+  dialog.addEventListener('close', () => controller.abort(), { once: true });
+}
+
 export function queryOptionalResources(groups) {
   return requestOptionalResources('skunk:optional-resources-status', groups);
 }

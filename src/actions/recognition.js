@@ -9,6 +9,7 @@ import {
   prepareOptionalResources,
   queryOptionalResources,
   restoreOptionalResourceFocus,
+  watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
 import { isLibraryConflict } from '../store.js';
@@ -895,5 +896,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   });
   syncPreservedPanel();
   sync();
+  watchOptionalResourceConnection(dialog, () => {
+    if (ocrResourceState !== 'preparing') applyOcrResourceState();
+  });
   void refreshOcrResourceStatus();
 }
