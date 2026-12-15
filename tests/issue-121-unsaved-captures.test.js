@@ -156,10 +156,36 @@ test('keeping the scanner open lets unsaved captures be saved again and then clo
   assert.equal(await discardPrompt.isVisible(), false);
   assert.equal(await dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' }).isVisible(), true);
 
+  const retrySave = dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' });
+  await retrySave.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('[data-retry-save]').disabled);
+  assert.equal(await retrySave.evaluate((el) => el === document.activeElement), true);
+
+  await retrySave.evaluate((retry) => {
+    const other = document.createElement('button');
+    other.textContent = '다른 작업';
+    retry.closest('dialog').append(other);
+    const observer = new MutationObserver(() => {
+      if (!retry.disabled) return;
+      observer.disconnect();
+      other.focus();
+    });
+    observer.observe(retry, { attributes: true, attributeFilter: ['disabled'] });
+  });
+  await retrySave.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('[data-retry-save]').disabled);
+  const other = dialog.getByRole('button', { name: '다른 작업' });
+  assert.equal(await other.evaluate((el) => el === document.activeElement), true);
+
   await page.evaluate(() => { window.__quotaFail = false; });
-  await dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' }).click();
-  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
-  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await retrySave.press('Enter');
+  const done = dialog.getByRole('button', { name: '완료 · 1장' });
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-done]');
+    return button.textContent === '완료 · 1장' && !button.disabled;
+  });
+  assert.equal(await done.evaluate((el) => el === document.activeElement), true);
+  await done.click();
   await dialog.waitFor({ state: 'hidden' });
   await page.locator('.page-row').first().waitFor();
   assert.equal(await page.locator('.page-row').count(), 1);
