@@ -232,11 +232,11 @@ export function mergeImportFailures(unresolved = [], batchFailures = [], resolve
   return Array.from(merged.values());
 }
 
-export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
+export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount, cancelledCount = 0 }) {
   const failures = failed ?? [];
   const parts = [];
   if (savedFiles > 0) parts.push(`파일 ${attempted}개 중 ${savedFiles}개를 저장했어요.`);
-  else if (attempted > 0) parts.push(`파일 ${attempted}개를 저장하지 못했어요.`);
+  else if (attempted > 0) parts.push(cancelledCount > 0 ? `파일 ${attempted}개를 아직 가져오지 않았어요.` : `파일 ${attempted}개를 저장하지 못했어요.`);
   else parts.push('새로 저장한 파일이 없어요.');
   if (savedFiles > 0 && (mode === 'book' || pageCount !== savedFiles)) parts.push(`페이지 ${pageCount}장.`);
   if (failures.length) {
@@ -255,6 +255,11 @@ export function describeSkippedImport(skipped = []) {
 export function describeRemainingImportFailures(count) {
   if (!count) return '';
   return `아직 저장되지 않은 실패가 ${count}개 남아 있어요.`;
+}
+
+export function describeCancelledImport(count) {
+  if (!count) return '';
+  return `남은 파일 ${count}개는 중단해 아직 가져오지 않았어요. 계속하려면 중단한 파일 이어서 가져오기를 누르거나 사진을 다시 선택하세요.`;
 }
 
 export function describeUnsavedCaptures(count) {
@@ -292,6 +297,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let lastCapture;
   let stableFrames = 0;
   let pendingRetry = [];
+  let cancelledFiles = [];
+  let importInProgress = false;
+  let importCancelRequested = false;
   let confirmingDiscard = false;
   let discardConfirmed = false;
   let focusBeforeDiscard = null;
@@ -321,8 +329,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         </div>
       </div>`}
       <p class="scan-status" role="status" aria-busy="false">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
+      <button type="button" class="button secondary" data-cancel-import hidden>남은 파일 중단</button>
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
+      <button type="button" class="button secondary" data-resume-cancelled hidden>중단한 파일 이어서 가져오기</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
       <div class="scanner-discard-confirm" data-discard-confirm role="region" aria-label="미저장 촬영분 확인" hidden>
         <p id="scanner-discard-text" data-discard-text></p>
@@ -350,7 +360,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     for (const item of pendingRetry) if (item.quota) quota += 1;
     for (const item of unresolvedFailures) if (item.quota) quota += 1;
     const other = pendingRetry.length + unresolvedFailures.length - quota;
-    onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
+    const cancelled = cancelledFiles.length;
+    onFinish(saved, quota + other + cancelled, { quotaOnly: other === 0 && quota > 0, quota, other, cancelled });
   });
 
   const video = dialog.querySelector('video');
@@ -367,7 +378,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const drop = dialog.querySelector('.drop-zone');
   const status = dialog.querySelector('.scan-status');
   const failuresBox = dialog.querySelector('[data-import-failures]');
+  const cancelImport = dialog.querySelector('[data-cancel-import]');
   const retryFailed = dialog.querySelector('[data-retry-failed]');
+  const resumeCancelled = dialog.querySelector('[data-resume-cancelled]');
   const done = dialog.querySelector('[data-done]');
   const shutter = dialog.querySelector('[data-shutter]');
   const auto = dialog.querySelector('[data-auto]');
@@ -403,6 +416,17 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (confirmingDiscard && !pendingRetry.length) setDiscardPrompt(false);
     else if (confirmingDiscard) discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
   };
+  const updateCancelledButton = () => {
+    resumeCancelled.hidden = !cancelledFiles.length;
+    if (cancelledFiles.length) resumeCancelled.textContent = `중단한 파일 이어서 가져오기 (${cancelledFiles.length}개)`;
+  };
+  function requestImportCancel() {
+    if (!importInProgress || importCancelRequested || ended) return;
+    importCancelRequested = true;
+    cancelImport.disabled = true;
+    cancelImport.textContent = '남은 파일 중단하는 중…';
+    say('남은 파일 중단을 요청했어요. 현재 처리 중인 파일이 끝나면 멈춰요.');
+  }
   function hasLiveVideo(media = stream) {
     const tracks = media?.getVideoTracks?.() ?? [];
     return tracks.length > 0 && tracks.some((track) => track.readyState === 'live');
@@ -748,28 +772,41 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     retryFailed.hidden = unresolvedFailures.length === 0;
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities }) {
-    const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed, resolvedIdentities, cancelledCount = 0 }) {
+    const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount, cancelledCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
     syncUnresolvedFailures(failed, resolvedIdentities);
-    say([summary, skip, quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
+    say([summary, skip, describeCancelledImport(cancelledCount), quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
     const chosen = Array.from(selected ?? []);
     if (!chosen.length || busy || ended || !dialog.open) return;
     lock(true);
+    importInProgress = true;
+    importCancelRequested = false;
+    cancelledFiles = [];
+    cancelImport.hidden = false;
+    cancelImport.disabled = false;
+    cancelImport.textContent = '남은 파일 중단';
+    resumeCancelled.hidden = true;
     const failed = [];
     const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
     let quotaFailed = false;
+    let batchCancelledFiles = [];
     try {
       say('파일을 확인하는 중…');
       const fileKeys = new Map();
       const hashable = [];
-      for (const file of chosen) {
+      let unexaminedFiles = [];
+      for (const [fileIndex, file] of chosen.entries()) {
+        if (importCancelRequested || ended) {
+          unexaminedFiles = chosen.slice(fileIndex);
+          break;
+        }
         if (!isSupportedImageFile(file)) {
           failed.push({
             name: file.name,
@@ -802,41 +839,53 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         resolvedIdentities.add(fileKeys.get(file));
         resolvedIdentities.add(file);
       }
-      if (!pending.length && !failed.length) {
+      if (importCancelRequested || ended) batchCancelledFiles = [...pending, ...unexaminedFiles];
+      if (!pending.length && !failed.length && !batchCancelledFiles.length) {
         syncUnresolvedFailures([], resolvedIdentities);
         say([describeSkippedImport(skipped), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
         return;
       }
-      for (const [index, file] of pending.entries()) {
-        say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
-        try {
-          const fileKey = fileKeys.get(file);
-          const count = await append(file, { mode, fileKey });
-          savedKeys.add(fileKey);
-          resolvedIdentities.add(fileKey);
-          resolvedIdentities.add(file);
-          noteSaved(count);
-          pageCount += count;
-          savedFiles += 1;
-        } catch (error) {
-          if (isQuotaError(error)) {
-            failed.push(...pending.slice(index).map((pendingFile) => ({
-              name: pendingFile.name,
-              reason: '저장 공간이 부족해 저장되지 않았어요',
-              file: pendingFile,
-              key: fileKeys.get(pendingFile),
-              quota: true,
-            })));
-            quotaFailed = true;
+      if (!batchCancelledFiles.length) {
+        for (const [index, file] of pending.entries()) {
+          if (importCancelRequested || ended) {
+            batchCancelledFiles = pending.slice(index);
             break;
           }
-          failed.push({
-            name: file.name,
-            reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
-            file,
-            key: fileKeys.get(file),
-          });
+          say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+          try {
+            const fileKey = fileKeys.get(file);
+            const count = await append(file, { mode, fileKey });
+            savedKeys.add(fileKey);
+            resolvedIdentities.add(fileKey);
+            resolvedIdentities.add(file);
+            noteSaved(count);
+            pageCount += count;
+            savedFiles += 1;
+          } catch (error) {
+            if (isQuotaError(error)) {
+              failed.push(...pending.slice(index).map((pendingFile) => ({
+                name: pendingFile.name,
+                reason: '저장 공간이 부족해 저장되지 않았어요',
+                file: pendingFile,
+                key: fileKeys.get(pendingFile),
+                quota: true,
+              })));
+              quotaFailed = true;
+              break;
+            }
+            failed.push({
+              name: file.name,
+              reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+              file,
+              key: fileKeys.get(file),
+            });
+          }
         }
+      }
+      if (batchCancelledFiles.length) {
+        cancelledFiles = batchCancelledFiles;
+        const cancelledKeys = new Set(batchCancelledFiles.map((file) => fileKeys.get(file)).filter(Boolean));
+        unresolvedFailures = unresolvedFailures.filter((item) => !batchCancelledFiles.includes(item.file) && !(item.key && cancelledKeys.has(item.key)));
       }
       showImportResult({
         attempted: chosen.length - skipped.length,
@@ -846,12 +895,24 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         skipped,
         quotaFailed,
         resolvedIdentities,
+        cancelledCount: batchCancelledFiles.length,
       });
     } finally {
+      const cancelWasFocused = document.activeElement === cancelImport;
+      const cancelRequested = importCancelRequested;
+      importInProgress = false;
+      cancelImport.hidden = true;
+      cancelImport.disabled = false;
+      cancelImport.textContent = '남은 파일 중단';
+      updateCancelledButton();
       lock(false);
-      if (restoreRetryFocus && !ended && dialog.open) {
-        const target = !retryFailed.hidden && !retryFailed.disabled ? retryFailed : done;
-        if (target.isConnected && !target.disabled) target.focus();
+      if (!busy && !ended && dialog.open) {
+        if (batchCancelledFiles.length) {
+          if (!resumeCancelled.disabled) resumeCancelled.focus();
+        } else if (restoreRetryFocus || cancelRequested || cancelWasFocused) {
+          const target = !retryFailed.hidden && !retryFailed.disabled ? retryFailed : done;
+          if (target.isConnected && !target.disabled) target.focus();
+        }
       }
     }
   }
@@ -983,7 +1044,20 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   retryFailed.addEventListener('click', () => {
     void bring(unresolvedFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
+  cancelImport.addEventListener('click', requestImportCancel);
+  resumeCancelled.addEventListener('click', () => {
+    if (busy || ended || !cancelledFiles.length) return;
+    const filesToResume = cancelledFiles;
+    cancelledFiles = [];
+    updateCancelledButton();
+    void bring(filesToResume, { restoreRetryFocus: true });
+  });
   dialog.addEventListener('cancel', (event) => {
+    if (importInProgress) {
+      requestImportCancel();
+      event.preventDefault();
+      return;
+    }
     if (event.defaultPrevented || discardConfirmed) return;
     if (busy || pendingFileSelections.length) {
       event.preventDefault();
