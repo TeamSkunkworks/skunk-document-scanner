@@ -26,6 +26,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   let activeController = null;
   let busyOperation = false;
   let pendingSession = null;
+
+  function warnBeforeUnload(event) {
+    if (!dialog.open) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
   const dialog = openDialog('action-dialog ocr-dialog', `
     ${dialogHeader('문자 인식', '사진의 글자를 기기에서 읽어 텍스트로 변환합니다.')}
     <form class="action-body" data-recognize>
@@ -89,6 +96,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         </div>
       </section>
     </form>`, () => {
+    window.removeEventListener('beforeunload', warnBeforeUnload);
     activeController?.abort();
     if (updated) onSaved();
   });
@@ -150,6 +158,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     cancelOcrButton.hidden = !running;
     cancelOcrButton.disabled = !running || activeController.signal.aborted;
     const dirty = hasDraft();
+    if (dialog.open && dirty) window.addEventListener('beforeunload', warnBeforeUnload);
+    else window.removeEventListener('beforeunload', warnBeforeUnload);
     saveButton.disabled = busy || !dirty;
     discard.hidden = !dirty;
     copy.disabled = busy || !textarea.value.trim();
