@@ -737,27 +737,30 @@ function scan(doc, importOnly) {
     document.removeEventListener('keydown', noteExplicit, true);
     const closedExplicitly = explicitClose;
     explicitClose = false;
-    const quotaOnly = failureSummary ? failureSummary.other === 0 && failureSummary.quota > 0 : true;
+    const { quota, other } = failureSummary;
+    const failureReason = quota > 0 && other > 0
+      ? ` 저장 공간 부족 ${quota}장, 그 외 원인 ${other}장이에요.`
+      : '';
+    const failed = !pending ? '' : count
+      ? quota && !other
+        ? `실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요.`
+        : `실패한 사진 ${pending}장은 보관함에 저장되지 않았어요.${failureReason}`
+      : quota && !other
+        ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${pending}장이에요.`
+        : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${pending}장이에요.${failureReason}`;
     if (count) {
       storageUI.clearMessage();
       const next = target;
       if (activeDoc?.id === next.id) activeDoc = next;
       if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]');
       else if (!historyPop && !routeId()) render();
-      toast(pending
-        ? preservedAsNew
-          ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요.`
-          : quotaOnly
-            ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
-            : `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.`
-        : preservedAsNew
-          ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
-          : `${count}장을 보관함에 저장했어요.`);
+      const success = preservedAsNew
+        ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
+        : `${count}장을 보관함에 저장했어요.`;
+      toast(failed ? `${success} ${failed}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
     } else if (pending) {
       if (!historyPop && !routeId()) render();
-      toast(quotaOnly
-        ? '실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.'
-        : '실패한 사진은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.');
+      toast(`${failed} 이미 저장된 문서는 그대로 있어요.`);
     }
     if (count) void storageUI.refreshStatus();
   } });

@@ -338,8 +338,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     </div>`, () => {
     ended = true;
     teardownCamera();
-    const quota = pendingRetry.filter((item) => item.quota).length + unresolvedFailures.filter((item) => item.quota).length;
-    const other = pendingRetry.filter((item) => !item.quota).length;
+    let quota = 0;
+    for (const item of pendingRetry) if (item.quota) quota += 1;
+    for (const item of unresolvedFailures) if (item.quota) quota += 1;
+    const other = pendingRetry.length + unresolvedFailures.length - quota;
     onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
   });
 
