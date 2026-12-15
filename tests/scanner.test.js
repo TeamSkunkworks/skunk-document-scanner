@@ -202,6 +202,46 @@ test('insecure HTTP camera fallback saves photos and keeps multi-file import', {
   assert.equal(await page.locator('.page-row').count(), 3);
 });
 
+test('browser Back dismisses the HTTP trust warning before leaving the document scanner', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, false, 'scanner.test');
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(`${origin}/scan.svg`);
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  await seedLegacyLibrary(page, {
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  });
+  await page.goto(origin);
+  const card = page.getByRole('button', { name: /이전 스캔/ });
+  await card.click();
+  await page.getByRole('heading', { name: '이전 스캔' }).waitFor();
+  const documentUrl = page.url();
+  await page.getByRole('navigation', { name: '작업 공간' }).getByRole('button', { name: '사진 가져오기' }).click();
+
+  const scanner = page.getByRole('dialog', { name: '사진 가져오기' });
+  const trust = page.getByRole('dialog', { name: '배포 확인' });
+  let chooserCount = 0;
+  page.on('filechooser', () => { chooserCount += 1; });
+  await trust.waitFor();
+  await page.goBack();
+  await trust.waitFor({ state: 'detached' });
+  const pick = scanner.getByRole('button', { name: '사진을 선택하거나 여기에 놓기' });
+  await pick.waitFor();
+  assert.equal(page.url(), documentUrl);
+
+  await pick.click();
+  await trust.waitFor();
+  assert.equal(chooserCount, 0);
+  await page.goBack();
+  await trust.waitFor({ state: 'detached' });
+  await pick.waitFor();
+  await page.goBack();
+  await scanner.waitFor({ state: 'detached' });
+  await card.waitFor();
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  assert.equal(chooserCount, 0);
+});
+
 test('insecure HTTP import warns before a drop and ignores files until accepted', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t, false, 'scanner.test');
   const page = await browser.newPage();

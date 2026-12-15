@@ -1134,10 +1134,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('popstate', async () => {
   if (!summaries) return;
   explicitClose = false;
-  const dialog = document.querySelector('dialog[open]');
+  const dialogs = document.querySelectorAll('dialog[open]');
+  const topDialog = dialogs[dialogs.length - 1];
   historyPop = true;
   try {
-    if (dialog && !requestDialogClose(dialog)) {
+    if (topDialog && (!requestDialogClose(topDialog) || dialogs.length > 1)) {
       setRoute(activeDoc?.id);
       return;
     }
