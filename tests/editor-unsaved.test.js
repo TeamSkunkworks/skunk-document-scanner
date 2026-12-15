@@ -106,6 +106,65 @@ async function waitForPreviewRender(page, action) {
   return page.locator('.result-stage canvas');
 }
 
+async function assertBeforeUnload(page, dirty) {
+  const prevented = await page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  assert.equal(prevented, dirty);
+}
+
+async function dismissBeforeUnload(page, action) {
+  const prompt = page.waitForEvent('dialog', { timeout: 7000 });
+  await Promise.all([
+    prompt.then(async (dialog) => {
+      await dialog.dismiss();
+      assert.equal(dialog.type(), 'beforeunload');
+    }),
+    action(),
+  ]);
+}
+
+test('OCR correction warns on tab close only until the draft is discarded or saved', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const [fixture] = await createFixtures(browser);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await importDocument(page, fixture);
+  const openOcr = page.getByRole('button', { name: '문자 인식', exact: true });
+  const dialog = page.getByRole('dialog');
+  const text = dialog.getByLabel('현재 페이지 텍스트');
+  await openOcr.click();
+  await text.waitFor();
+  await assertBeforeUnload(page, false);
+  await text.click();
+  await text.fill('저장하지 않은 교정');
+  await assertBeforeUnload(page, true);
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
+  assert.equal(await text.inputValue(), '저장하지 않은 교정');
+
+  await dialog.getByRole('button', { name: '수정 취소' }).click();
+  await assertBeforeUnload(page, false);
+  await text.fill('저장할 교정');
+  await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await dialog.getByText(/^텍스트를 저장했어요\./).waitFor();
+  await assertBeforeUnload(page, false);
+
+  const prompts = [];
+  page.on('dialog', async (prompt) => {
+    prompts.push(prompt.type());
+    await prompt.accept();
+  });
+  await page.reload();
+  await openOcr.click();
+  assert.equal(await text.inputValue(), '저장할 교정');
+  assert.deepEqual(prompts, []);
+});
+
 test('editor closes immediately when unchanged or after saving, and guards unsaved edits across close paths', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const [singleFixture, bookFixture] = await createFixtures(browser);
@@ -130,7 +189,9 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
   const dialog = page.getByRole('dialog');
+  await dialog.waitFor({ state: 'visible' });
   assert.equal(await dialog.locator('[data-discard-confirm]').isVisible(), false);
+  await assertBeforeUnload(page, false);
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
 
@@ -149,10 +210,21 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   await page.getByRole('button', { name: /single/ }).click();
   await page.getByRole('heading', { name: 'single' }).waitFor();
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
-  await waitForPreviewRender(page, () => dialog.getByLabel('색상').selectOption('gray'));
+  const color = dialog.getByLabel('색상');
+  const originalColor = await color.inputValue();
+  await waitForPreviewRender(page, () => color.selectOption('gray'));
+  await assertBeforeUnload(page, true);
+  const cdp = await context.newCDPSession(page);
+  await dismissBeforeUnload(page, () => cdp.send('Page.reload'));
+  await cdp.detach();
+  assert.equal(await color.inputValue(), 'gray');
+  await color.selectOption(originalColor);
+  await assertBeforeUnload(page, false);
+  await color.selectOption('gray');
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
+  await assertBeforeUnload(page, false);
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
   assert.equal(await dialog.getByLabel('색상').inputValue(), 'gray');
@@ -256,6 +328,7 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   await dialog.getByRole('button', { name: '닫기' }).click();
   await assertPromptOpen();
   await discardChanges.click();
+  await assertBeforeUnload(page, false);
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await page.evaluate(() => location.hash), bookHash);
 

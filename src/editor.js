@@ -46,10 +46,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   let previewGeneration = 0;
 
   const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side }), () => {
+    window.removeEventListener('beforeunload', warnBeforeUnload);
     cancelAnimationFrame(frame);
     pixels.close?.();
     if (changed) onSaved();
   });
+
+  function warnBeforeUnload(event) {
+    if (!dialog.open) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
   sourceSheet.prepend(imageCanvas(pixels, 900));
@@ -345,6 +352,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       } catch {
       }
     }
+    if (hasChanges()) window.addEventListener('beforeunload', warnBeforeUnload);
+    else window.removeEventListener('beforeunload', warnBeforeUnload);
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
