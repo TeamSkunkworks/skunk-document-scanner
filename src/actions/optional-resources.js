@@ -14,6 +14,21 @@ export function describeOcrResourceStatus(language, state, online = typeof navig
   return `${label} 인식 모델을 아직 내려받지 않았어요.`;
 }
 
+export const PDF_ENGINE_RESOURCE_GROUPS = ['pdf'];
+
+export const PDF_FONT_RESOURCE_GROUPS = ['pdf-font'];
+
+export const PDF_SEARCHABLE_RESOURCE_GROUPS = ['pdf', 'pdf-font'];
+
+export function describePdfEngineResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine) {
+  if (state === 'ready') return '이미지 PDF를 만들 엔진을 오프라인으로 사용할 수 있어요.';
+  if (state === 'preparing') return '이미지 PDF 엔진을 내려받는 중이에요. 창을 닫지 마세요.';
+  if (state === 'unavailable') return '이미지 PDF 엔진의 오프라인 준비를 이 환경에서 사용할 수 없어요.';
+  if (state === 'error') return '이미지 PDF 엔진을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.';
+  if (!online) return '이미지 PDF 엔진이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.';
+  return '이미지 PDF 엔진을 아직 내려받지 않았어요.';
+}
+
 export function describePdfResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine, hasSearchableText = true) {
   let status;
   if (state === 'ready') status = '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.';
