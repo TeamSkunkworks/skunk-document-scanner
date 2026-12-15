@@ -40,6 +40,16 @@ test('mergeImportFailures keeps same-name failures with different fingerprints s
   assert.deepEqual(mergeImportFailures([second], [first], [first.key, importFileKey(first.file)]), [second]);
 });
 
+test('mergeImportFailures does not resolve a different-fingerprint failure by another file metadata', () => {
+  const saved = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:aaa' };
+  const failed = { name: 'same.png', reason: '저장 공간이 부족해요', file: fakeFile('same.png', 7, 70), key: 'sha256:same.png:bbb' };
+  const resolvedKeys = [saved.key, importFileKey(saved.file)];
+  assert.deepEqual(mergeImportFailures([], [failed], resolvedKeys), [failed]);
+  assert.deepEqual(mergeImportFailures([failed], [], resolvedKeys), [failed]);
+  assert.deepEqual(mergeImportFailures([saved], [], resolvedKeys), []);
+  assert.deepEqual(mergeImportFailures([], [saved], resolvedKeys), []);
+});
+
 test('describeRemainingImportFailures announces the accumulated failure count only when failures remain', () => {
   assert.equal(describeRemainingImportFailures(0), '');
   assert.equal(describeRemainingImportFailures(1), '아직 저장되지 않은 실패가 1개 남아 있어요.');
