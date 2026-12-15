@@ -279,6 +279,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let ended = false;
   let starting = false;
   let busy = false;
+  let lockSerial = 0;
   let activeFilePicker;
   const pendingFileSelections = [];
   let timer;
@@ -341,6 +342,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     ended = true;
     window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
+    for (const selected of pendingFileSelections) {
+      for (const file of selected) unresolvedFailures.push({ name: file.name, reason: '스캐너를 닫기 전에 저장되지 않았어요.', file });
+    }
+    pendingFileSelections.length = 0;
     let quota = 0;
     for (const item of pendingRetry) if (item.quota) quota += 1;
     for (const item of unresolvedFailures) if (item.quota) quota += 1;
@@ -534,9 +539,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
 
   function lock(value) {
     busy = value;
+    if (value) lockSerial += 1;
     if (!busy && !ended && dialog.open && pendingFileSelections.length) {
-      void bring(pendingFileSelections.shift());
-      return;
+      const selected = pendingFileSelections.shift();
+      const serialBeforeBring = lockSerial;
+      void bring(selected);
+      if (lockSerial !== serialBeforeBring) return;
+      pendingFileSelections.unshift(selected);
     }
     setBusy(dialog, value);
     for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
@@ -975,7 +984,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     void bring(unresolvedFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
   dialog.addEventListener('cancel', (event) => {
-    if (event.defaultPrevented || busy || discardConfirmed || !pendingRetry.length) return;
+    if (event.defaultPrevented || discardConfirmed) return;
+    if (busy || pendingFileSelections.length) {
+      event.preventDefault();
+      return;
+    }
+    if (!pendingRetry.length) return;
     event.preventDefault();
     setDiscardPrompt(true);
   });
@@ -1004,7 +1018,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       acknowledgeTrust();
       return;
     }
-    if (!busy) drop.classList.add('over');
+    drop.classList.add('over');
   });
   drop?.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop?.addEventListener('drop', (event) => {
@@ -1014,7 +1028,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       acknowledgeTrust();
       return;
     }
-    if (!busy) void bring(event.dataTransfer.files);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (!dropped.length || ended || !dialog.open) return;
+    if (busy) pendingFileSelections.push(dropped);
+    else void bring(dropped);
   });
   if (importOnly && trust.warnBeforePick) acknowledgeTrust();
 }

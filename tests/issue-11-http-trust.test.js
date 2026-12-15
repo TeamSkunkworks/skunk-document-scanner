@@ -47,7 +47,7 @@ test('scanner asks for deployment trust before opening a picker', async () => {
   const dropAt = body.indexOf("addEventListener('drop'");
   const dropBody = body.slice(dropAt, body.indexOf('});', dropAt));
   const gateAt = dropBody.indexOf('if (!trustSeen)');
-  const filesAt = dropBody.indexOf('dataTransfer.files');
+  const filesAt = dropBody.indexOf('dataTransfer');
   assert.ok(gateAt >= 0 && filesAt > gateAt);
   assert.equal(dropBody.includes('const picked'), false);
   assert.match(body, /if \(importOnly && trust\.warnBeforePick\) acknowledgeTrust\(\)/);
