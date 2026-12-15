@@ -1,4 +1,7 @@
-import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
+import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
+
+const IMPORT_HEADER_BYTES = 256 * 1024;
+export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
 import { isLibraryConflict } from './store.js';
@@ -25,32 +28,25 @@ function rotr(value, bits) {
   return (value >>> bits) | (value << (32 - bits));
 }
 
-async function sha256FallbackHex(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const bitLen = bytes.length * 8;
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
-
+function createSha256Hasher() {
   const h = new Uint32Array([
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
   ]);
   const w = new Uint32Array(64);
+  const leftover = new Uint8Array(64);
+  let leftoverLength = 0;
+  let totalLength = 0;
+  let sinceYield = 0;
 
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    if (offset > 0 && offset % 65536 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+  function processBlock(bytes, start) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset + start, 64);
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(i * 4, false);
     for (let i = 16; i < 64; i += 1) {
       const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
       const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
-
     let [a, b, c, d, e, f, g, hh] = h;
     for (let i = 0; i < 64; i += 1) {
       const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
@@ -68,7 +64,6 @@ async function sha256FallbackHex(buffer) {
       b = a;
       a = (temp1 + temp2) >>> 0;
     }
-
     h[0] = (h[0] + a) >>> 0;
     h[1] = (h[1] + b) >>> 0;
     h[2] = (h[2] + c) >>> 0;
@@ -79,7 +74,83 @@ async function sha256FallbackHex(buffer) {
     h[7] = (h[7] + hh) >>> 0;
   }
 
-  return Array.from(h, (word) => word.toString(16).padStart(8, '0')).join('');
+  async function update(chunk) {
+    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+    totalLength += bytes.length;
+    let offset = 0;
+    if (leftoverLength > 0) {
+      const fill = Math.min(64 - leftoverLength, bytes.length);
+      leftover.set(bytes.subarray(0, fill), leftoverLength);
+      leftoverLength += fill;
+      offset += fill;
+      if (leftoverLength === 64) {
+        processBlock(leftover, 0);
+        leftoverLength = 0;
+      }
+    }
+    while (offset + 64 <= bytes.length) {
+      processBlock(bytes, offset);
+      offset += 64;
+      sinceYield += 64;
+      if (sinceYield >= 65536) {
+        sinceYield = 0;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    if (offset < bytes.length) {
+      leftover.set(bytes.subarray(offset), 0);
+      leftoverLength = bytes.length - offset;
+    }
+  }
+
+  function digestHex() {
+    const bitLength = totalLength * 8;
+    leftover[leftoverLength] = 0x80;
+    leftoverLength += 1;
+    if (leftoverLength > 56) {
+      leftover.fill(0, leftoverLength);
+      processBlock(leftover, 0);
+      leftoverLength = 0;
+    }
+    leftover.fill(0, leftoverLength, 56);
+    const view = new DataView(leftover.buffer, leftover.byteOffset, 64);
+    view.setUint32(56, Math.floor(bitLength / 0x100000000), false);
+    view.setUint32(60, bitLength >>> 0, false);
+    processBlock(leftover, 0);
+    return Array.from(h, (word) => word.toString(16).padStart(8, '0')).join('');
+  }
+
+  return { update, digestHex };
+}
+
+async function sha256FallbackHex(buffer) {
+  const hasher = createSha256Hasher();
+  await hasher.update(new Uint8Array(buffer));
+  return hasher.digestHex();
+}
+
+async function sha256StreamHex(file) {
+  const hasher = createSha256Hasher();
+  const stream = file.stream();
+  if (stream && typeof stream.getReader === 'function') {
+    const reader = stream.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value?.byteLength) await hasher.update(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+  } else if (stream && typeof stream[Symbol.asyncIterator] === 'function') {
+    for await (const value of stream) {
+      if (value?.byteLength) await hasher.update(value);
+    }
+  } else {
+    throw new TypeError('사진을 읽지 못했어요.');
+  }
+  return hasher.digestHex();
 }
 
 async function sha256Hex(buffer) {
@@ -91,8 +162,30 @@ async function sha256Hex(buffer) {
 }
 
 export async function importFileFingerprint(file) {
-  const buffer = await file.arrayBuffer();
-  return `sha256:${file.name}:${await sha256Hex(buffer)}`;
+  if (typeof file?.stream === 'function') {
+    try {
+      return `sha256:${file.name}:${await sha256StreamHex(file)}`;
+    } catch {
+    }
+  }
+  let buffer = await file.arrayBuffer();
+  try {
+    return `sha256:${file.name}:${await sha256Hex(buffer)}`;
+  } finally {
+    buffer = null;
+  }
+}
+
+export async function importFileHeaderOversized(file) {
+  try {
+    if (!file || typeof file.slice !== 'function') return false;
+    const header = await file.slice(0, IMPORT_HEADER_BYTES).arrayBuffer();
+    const info = readImageHeader(new Uint8Array(header));
+    if (!info) return false;
+    return decodePlan(info).mode === 'refuse';
+  } catch {
+    return false;
+  }
 }
 
 function isSupportedImageFile(file) {
@@ -653,6 +746,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           failed.push({
             name: file.name,
             reason: '이미지 파일만 가져올 수 있어요.',
+            file,
+          });
+          continue;
+        }
+        if (await importFileHeaderOversized(file)) {
+          failed.push({
+            name: file.name,
+            reason: IMPORT_HEADER_TOO_LARGE_MESSAGE,
             file,
           });
           continue;
