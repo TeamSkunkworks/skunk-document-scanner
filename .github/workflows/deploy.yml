@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: [self-hosted, free-tier-amd-2]
+    runs-on: self-hosted
     permissions:
       actions: read
       contents: read
@@ -90,7 +90,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: [self-hosted, free-tier-amd-2]
+    runs-on: self-hosted
     needs: build
     steps:
       - name: Deploy to GitHub Pages
@@ -99,7 +99,7 @@ jobs:
 
   release:
     if: github.ref == 'refs/heads/master'
-    runs-on: [self-hosted, free-tier-amd-2]
+    runs-on: self-hosted
     needs: deploy
     permissions:
       contents: write
