@@ -557,3 +557,77 @@ test('export dialog prepares the PDF engine separately and creates an explicit i
     await browser.close();
   }
 });
+
+test('export dialog shows font recovery controls in the same dialog when a ready font fails to load', { timeout: 90_000 }, async () => {
+  const browser = await launchChromium();
+  const server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: false } });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  try {
+    const fixture = await createSampleImage(browser);
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.goto(origin, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+
+    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    const scanDialog = page.locator('dialog[open]');
+    await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
+    await scanDialog.getByText('완료 · 1장').waitFor();
+    await scanDialog.getByRole('button', { name: '완료 · 1장' }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).waitFor();
+
+    const marker = 'FONT FAILURE RECOVERY MARKER';
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const ocrDialog = page.locator('dialog[open]');
+    await ocrDialog.getByLabel('현재 페이지 텍스트').fill(marker);
+    await ocrDialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await ocrDialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    await ocrDialog.getByRole('button', { name: '닫기' }).click();
+    await ocrDialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '내보내기' }).click();
+    const exportDialog = page.locator('dialog[open]');
+    await exportDialog.locator('[data-pdf-engine-resource-status]').filter({ hasText: '이미지 PDF 엔진을 아직 내려받지 않았어요.' }).waitFor();
+    await exportDialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF 글꼴을 아직 내려받지 않았어요.' }).waitFor();
+
+    await exportDialog.locator('[data-prepare-pdf-engine]').click();
+    await exportDialog.locator('[data-pdf-engine-resource-status]').filter({ hasText: '이미지 PDF를 만들 엔진을 오프라인으로 사용할 수 있어요.' }).waitFor();
+    await exportDialog.locator('[data-prepare-pdf]').click();
+    await exportDialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.' }).waitFor();
+    assert.equal(await exportDialog.locator('[data-prepare-pdf]').isHidden(), true);
+
+    await page.evaluate(async () => {
+      const names = await caches.keys();
+      const optionalName = names.find((name) => name.endsWith(':optional'));
+      const cache = await caches.open(optionalName);
+      const keys = await cache.keys();
+      const fontKey = keys.find((request) => /GowunDodum/.test(request.url));
+      if (!fontKey) throw new Error('font cache entry missing');
+      await cache.put(fontKey, new Response('broken font'));
+    });
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+
+    await exportDialog.locator('[data-format="pdf"]').click();
+    await exportDialog.locator('.inline-message').filter({ hasText: '검색 가능한 PDF 글꼴을 불러오지 못했어요' }).waitFor();
+    await exportDialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF 글꼴을 준비하지 못했어요' }).waitFor();
+    assert.equal(await exportDialog.locator('[data-prepare-pdf]').isVisible(), true);
+    assert.equal(await exportDialog.locator('[data-prepare-pdf]').isDisabled(), true);
+    await exportDialog.locator('[data-pdf-image-only-row]').waitFor({ state: 'visible' });
+    assert.equal(await exportDialog.locator('[data-pdf-image-only]').isEnabled(), true);
+
+    await exportDialog.locator('[data-pdf-image-only]').check();
+    const pdfBytes = await downloadExport(page, exportDialog, /PDF 문서 · A4 맞춤/);
+    assert.match(await exportDialog.locator('.inline-message').textContent(), /이미지 전용 PDF로 만들었어요/);
+    assert.match(await exportDialog.locator('.inline-message').textContent(), /검색 가능한 텍스트는 들어가지 않았어요/);
+    const extracted = await extractText(await getDocumentProxy(new Uint8Array(pdfBytes)), { mergePages: false });
+    assert.equal((extracted.text[0] ?? '').replace(/\s/g, ''), '');
+    assert.doesNotMatch(extracted.text[0] ?? '', new RegExp(marker));
+
+    await context.close();
+  } finally {
+    server.httpServer.close();
+    await browser.close();
+  }
+});

@@ -530,8 +530,11 @@ export function openExport(doc, currentPage = null) {
     } catch (error) {
       if (!dialog.open) return;
       console.error('Scan export failed:', error);
-      if (error?.code === 'pdf-font-unavailable') pdfResourceState = 'error';
-      else if (error?.code === 'pdf-engine-unavailable') pdfEngineState = 'error';
+      if (error?.code === 'pdf-font-unavailable' || error?.code === 'pdf-engine-unavailable') {
+        if (error.code === 'pdf-font-unavailable') pdfResourceState = 'error';
+        else pdfEngineState = 'error';
+        applyPdfResourceState();
+      }
       status.textContent = message(error, '파일을 만들지 못했어요.');
     } finally {
       progress.textContent = '';
