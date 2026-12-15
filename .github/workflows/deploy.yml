@@ -15,9 +15,49 @@ concurrency:
 jobs:
   build:
     runs-on: [self-hosted, windows]
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - name: Wait for PR Verification for this commit
+        timeout-minutes: 35
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 1800))
+          while true; do
+            if latest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 20 --json databaseId,status,conclusion,headSha,createdAt --jq 'sort_by([.createdAt, .databaseId]) | reverse | .[0] // empty | [.databaseId, .status, (.conclusion // "-"), .headSha] | @tsv' 2>/dev/null); then
+              if [ -n "$latest" ]; then
+                IFS=$'\t' read -r run_id status conclusion head_sha <<< "$latest"
+                if [ "$head_sha" != "$GITHUB_SHA" ]; then
+                  echo "::warning::실행 기록의 커밋이 배포 대상 커밋과 달라 무시합니다."
+                elif [ "$status" = "completed" ] && [ "$conclusion" = "success" ]; then
+                  echo "같은 커밋의 PR Verification 성공을 확인했습니다 (실행 $run_id). 배포를 계속합니다."
+                  exit 0
+                elif [ "$status" = "completed" ]; then
+                  echo "::error::같은 커밋의 PR Verification이 성공이 아닌 결과로 끝났습니다 (실행 $run_id, conclusion=$conclusion). 배포하지 않습니다."
+                  exit 1
+                else
+                  echo "PR Verification 실행 중입니다 (실행 $run_id, status=$status). 계속 대기합니다."
+                fi
+              else
+                echo "같은 커밋의 PR Verification 실행이 아직 없습니다. 계속 대기합니다."
+              fi
+            else
+              echo "PR Verification 실행 기록을 조회하지 못했습니다. 계속 대기합니다."
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::30분 안에 같은 커밋의 PR Verification 성공 기록을 확인하지 못해 배포하지 않습니다."
+              exit 1
+            fi
+            sleep 30
+          done
+
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
