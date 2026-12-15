@@ -206,24 +206,45 @@ export function partitionImport(files, savedKeys, keyOf = importFileKey) {
   return { pending, skipped };
 }
 
-function importFailureIdentity(failure) {
-  if (failure.key) return failure.key;
-  if (failure.file) return importFileKey(failure.file);
-  return `${failure.name}\0${failure.reason}`;
+function importFailureIdentities(failure) {
+  const identities = [];
+  if (failure.key) identities.push(failure.key);
+  if (failure.file) identities.push(importFileKey(failure.file));
+  if (!identities.length) identities.push(`${failure.name}\0${failure.reason}`);
+  return identities;
 }
 
 export function mergeImportFailures(unresolved = [], batchFailures = [], resolvedKeys = []) {
   const resolved = new Set(resolvedKeys);
   const merged = [];
+  const mergedIdentities = [];
   const indexByIdentity = new Map();
+  const registerIdentities = (index, identities) => {
+    for (const identity of identities) indexByIdentity.set(identity, index);
+  };
   const append = (failure) => {
-    const identity = importFailureIdentity(failure);
-    if (resolved.has(identity)) return;
-    if (indexByIdentity.has(identity)) {
-      merged[indexByIdentity.get(identity)] = failure;
+    const identities = importFailureIdentities(failure);
+    if (identities.some((identity) => resolved.has(identity))) return;
+    let targetIndex;
+    for (const identity of identities) {
+      const candidateIndex = indexByIdentity.get(identity);
+      if (candidateIndex === undefined) continue;
+      const candidate = merged[candidateIndex];
+      if (failure.key && candidate.key && failure.key !== candidate.key) continue;
+      targetIndex = candidateIndex;
+      break;
+    }
+    if (targetIndex !== undefined) {
+      for (const identity of mergedIdentities[targetIndex]) {
+        if (indexByIdentity.get(identity) === targetIndex) indexByIdentity.delete(identity);
+      }
+      merged[targetIndex] = failure;
+      mergedIdentities[targetIndex] = identities;
+      registerIdentities(targetIndex, identities);
       return;
     }
-    indexByIdentity.set(identity, merged.length);
+    registerIdentities(merged.length, identities);
+    mergedIdentities.push(identities);
     merged.push(failure);
   };
   for (const failure of unresolved) append(failure);
@@ -249,6 +270,11 @@ export function describeSkippedImport(skipped = []) {
   if (!skipped.length) return '';
   const names = skipped.map((item) => item.name).join(', ');
   return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
+}
+
+export function describeRemainingImportFailures(count) {
+  if (!count) return '';
+  return `아직 저장되지 않은 실패가 ${count}개 남아 있어요.`;
 }
 
 export function describeUnsavedCaptures(count) {
@@ -718,14 +744,18 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
+  function syncUnresolvedFailures(failed = [], resolvedKeys = []) {
+    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
+    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
+    retryFailed.hidden = unresolvedFailures.length === 0;
+  }
+
   function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false, resolvedKeys = [] }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
     const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
-    say([summary, skip, quotaNote].filter(Boolean).join(' '));
-    unresolvedFailures = mergeImportFailures(unresolvedFailures, failed, resolvedKeys);
-    failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
-    retryFailed.hidden = unresolvedFailures.length === 0;
+    syncUnresolvedFailures(failed, resolvedKeys);
+    say([summary, skip, quotaNote, describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
   }
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
@@ -775,10 +805,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         resolvedKeys.add(importFileKey(file));
       }
       if (!pending.length && !failed.length) {
-        unresolvedFailures = mergeImportFailures(unresolvedFailures, [], resolvedKeys);
-        failuresBox.innerHTML = renderImportFailures(unresolvedFailures);
-        retryFailed.hidden = unresolvedFailures.length === 0;
-        say(describeSkippedImport(skipped));
+        syncUnresolvedFailures([], resolvedKeys);
+        say([describeSkippedImport(skipped), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
         return;
       }
       for (const [index, file] of pending.entries()) {
