@@ -37,13 +37,17 @@ test('scanner asks for deployment trust before opening a picker', async () => {
   const body = source.slice(openAt);
   const trustAt = body.indexOf('deploymentTrust(');
   assert.ok(trustAt >= 0);
-  for (const site of ['files.click', 'capture.click', "addEventListener('drop'"]) {
+  for (const site of [
+    'acknowledgeTrust(() => pickFiles(files))',
+    'acknowledgeTrust(() => pickFiles(capture))',
+    "addEventListener('drop'",
+  ]) {
     assert.ok(trustAt < body.indexOf(site), site);
   }
   const dropAt = body.indexOf("addEventListener('drop'");
   const dropBody = body.slice(dropAt, body.indexOf('});', dropAt));
   const gateAt = dropBody.indexOf('if (!trustSeen)');
-  const filesAt = dropBody.indexOf('dataTransfer.files');
+  const filesAt = dropBody.indexOf('dataTransfer');
   assert.ok(gateAt >= 0 && filesAt > gateAt);
   assert.equal(dropBody.includes('const picked'), false);
   assert.match(body, /if \(importOnly && trust\.warnBeforePick\) acknowledgeTrust\(\)/);

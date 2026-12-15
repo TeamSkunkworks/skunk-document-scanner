@@ -279,6 +279,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let ended = false;
   let starting = false;
   let busy = false;
+  let lockSerial = 0;
+  let activeFilePicker;
+  const pendingFileSelections = [];
   let timer;
   let observer;
   let detachStreamListeners;
@@ -337,7 +340,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
+    for (const selected of pendingFileSelections) {
+      for (const file of selected) unresolvedFailures.push({ name: file.name, reason: '스캐너를 닫기 전에 저장되지 않았어요.', file });
+    }
+    pendingFileSelections.length = 0;
     let quota = 0;
     for (const item of pendingRetry) if (item.quota) quota += 1;
     for (const item of unresolvedFailures) if (item.quota) quota += 1;
@@ -531,6 +539,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
 
   function lock(value) {
     busy = value;
+    if (value) lockSerial += 1;
+    if (!busy && !ended && dialog.open && pendingFileSelections.length) {
+      const selected = pendingFileSelections.shift();
+      const serialBeforeBring = lockSerial;
+      void bring(selected);
+      if (lockSerial !== serialBeforeBring) return;
+      pendingFileSelections.unshift(selected);
+    }
     setBusy(dialog, value);
     for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
@@ -596,7 +612,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       return;
     }
     syncMutedVideoState();
-    if (!isVideoMuted() && !busy && video.readyState >= 2) {
+    if (!isVideoMuted() && !busy && !activeFilePicker && video.readyState >= 2) {
       const frame = detectDocument(video, mode);
       outline.toggleAttribute('hidden', !frame);
       if (frame) {
@@ -742,7 +758,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
 
   async function bring(selected, { restoreRetryFocus = false } = {}) {
     const chosen = Array.from(selected ?? []);
-    if (!chosen.length || busy) return;
+    if (!chosen.length || busy || ended || !dialog.open) return;
     lock(true);
     const failed = [];
     const resolvedIdentities = new Set();
@@ -923,17 +939,43 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       next();
     });
   }
-  startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => capture.click()));
+  function pickFiles(input) {
+    if (busy || ended || !dialog.open) return;
+    if (activeFilePicker && activeFilePicker !== input) return;
+    activeFilePicker = input;
+    stableFrames = 0;
+    lastFrame = null;
+    input.click();
+  }
+
+  function finishPickingOnFocus() {
+    activeFilePicker = null;
+  }
+
+  window.addEventListener('focus', finishPickingOnFocus);
+
+  startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => pickFiles(capture)));
   cameraPicker?.addEventListener('change', () => {
     if (cameraPicker.value) void startCamera(cameraPicker.value);
   });
   shutter?.addEventListener('click', () => void shoot());
   retryButton.addEventListener('click', () => void retryPending());
-  dialog.querySelector('[data-file]')?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
+  dialog.querySelector('[data-file]')?.addEventListener('click', () => acknowledgeTrust(() => pickFiles(files)));
   function importInput(input) {
-    input.addEventListener('change', async () => {
-      await bring(input.files);
+    const finishPicking = () => {
+      if (activeFilePicker === input) activeFilePicker = null;
+    };
+    input.addEventListener('cancel', (event) => {
+      event.stopPropagation();
+      finishPicking();
+    });
+    input.addEventListener('change', () => {
+      finishPicking();
+      const selected = Array.from(input.files);
       input.value = '';
+      if (!selected.length || ended || !dialog.open) return;
+      if (busy) pendingFileSelections.push(selected);
+      else void bring(selected);
     });
   }
   importInput(files);
@@ -942,7 +984,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     void bring(unresolvedFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
   dialog.addEventListener('cancel', (event) => {
-    if (event.defaultPrevented || busy || discardConfirmed || !pendingRetry.length) return;
+    if (event.defaultPrevented || discardConfirmed) return;
+    if (busy || pendingFileSelections.length) {
+      event.preventDefault();
+      return;
+    }
+    if (!pendingRetry.length) return;
     event.preventDefault();
     setDiscardPrompt(true);
   });
@@ -963,7 +1010,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     requestDialogClose(dialog);
   });
   done.addEventListener('click', () => requestDialogClose(dialog));
-  drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
+  drop?.addEventListener('click', () => acknowledgeTrust(() => pickFiles(files)));
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
     if (!trustSeen) {
@@ -971,7 +1018,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       acknowledgeTrust();
       return;
     }
-    if (!busy) drop.classList.add('over');
+    drop.classList.add('over');
   });
   drop?.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop?.addEventListener('drop', (event) => {
@@ -981,7 +1028,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       acknowledgeTrust();
       return;
     }
-    if (!busy) void bring(event.dataTransfer.files);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (!dropped.length || ended || !dialog.open) return;
+    if (busy) pendingFileSelections.push(dropped);
+    else void bring(dropped);
   });
   if (importOnly && trust.warnBeforePick) acknowledgeTrust();
 }
