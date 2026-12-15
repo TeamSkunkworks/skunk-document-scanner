@@ -295,6 +295,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let mutedPaused = false;
   let lastFrame;
   let lastCapture;
+  let lastCaptureSerial = 0;
+  let captureSerial = 0;
   let stableFrames = 0;
   let pendingRetry = [];
   let cancelledFiles = [];
@@ -629,23 +631,26 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     say('스캔을 보정하는 중…');
     let blob;
     let observation;
+    let shootSerial = 0;
     try {
       const pixels = imageCanvas(video);
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
+      shootSerial = ++captureSerial;
       noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
       lastCapture = observation;
+      lastCaptureSerial = shootSerial;
       stableFrames = 0;
       syncMutedVideoState();
       say(hasUsableVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : mutedPaused ? mutedMessage : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
       if (auto) auto.checked = false;
       if (isQuotaError(error) && blob) {
-        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null }, quota: true });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota: true });
         updateRetryButton();
         say(quotaFailureGuidance('capture'));
       } else if (isLibraryConflict(error) && blob) {
-        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null }, quota: false });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota: false });
         updateRetryButton();
         say(`${message(error, '촬영한 사진을 저장하지 못했어요.')} 실패한 사진 다시 저장으로 이어서 저장할 수 있어요.`);
       } else {
@@ -958,6 +963,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           const count = await append(item.blob, item.options);
           noteSaved(count);
           savedCount += count;
+          if (item.observation && item.options.mode === mode && item.captureSerial > lastCaptureSerial) {
+            lastCapture = item.observation;
+            lastCaptureSerial = item.captureSerial;
+            stableFrames = 0;
+          }
           pendingRetry.shift();
           updateRetryButton();
         } catch (error) {
@@ -989,6 +999,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (event.target.name === 'mode') {
       mode = event.target.value;
       lastFrame = lastCapture = null;
+      lastCaptureSerial = 0;
       stableFrames = 0;
       const center = dialog.querySelector('.camera-guides b');
       if (center) center.hidden = mode !== 'book';
