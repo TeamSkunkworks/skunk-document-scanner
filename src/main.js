@@ -8,6 +8,7 @@ import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFL
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
+import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
 import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
@@ -18,12 +19,22 @@ const toastNode = document.querySelector('#toast');
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const titles = new Intl.Collator('ko-KR', { numeric: true });
 const routeId = () => new URLSearchParams(location.hash.slice(1)).get('doc');
+const routePage = () => new URLSearchParams(location.hash.slice(1)).get('page') ?? undefined;
+
+function readingStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
 const id = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (number) => number.toString(16).padStart(8, '0')).join('');
 let library;
 let summaries;
 let activeDoc = null;
 let navigation = 0;
 let pageId;
+let readingPositionPersistSuppressed = false;
 let urls = new Map();
 const libraryUrls = new Map();
 const libraryCards = new Map();
@@ -389,6 +400,18 @@ function render(focusTarget) {
   const active = document.activeElement;
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
   const { doc, page } = current();
+  if (doc) {
+    pageId = page?.id;
+    if (!readingPositionPersistSuppressed) {
+      if (page) {
+        saveReadingPageId(readingStorage(), doc.id, page.id);
+        setRoute(doc.id, true, page.id);
+      } else {
+        clearReadingPageId(readingStorage(), doc.id);
+        setRoute(doc.id, true);
+      }
+    }
+  }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
     media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
@@ -404,21 +427,29 @@ function render(focusTarget) {
   if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
 }
 
-function setRoute(next, replace = false) {
-  const hash = next ? `#doc=${next}` : '';
+function setRoute(next, replace = false, selectedPageId) {
+  const pageForRoute = next && selectedPageId !== null && !readingPositionPersistSuppressed
+    ? (next === activeDoc?.id
+      ? resolveReadingPageId({ explicitPageId: selectedPageId, routePageId: pageId, pages: activeDoc.pages })
+      : selectedPageId)
+    : undefined;
+  const hash = readingRouteHash(next, pageForRoute);
   if (hash !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash || `${location.pathname}${location.search}`);
 }
 
-function go(doc, selected, replace = false, focusTarget) {
+function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
   ++navigation;
+  readingPositionPersistSuppressed = !persistReadingPosition;
   const previousDocId = activeDoc?.id;
   const moved = previousDocId !== doc?.id;
   const active = document.activeElement;
   const userInitiated = Boolean(active && app.contains(active));
   activeDoc = doc;
-  pageId = selected;
+  pageId = doc
+    ? resolveReadingPageId({ explicitPageId: selected, storedPageId: loadReadingPageId(readingStorage(), doc.id), pages: doc.pages })
+    : undefined;
   if (moved) storageUI.clearMessage();
-  setRoute(doc?.id, replace);
+  setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
   else if (moved && userInitiated) {
     render(doc
@@ -433,8 +464,16 @@ function go(doc, selected, replace = false, focusTarget) {
 async function openDocument(docId, replace = false, page) {
   const request = ++navigation;
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
-  const selected = page && doc?.pages.some((item) => item.id === page) ? page : undefined;
+  const selected = doc
+    ? resolveReadingPageId({
+      explicitPageId: page,
+      routePageId: routeId() === docId ? routePage() : undefined,
+      storedPageId: loadReadingPageId(readingStorage(), doc.id),
+      pages: doc.pages,
+    })
+    : undefined;
   if (request === navigation) {
+    if (docId && !doc) clearReadingPageId(readingStorage(), docId);
     go(doc ?? null, selected, replace);
     if (docId !== null && !doc) toast('요청한 문서를 찾을 수 없어요. 이 브라우저의 이 사이트에 저장된 문서만 링크로 열 수 있어요.');
   }
@@ -573,6 +612,7 @@ async function syncLibrary(change) {
         const summary = summaries.get(activeDoc.id);
         if (!summary) {
           dropLegacyOcrPages(activeDoc.id);
+          clearReadingPageId(readingStorage(), activeDoc.id);
           go(null, undefined, true);
           toast('다른 탭에서 이 문서를 삭제했어요.');
           return;
@@ -582,6 +622,7 @@ async function syncLibrary(change) {
         if (nav !== navigation) return;
         if (!latest) {
           dropLegacyOcrPages(activeDoc.id);
+          clearReadingPageId(readingStorage(), activeDoc.id);
           go(null, undefined, true);
           toast('다른 탭에서 이 문서를 삭제했어요.');
           return;
@@ -752,7 +793,7 @@ function scan(doc, importOnly) {
       storageUI.clearMessage();
       const next = target;
       if (activeDoc?.id === next.id) activeDoc = next;
-      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]');
+      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
       else if (!historyPop && !routeId()) render();
       const success = preservedAsNew
         ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
@@ -896,6 +937,7 @@ app.addEventListener('click', async (event) => {
       case 'home': go(null); break;
       case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
+        readingPositionPersistSuppressed = false;
         pageId = selected;
         const oldList = app.querySelector('.page-list');
         const oldTop = oldList?.scrollTop ?? 0;
@@ -1036,6 +1078,7 @@ app.addEventListener('click', async (event) => {
             }
           }
           summaries.delete(doc.id);
+          clearReadingPageId(readingStorage(), doc.id);
           libraryCards.delete(doc.id);
           dropLegacyOcrPages(doc.id);
           pruneLibraryUrls();
@@ -1070,7 +1113,7 @@ app.addEventListener('click', async (event) => {
             }
           }
           await storageUI.refreshStatus();
-        }, onSaved() { saved('페이지를 삭제했어요.', focusPageRow); },
+        }, onSaved() { readingPositionPersistSuppressed = false; saved('페이지를 삭제했어요.', focusPageRow); },
       }); break;
       case 'move-before':
       case 'move-after': {
@@ -1112,6 +1155,7 @@ async function movePage(doc, page, targetPosition) {
     }
     if (generation !== navigation) return;
     pageId = page.id;
+    readingPositionPersistSuppressed = false;
     saved('페이지 순서를 바꿨어요.', focusPageRow);
   } finally {
     reordering = false;
