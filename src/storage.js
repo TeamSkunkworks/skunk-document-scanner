@@ -36,6 +36,7 @@ export function summarizeStorage(input = {}) {
   const percentUsed = usage !== null && quota > 0 ? Math.min(100, usage / quota * 100) : null;
   const offlineReady = typeof input.offlineReady === 'boolean' ? input.offlineReady : null;
   const swState = typeof input.swState === 'string' && SW_STATES.has(input.swState) ? input.swState : 'unknown';
+  const loading = input.loading === true;
   return {
     usage,
     quota,
@@ -43,7 +44,8 @@ export function summarizeStorage(input = {}) {
     percentUsed,
     persisted,
     persistSupported,
-    canRequestPersist: persistSupported && persisted !== true,
+    canRequestPersist: persistSupported && persisted !== true && !loading,
+    loading,
     offlineReady,
     swState,
     supported: Boolean(estimate || usage !== null || quota !== null || persisted !== null || persistSupported),
@@ -64,12 +66,12 @@ export function storageStatusCopy(input = {}) {
   } else {
     usageLabel = '이 브라우저는 이 출처의 사용량과 한도를 알려주지 않아요.';
   }
-  const persistedLabel = status.persisted === true
+  let persistedLabel = status.persisted === true
     ? '자동 삭제 방지 켜짐'
     : status.persisted === false
       ? '자동 삭제 방지 꺼짐'
       : '자동 삭제 방지 상태 알 수 없음';
-  const persistedDetail = status.persisted === true
+  let persistedDetail = status.persisted === true
     ? '브라우저가 이 출처의 데이터를 자동으로 지우지 않기로 했어요. 그래도 브라우저에서 사이트 데이터를 직접 지우면 문서가 사라질 수 있어요.'
     : status.persisted === false
       ? '브라우저가 오래 쓰지 않은 데이터를 자동으로 지울 수 있어요.'
@@ -85,13 +87,19 @@ export function storageStatusCopy(input = {}) {
           : status.offlineReady === false
             ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
             : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
-  const compactUsage = status.remaining !== null
+  let compactUsage = status.remaining !== null
     ? `남은 공간 약 ${formatStorageBytes(status.remaining)}`
     : status.quota !== null
       ? `예상 한도 약 ${formatStorageBytes(status.quota)}`
       : status.usage !== null
         ? `사용량 약 ${formatStorageBytes(status.usage)}`
         : '저장 사용량 알 수 없음';
+  if (status.loading) {
+    usageLabel = '저장 상태를 확인하는 중이에요.';
+    persistedLabel = '자동 삭제 방지 상태 확인 중…';
+    persistedDetail = '브라우저가 알려주면 자동 삭제 방지 상태를 표시해요. 중요한 문서는 파일로 내보내 백업하세요.';
+    compactUsage = '저장 상태 확인 중…';
+  }
   return {
     status,
     usageLabel,
@@ -122,18 +130,21 @@ export async function readStorageStatus(storage = globalThis.navigator?.storage,
   if (!storage || (typeof storage.estimate !== 'function' && typeof storage.persisted !== 'function' && typeof storage.persist !== 'function')) {
     return summarizeStorage({ offlineReady });
   }
-  let estimate = null;
-  let persisted = null;
-  try {
-    estimate = typeof storage.estimate === 'function' ? await storage.estimate() : null;
-  } catch {
-    estimate = null;
-  }
-  try {
-    persisted = typeof storage.persisted === 'function' ? await storage.persisted() : null;
-  } catch {
-    persisted = null;
-  }
+  const readEstimate = async () => {
+    try {
+      return typeof storage.estimate === 'function' ? await storage.estimate() : null;
+    } catch {
+      return null;
+    }
+  };
+  const readPersisted = async () => {
+    try {
+      return typeof storage.persisted === 'function' ? await storage.persisted() : null;
+    } catch {
+      return null;
+    }
+  };
+  const [estimate, persisted] = await Promise.all([readEstimate(), readPersisted()]);
   return summarizeStorage({
     estimate,
     persisted,
