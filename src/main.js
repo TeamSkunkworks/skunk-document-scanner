@@ -468,6 +468,34 @@ async function appendDoc(doc, pages, options) {
   return next;
 }
 
+async function renameDoc(doc, title) {
+  const { doc: next, summary } = await library.renameDocument(doc, title, Date.now());
+  summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
+  if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
+  return next;
+}
+
+async function savePageTexts(doc, pages) {
+  if (!pages.length) return doc;
+  const { doc: next, summary } = await library.updatePageTexts(doc, pages, Date.now());
+  summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
+  if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
+  return next;
+}
+
+async function reorderDoc(doc, pages) {
+  const { doc: next, summary } = await library.reorderPages(doc, pages.map((page) => page.id), Date.now());
+  summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
+  if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
+  return next;
+}
+
 async function refreshSummaries() {
   summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
   return summaries;
@@ -947,7 +975,10 @@ app.addEventListener('click', async (event) => {
           if ([...updates.keys()].some((pageId) => !live.pages.some((item) => item.id === pageId))) {
             throw new Error('페이지가 삭제되어 적용할 수 없어요.');
           }
-          live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item) });
+          const changedPages = live.pages
+            .filter((item) => updates.has(item.id))
+            .map((item) => applyOcrPatch(item, updates.get(item.id)));
+          live = await savePageTexts(live, changedPages);
         }, async reload() {
           live = await reloadDocument(doc.id);
           return live;
@@ -971,7 +1002,7 @@ app.addEventListener('click', async (event) => {
       case 'rename': {
         let base = doc;
         openRename(doc, async (title) => {
-          base = await saveDoc({ ...base, title });
+          base = await renameDoc(base, title);
         }, (path) => saved(path === 'preserved' ? '수정 내용을 새 문서로 따로 보관했어요.' : '문서 이름을 바꿨어요.', '[data-action="rename"]'), {
           async reload() {
             base = await reloadDocument(doc.id);
@@ -1044,27 +1075,27 @@ app.addEventListener('click', async (event) => {
           const to = from + (action === 'move-before' ? -1 : 1);
           if (from < 0 || to < 0 || to >= pages.length) return null;
           [pages[from], pages[to]] = [pages[to], pages[from]];
-          return { ...base, pages };
+          return pages;
         };
-        let target = swapIn(doc);
-        if (!target) break;
+        let swapped = swapIn(doc);
+        if (!swapped) break;
         reordering = true;
         try {
           try {
-            await saveDoc(target);
+            await reorderDoc(doc, swapped);
           } catch (error) {
             if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
             const latest = await library.get(doc.id);
             if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
-            target = swapIn(latest);
-            if (!target) {
+            swapped = swapIn(latest);
+            if (!swapped) {
               await refreshSummaries();
               activeDoc = latest;
               render();
               toast('다른 탭에서 페이지가 변경되어 최신 순서를 불러왔어요. 순서는 바꾸지 않았어요.');
               break;
             }
-            await saveDoc(target);
+            await reorderDoc(latest, swapped);
           }
           pageId = page.id;
           saved('페이지 순서를 바꿨어요.', focusPageRow);
