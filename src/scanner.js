@@ -339,6 +339,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
     let quota = 0;
     for (const item of pendingRetry) if (item.quota) quota += 1;
@@ -936,6 +937,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     lastFrame = null;
     input.click();
   }
+
+  function finishPickingOnFocus() {
+    activeFilePicker = null;
+  }
+
+  window.addEventListener('focus', finishPickingOnFocus);
 
   startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => pickFiles(capture)));
   cameraPicker?.addEventListener('change', () => {

@@ -102,7 +102,7 @@ test('picker results received during automatic capture are saved once after the 
   await finishWithPageCount(page, dialog, 3);
 });
 
-test('picking files pauses automatic capture and cancel resumes it', { timeout: 45_000 }, async (t) => {
+async function assertAutoResumesAfterPicking(t, returnFromPicker) {
   const { page, dialog } = await openCameraScanner(t);
   const files = dialog.locator('#scan-files');
   await files.evaluate((input) => {
@@ -122,15 +122,27 @@ test('picking files pauses automatic capture and cancel resumes it', { timeout: 
   assert.equal(await dialog.getAttribute('aria-busy'), null);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료');
 
-  assert.equal(await files.evaluate((input) => {
-    const scanner = input.closest('dialog');
-    let reachedScanner = false;
-    const observeCancel = () => { reachedScanner = true; };
-    scanner.addEventListener('cancel', observeCancel);
-    input.dispatchEvent(new Event('cancel', { bubbles: true }));
-    scanner.removeEventListener('cancel', observeCancel);
-    return reachedScanner;
-  }), false);
+  await returnFromPicker({ page, files });
   assert.equal(await auto.isChecked(), true);
   await finishWithPageCount(page, dialog, 1);
+}
+
+test('picking files pauses automatic capture and cancel resumes it', { timeout: 45_000 }, async (t) => {
+  await assertAutoResumesAfterPicking(t, async ({ files }) => {
+    assert.equal(await files.evaluate((input) => {
+      const scanner = input.closest('dialog');
+      let reachedScanner = false;
+      const observeCancel = () => { reachedScanner = true; };
+      scanner.addEventListener('cancel', observeCancel);
+      input.dispatchEvent(new Event('cancel', { bubbles: true }));
+      scanner.removeEventListener('cancel', observeCancel);
+      return reachedScanner;
+    }), false);
+  });
+});
+
+test('window focus resumes automatic capture without a file input event', { timeout: 45_000 }, async (t) => {
+  await assertAutoResumesAfterPicking(t, async ({ page }) => {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  });
 });
