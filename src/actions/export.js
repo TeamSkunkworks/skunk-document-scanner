@@ -447,8 +447,8 @@ export function openExport(doc, currentPage = null) {
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfEngineState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     applyPdfResourceState();
-    if (pdfEngineState === 'ready') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, formats[0]);
-    else if (pdfEngineState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, preparePdfEngineButton);
+    if (pdfEngineState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, preparePdfEngineButton);
+    else restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, formats[0]);
   });
 
   preparePdfButton.addEventListener('click', async () => {
@@ -469,6 +469,7 @@ export function openExport(doc, currentPage = null) {
         pdfResourceState = pdfEngineState === 'unavailable' ? 'unavailable' : 'error';
         applyPdfResourceState();
         if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+        else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
         return;
       }
       applyPdfResourceState();
@@ -479,8 +480,8 @@ export function openExport(doc, currentPage = null) {
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     applyPdfResourceState();
-    if (pdfResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
-    else if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+    if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+    else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
   });
 
   watchOptionalResourceConnection(dialog, () => {
@@ -496,7 +497,7 @@ export function openExport(doc, currentPage = null) {
     syncSelectionUi();
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
-    const imageOnlyPdf = button.dataset.format.startsWith('pdf') && Boolean(pdfImageOnlyInput?.checked) && Boolean(pdfImageOnlyRow && !pdfImageOnlyRow.hidden);
+    const imageOnlyPdf = button.dataset.format.startsWith('pdf') && Boolean(pdfImageOnlyInput?.checked);
     try {
       const { exportDocument } = await import('../output.js');
       if (!dialog.open) return;

@@ -293,6 +293,7 @@ dialog::backdrop { background: #12251db0; }
 .ocr-run-actions { display: grid; gap: 8px; }
 .ocr-guard, .preserved-ocr, .resource-panel { display: grid; gap: 9px; min-width: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--soft); }
 .resource-panel p { color: var(--ink); font-size: 13px; line-height: 1.5; margin: 0; }
+.resource-panel label { color: var(--ink); font-size: 13px; line-height: 1.5; }
 .resource-panel p:focus { outline: 2px solid #2b7958; outline-offset: 3px; }
 .resource-panel .button { min-height: 37px; padding: 6px 12px; font-size: 13px; justify-self: start; }
 .edit-controls > .segmented { align-self: flex-start; }

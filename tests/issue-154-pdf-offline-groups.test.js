@@ -631,3 +631,76 @@ test('export dialog shows font recovery controls in the same dialog when a ready
     await browser.close();
   }
 });
+
+test('export dialog honors the checked image-only choice while the searchable font is still preparing', { timeout: 90_000 }, async () => {
+  const browser = await launchChromium();
+  const server = await preview({
+    plugins: [{
+      name: 'slow-font-response',
+      configurePreviewServer(innerServer) {
+        innerServer.middlewares.use((request, response, next) => {
+          if (!request.url?.includes('GowunDodum')) {
+            next();
+            return;
+          }
+          const timer = setTimeout(() => {
+            if (!response.destroyed) next();
+          }, 5_000);
+          response.on('close', () => clearTimeout(timer));
+        });
+      },
+    }],
+    preview: { host: '127.0.0.1', port: 0, strictPort: false },
+  });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  try {
+    const fixture = await createSampleImage(browser);
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.goto(origin, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+
+    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    const scanDialog = page.locator('dialog[open]');
+    await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
+    await scanDialog.getByText('완료 · 1장').waitFor();
+    await scanDialog.getByRole('button', { name: '완료 · 1장' }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).waitFor();
+
+    const marker = 'PREPARING RACE MARKER';
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const ocrDialog = page.locator('dialog[open]');
+    await ocrDialog.getByLabel('현재 페이지 텍스트').fill(marker);
+    await ocrDialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await ocrDialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
+    await ocrDialog.getByRole('button', { name: '닫기' }).click();
+    await ocrDialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '내보내기' }).click();
+    const exportDialog = page.locator('dialog[open]');
+    await exportDialog.locator('[data-pdf-engine-resource-status]').filter({ hasText: '이미지 PDF 엔진을 아직 내려받지 않았어요.' }).waitFor();
+    await exportDialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF 글꼴을 아직 내려받지 않았어요.' }).waitFor();
+
+    await exportDialog.locator('[data-prepare-pdf-engine]').click();
+    await exportDialog.locator('[data-pdf-engine-resource-status]').filter({ hasText: '이미지 PDF를 만들 엔진을 오프라인으로 사용할 수 있어요.' }).waitFor();
+    await exportDialog.locator('[data-pdf-image-only]').check();
+    assert.match(await exportDialog.locator('[data-format="pdf"] small').textContent(), /이미지 전용이라 텍스트 검색 불가/);
+
+    await exportDialog.locator('[data-prepare-pdf]').click();
+    await exportDialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF 글꼴을 내려받는 중이에요.' }).waitFor();
+    assert.equal(await exportDialog.locator('[data-pdf-image-only-row]').isHidden(), true);
+
+    const pdfBytes = await downloadExport(page, exportDialog, /PDF 문서 · A4 맞춤/);
+    assert.match(await exportDialog.locator('.inline-message').textContent(), /이미지 전용 PDF로 만들었어요/);
+    assert.match(await exportDialog.locator('.inline-message').textContent(), /검색 가능한 텍스트는 들어가지 않았어요/);
+    const extracted = await extractText(await getDocumentProxy(new Uint8Array(pdfBytes)), { mergePages: false });
+    assert.equal((extracted.text[0] ?? '').replace(/\s/g, ''), '');
+    assert.doesNotMatch(extracted.text[0] ?? '', new RegExp(marker));
+
+    await context.close();
+  } finally {
+    server.httpServer.close();
+    await browser.close();
+  }
+});

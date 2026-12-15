@@ -357,13 +357,13 @@ export default defineConfig({
           const groups = [];
           if (name === 'GowunDodum_400Regular.ttf' || isFontkitChunk(entry)) groups.push('pdf-font', 'pdf-searchable');
           if (isPdfLibChunk(entry) || isPakoChunk(entry)) groups.push('pdf', 'pdf-searchable');
-          return groups;
+          return [...new Set(groups)];
         };
         const optionalFiles = allFiles.filter((file) => optionalGroupsFor(file).length > 0);
         const files = allFiles.filter((file) => !optionalFiles.includes(file));
         const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], pdf: [], 'pdf-font': [], 'pdf-searchable': [] };
         for (const file of optionalFiles) for (const group of optionalGroupsFor(file)) optionalGroups[group].push(file);
-        for (const group of ['ocr-kor', 'ocr-eng', 'pdf-searchable']) {
+        for (const group of Object.keys(optionalGroups)) {
           if (!optionalGroups[group].length) throw new Error(`Optional resource group "${group}" is empty`);
         }
         const hashes = {};
