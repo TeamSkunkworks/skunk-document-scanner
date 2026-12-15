@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: [self-hosted, free-tier-amd-2]
+    runs-on: self-hosted
     steps:
       - name: Checkout
         uses: actions/checkout@v7

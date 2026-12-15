@@ -289,4 +289,78 @@ test('focus survives re-rendering and the mobile page list keeps the selected ro
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
   });
+
+  await t.test('deleting the only page focuses the document title when no page row remains', async (t) => {
+    const { page, errors, externalRequests } = await openPage(browser, origin, t);
+    await importDocuments(page, 1);
+    assert.equal((await rowIds(page)).length, 1);
+
+    await activate(page, pageRows(page).nth(0));
+    await waitFocused(currentRow(page));
+    await activate(page, page.locator('[data-action="delete-page"]'));
+    const confirmDialog = page.getByRole('dialog');
+    await activate(page, confirmDialog.getByRole('button', { name: '삭제', exact: true }));
+    await page.getByText('페이지를 삭제했어요.', { exact: true }).waitFor();
+    assert.equal(await pageRows(page).count(), 0);
+    await waitFocused(page.locator('[data-document-title]'));
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
+
+  await t.test('returning while the search term filters out the document focuses the library title', async (t) => {
+    const { page, errors, externalRequests } = await openPage(browser, origin, t);
+    await importDocuments(page, 1);
+    await waitFocused(page.locator('[data-document-title]'));
+
+    await activate(page, page.locator('.back-link'));
+    await page.locator('.document-card-open').waitFor();
+    const docId = await page.locator('.document-card').getAttribute('data-doc-id');
+    await waitFocused(page.locator(`.document-card-open[data-id="${docId}"]`));
+
+    const searchInput = page.locator('#document-search');
+    await searchInput.focus();
+    await page.keyboard.type('page');
+    await waitFocused(searchInput);
+    assert.equal(await page.locator('.document-card-open').count(), 1);
+
+    await activate(page, page.locator(`.document-card-open[data-id="${docId}"]`));
+    await waitFocused(page.locator('[data-document-title]'));
+
+    await activate(page, page.locator('[data-action="rename"]'));
+    const renameDialog = page.getByRole('dialog');
+    const titleInput = renameDialog.locator('input[name="title"]');
+    await titleInput.waitFor();
+    await page.keyboard.type('새 문서 이름');
+    await page.keyboard.press('Enter');
+    await renameDialog.waitFor({ state: 'hidden' });
+    await page.getByText('문서 이름을 바꿨어요.', { exact: true }).waitFor();
+    assert.equal(await page.locator('[data-document-title]').textContent(), '새 문서 이름');
+
+    await activate(page, page.locator('.back-link'));
+    await page.locator('#document-search').waitFor();
+    assert.equal(await page.locator('#document-search').inputValue(), 'page');
+    assert.equal(await page.locator('.document-card-open').count(), 0);
+    await waitFocused(page.locator('[data-library-title]'));
+    assert.equal(await page.locator('[data-library-title]').textContent(), '내 보관함');
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
+
+  await t.test('move-before swaps the selected page with the previous page and keeps focus on its row', async (t) => {
+    const { page, errors, externalRequests } = await openPage(browser, origin, t);
+    await importDocuments(page, 3);
+    const initialIds = await rowIds(page);
+    assert.equal(initialIds.length, 3);
+
+    await activate(page, pageRows(page).nth(1));
+    await waitFocused(currentRow(page));
+    assert.equal((await currentRowState(page)).id, initialIds[1]);
+    await activate(page, page.locator('[data-action="move-before"]'));
+    await page.getByText('페이지 순서를 바꿨어요.', { exact: true }).waitFor();
+    await waitFocused(currentRow(page));
+    assert.equal((await currentRowState(page)).id, initialIds[1]);
+    assert.deepEqual(await rowIds(page), [initialIds[1], initialIds[0], initialIds[2]]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
+  });
 });
