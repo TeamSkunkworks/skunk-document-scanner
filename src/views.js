@@ -190,7 +190,11 @@ export function documentView(doc, selected, imageURL) {
             <div><button type="button" class="icon-button" aria-label="페이지를 앞으로 이동" data-action="move-before"${index === 0 ? ' disabled' : ''}>${icon('up')}</button>
               <button type="button" class="icon-button" aria-label="페이지를 뒤로 이동" data-action="move-after"${index === count - 1 ? ' disabled' : ''}>${icon('down')}</button>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
-          </div>` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
+          </div>
+          ${count > 1 ? `<form class="page-toolbar" data-page-move novalidate>
+            <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required></label>
+              <button type="submit" class="button secondary">이동</button></div>
+          </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
       <aside class="page-stack" aria-label="페이지 목록">
         <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>

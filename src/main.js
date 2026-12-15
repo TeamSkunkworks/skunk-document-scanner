@@ -4,7 +4,7 @@ import { createBackupBlob } from './backup.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -487,8 +487,8 @@ async function savePageTexts(doc, pages) {
   return next;
 }
 
-async function reorderDoc(doc, pages) {
-  const { doc: next, summary } = await library.reorderPages(doc, pages.map((page) => page.id), Date.now());
+async function reorderDoc(doc, pageIds) {
+  const { doc: next, summary } = await library.reorderPages(doc, pageIds);
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -1074,43 +1074,70 @@ app.addEventListener('click', async (event) => {
       }); break;
       case 'move-before':
       case 'move-after': {
-        const swapIn = (base) => {
-          const pages = base.pages.slice();
-          const from = pages.findIndex((item) => item.id === page.id);
-          const to = from + (action === 'move-before' ? -1 : 1);
-          if (from < 0 || to < 0 || to >= pages.length) return null;
-          [pages[from], pages[to]] = [pages[to], pages[from]];
-          return pages;
-        };
-        let swapped = swapIn(doc);
-        if (!swapped) break;
-        reordering = true;
-        try {
-          try {
-            await reorderDoc(doc, swapped);
-          } catch (error) {
-            if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
-            const latest = await library.get(doc.id);
-            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
-            swapped = swapIn(latest);
-            if (!swapped) {
-              await refreshSummaries();
-              activeDoc = latest;
-              render();
-              toast('다른 탭에서 페이지가 변경되어 최신 순서를 불러왔어요. 순서는 바꾸지 않았어요.');
-              break;
-            }
-            await reorderDoc(latest, swapped);
-          }
-          pageId = page.id;
-          saved('페이지 순서를 바꿨어요.', focusPageRow);
-        } finally {
-          reordering = false;
-        }
+        const offset = action === 'move-before' ? -1 : 1;
+        await movePage(doc, page, (pages) => {
+          const currentPosition = pages.findIndex((item) => item.id === page.id) + 1;
+          return currentPosition + offset;
+        });
         break;
       }
     }
   } catch (error) { toast(message(error, '작업을 완료하지 못했어요. 다시 시도해 주세요.')); }
+});
+
+async function movePage(doc, page, targetPosition) {
+  const orderFor = (base) => pageIdsAfterMove(base.pages, page.id, targetPosition(base.pages));
+  const order = orderFor(doc);
+  if (!order) return;
+  const generation = navigation;
+  reordering = true;
+  try {
+    try {
+      await reorderDoc(doc, order);
+    } catch (error) {
+      if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
+      const latest = await library.get(doc.id);
+      if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+      if (generation !== navigation) return;
+      const latestOrder = orderFor(latest);
+      if (!latestOrder) {
+        await refreshSummaries();
+        if (generation !== navigation) return;
+        activeDoc = latest;
+        render(focusPageRow);
+        toast('다른 탭에서 페이지가 변경되어 최신 순서를 불러왔어요. 순서는 바꾸지 않았어요.');
+        return;
+      }
+      await reorderDoc(latest, latestOrder);
+    }
+    if (generation !== navigation) return;
+    pageId = page.id;
+    saved('페이지 순서를 바꿨어요.', focusPageRow);
+  } finally {
+    reordering = false;
+  }
+}
+
+app.addEventListener('submit', async (event) => {
+  const form = event.target;
+  if (!form.matches('[data-page-move]')) return;
+  event.preventDefault();
+  if (reordering) return;
+  const { doc, page } = current();
+  if (!page) return;
+  const input = form.elements.position;
+  if (!input.validity.valid) {
+    input.focus();
+    toast(`1부터 ${doc.pages.length}까지의 정수를 입력해 주세요.`);
+    return;
+  }
+  pendingEditor = undefined;
+  const position = input.valueAsNumber;
+  try {
+    await movePage(doc, page, () => position);
+  } catch (error) {
+    toast(message(error, '페이지 순서를 바꾸지 못했어요. 다시 시도해 주세요.'));
+  }
 });
 
 app.addEventListener('input', (event) => {
