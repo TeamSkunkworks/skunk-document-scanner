@@ -1,4 +1,4 @@
-import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
+import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
 import { message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi, zoomPanStep } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
@@ -126,23 +126,78 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     syncModeUi({ dialog, settings, originalMode, modeChangePlan, bookControls, modeNote, modeConfirm, saveButton });
   }
 
+  const INVALID_CORNERS_GUIDANCE = '먼저 테두리 네 모서리가 서로 교차하지 않게 맞춰 주세요. 테두리를 고친 뒤 다시 시도해 주세요.';
+
+  function cornersAreValid() {
+    return isValidCorners(pixels, settings.corners);
+  }
+
+  function restoreModeRadio() {
+    const radio = dialog.querySelector(`input[name="edit-mode"][value="${settings.mode}"]`);
+    if (radio) radio.checked = true;
+  }
+
+  function restoreSettingsSnapshot(snapshot) {
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, snapshot);
+  }
+
+  function guideToFixCorners(guidance = INVALID_CORNERS_GUIDANCE) {
+    restoreModeRadio();
+    if (confirmingDiscard) setDiscardPrompt(false);
+    showTab('crop');
+    announce(guidance);
+    requestAnimationFrame(() => {
+      if (tab === 'crop') warning.textContent = guidance;
+    });
+    handles[selectedCorner]?.focus({ preventScroll: true });
+  }
+
+  function showOperationFailure(error, fallback) {
+    const guidance = message(error, fallback);
+    restoreModeRadio();
+    if (!cornersAreValid()) {
+      guideToFixCorners(guidance);
+      return;
+    }
+    if (confirmingDiscard) setDiscardPrompt(false);
+    warning.textContent = guidance;
+    announce(guidance);
+  }
+
   function switchMode(nextMode) {
     if (nextMode === settings.mode) return;
-    upgradeLegacyErasures();
-    settings.mode = nextMode;
-    autoSplit = undefined;
-    if (nextMode === 'book') {
-      settings.split ??= null;
-      settings.spreadTurns ??= 0;
-      settings.straighten ??= true;
-      settings.erasures = rebindSpreadErasures(pixels, settings);
-    } else {
-      for (const key of ['split', 'spreadTurns', 'straighten']) {
-        if (Object.hasOwn(initialSettings, key)) settings[key] = initialSettings[key];
-        else delete settings[key];
+    if (!cornersAreValid()) {
+      guideToFixCorners();
+      return;
+    }
+    const settingsSnapshot = structuredClone(settings);
+    const activeSideSnapshot = activeSide;
+    const autoSplitSnapshot = autoSplit;
+    try {
+      upgradeLegacyErasures();
+      settings.mode = nextMode;
+      autoSplit = undefined;
+      if (nextMode === 'book') {
+        settings.split ??= null;
+        settings.spreadTurns ??= 0;
+        settings.straighten ??= true;
+        settings.erasures = rebindSpreadErasures(pixels, settings);
+      } else {
+        for (const key of ['split', 'spreadTurns', 'straighten']) {
+          if (Object.hasOwn(initialSettings, key)) settings[key] = initialSettings[key];
+          else delete settings[key];
+        }
+        settings.erasures = settings.erasures.map((spot) => (spot ? { ...spot, side: 0 } : spot));
+        activeSide = 0;
       }
-      settings.erasures = settings.erasures.map((spot) => (spot ? { ...spot, side: 0 } : spot));
-      activeSide = 0;
+    } catch (error) {
+      restoreSettingsSnapshot(settingsSnapshot);
+      activeSide = activeSideSnapshot;
+      autoSplit = autoSplitSnapshot;
+      legacyChecked = false;
+      showOperationFailure(error, '스캔 유형을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
+      return;
     }
     syncMode();
     const sideSelect = dialog.querySelector('[data-side]');
@@ -379,13 +434,30 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       settings.turns = (settings.turns + 1) % 4;
       showTab('result');
     } else if (button.hasAttribute('data-spread-rotate')) {
-      upgradeLegacyErasures();
-      settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
-      settings.split = null;
-      autoSplit = undefined;
-      settings.erasures = rebindSpreadErasures(pixels, settings);
-      showTab('result');
-      announce(settings.spreadTurns % 2 ? '가로 책등을 세운 뒤 나눕니다' : '원래 방향으로 나눕니다');
+      if (!cornersAreValid()) {
+        guideToFixCorners();
+      } else {
+        const settingsSnapshot = structuredClone(settings);
+        const autoSplitSnapshot = autoSplit;
+        let applied = false;
+        try {
+          upgradeLegacyErasures();
+          settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
+          settings.split = null;
+          autoSplit = undefined;
+          settings.erasures = rebindSpreadErasures(pixels, settings);
+          applied = true;
+        } catch (error) {
+          restoreSettingsSnapshot(settingsSnapshot);
+          autoSplit = autoSplitSnapshot;
+          legacyChecked = false;
+          showOperationFailure(error, '펼친 면 회전을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
+        }
+        if (applied) {
+          showTab('result');
+          announce(settings.spreadTurns % 2 ? '가로 책등을 세운 뒤 나눕니다' : '원래 방향으로 나눕니다');
+        }
+      }
     } else if (button.hasAttribute('data-detect')) {
       const outline = detectDocument(pixels, settings.mode);
       if (outline) {

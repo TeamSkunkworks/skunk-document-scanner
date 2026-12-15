@@ -1,3 +1,5 @@
+import { cropGeometry } from './vision/geometry.js';
+
 export {
   THUMBNAIL_MAX_SIDE,
   readImageHeader,
@@ -28,3 +30,12 @@ export {
   rebindSpreadErasures,
   renderPages,
 } from './vision/render.js';
+
+export function isValidCorners(source, corners) {
+  try {
+    cropGeometry(source, corners);
+    return true;
+  } catch {
+    return false;
+  }
+}
