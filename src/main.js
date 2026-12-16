@@ -229,7 +229,9 @@ function schedulePageThumbnailBackfill(doc) {
   if (!doc || pageBackfillDoc === doc) return;
   if (!doc.pages?.some((page) => !page.thumbnail && page.image instanceof Blob)) return;
   pageBackfillDoc = doc;
+  const revision = doc.revision ?? 0;
   scheduleIdle(async () => {
+    const generated = new Map();
     try {
       for (const page of doc.pages) {
         if (activeDoc !== doc) break;
@@ -237,6 +239,7 @@ function schedulePageThumbnailBackfill(doc) {
         try {
           const thumbnail = await thumbnailFromBlob(page.image);
           page.thumbnail = thumbnail;
+          generated.set(page.id, thumbnail);
           if (activeDoc !== doc) break;
           const url = libraryImageURL(thumbnail);
           const image = app.querySelector(`.page-row[data-id="${CSS.escape(page.id)}"] img`);
@@ -244,6 +247,12 @@ function schedulePageThumbnailBackfill(doc) {
         } catch {
         }
         await nextFramePause();
+      }
+      if (generated.size > 0 && (doc.revision ?? 0) === revision) {
+        try {
+          await library.setPageThumbnails(doc.id, revision, generated);
+        } catch {
+        }
       }
     } finally {
       if (pageBackfillDoc === doc) pageBackfillDoc = null;
