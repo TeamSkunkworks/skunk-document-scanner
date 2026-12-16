@@ -1260,7 +1260,10 @@ async function boot() {
   try {
     library = await openLibrary({ onBlocked: showBlocked, onChange: (change) => { void syncLibrary(change); } });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
-    await storageUI.initStatus();
+    storageUI.getStatus().loading = true;
+    void storageUI.initStatus()
+      .catch(() => { storageUI.getStatus().loading = false; })
+      .then(() => storageUI.updatePanel());
     await openDocument(routeId(), true);
     scheduleCoverThumbnailBackfill();
     scheduleSearchWarmup();
