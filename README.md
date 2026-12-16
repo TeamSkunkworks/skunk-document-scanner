@@ -6,7 +6,7 @@ Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), sea
 
 - **Node.js**: `^20.19.0 || >=22.12.0` (see `package.json`)
 - **Browsers**: Modern Chromium-based, Firefox, and Safari browsers with Service Worker, IndexedDB, WebAssembly, and `MediaDevices` support.
-- **Automated PR Browsers**: Pinned Playwright Chromium (`playwright-core`), plus Firefox/WebKit compat checks when those engines are installed; see `tests/issue-167-firefox-webkit-compat.test.js`. These automated checks do not replace real-device Safari/Android verification.
+- **Automated PR Browsers**: Pinned Playwright Chromium (`playwright-core`), plus Firefox/WebKit checks in `tests/*.compat.test.js`. These automated checks do not replace real-device Safari/Android verification.
 
 ## Clean Checkout Setup & Verification
 
@@ -26,9 +26,9 @@ BROWSER_PATH=/path/to/chrome npm test
 - `npm run dev` — Start Vite dev server.
 - `npm run build` — Build production bundle into `dist/`.
 - `npm run preview` — Preview the production build locally.
-- `npm test` — Build into `dist/`, then run all unit and Playwright browser tests.
-- `npm run test:built` — Run the same tests against the existing `dist/` without rebuilding.
-- `npm run test:compat` — Run the Firefox/WebKit compatibility checks against `dist/` (requires those Playwright engines).
+- `npm test` — Build into `dist/`, then run unit tests and Chromium Playwright tests. Firefox/WebKit checks are not included.
+- `npm run test:built` — Run those same unit and Chromium tests against the existing `dist/` without rebuilding.
+- `npm run test:compat` — Run `tests/*.compat.test.js` against an existing `dist/`. Missing Firefox/WebKit engines skip locally. CI requires the engines, so a missing engine fails this step instead of passing on skips.
 
 ## Local-Only Processing & Network Verification
 

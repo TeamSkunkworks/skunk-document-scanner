@@ -10,6 +10,14 @@ import { startSubpathApp } from './subpath-server.js';
 
 const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
 
+function missingCompatEngine(engineName, requireEngines = process.env.SKUNK_REQUIRE_COMPAT_ENGINES === '1') {
+  const message = `${engineName} 실행 파일을 찾지 못해 이 검증을 건너뜁니다.`;
+  if (requireEngines) {
+    throw new Error(`${message} CI에서는 엔진이 없으면 이 단계를 성공으로 끝내지 않습니다.`);
+  }
+  return message;
+}
+
 function isAllowedRequestUrl(url, origin) {
   try {
     const parsed = new URL(url);
@@ -30,7 +38,7 @@ async function runCompat(t, engineName, engine) {
     executable = '';
   }
   if (!executable || !existsSync(executable)) {
-    t.skip(`${engineName} 실행 파일을 찾지 못해 이 검증을 건너뜁니다.`);
+    t.skip(missingCompatEngine(engineName));
     return;
   }
   const { origin, base } = await startSubpathApp(t);
@@ -50,7 +58,7 @@ async function runCompat(t, engineName, engine) {
     }
   } catch (error) {
     if (/doesn't exist|Please run the following command/.test(error.message)) {
-      t.skip(`${engineName} 실행 파일을 찾지 못해 이 검증을 건너뜁니다.`);
+      t.skip(missingCompatEngine(engineName));
       return;
     }
     throw error;
@@ -121,6 +129,11 @@ async function runCompat(t, engineName, engine) {
   assert.deepEqual(errors, []);
   await context.close();
 }
+
+test('required compat engines fail closed when the executable is missing', () => {
+  assert.equal(typeof missingCompatEngine('Firefox', false), 'string');
+  assert.throws(() => missingCompatEngine('WebKit', true), /CI에서는 엔진이 없으면/);
+});
 
 test('firefox: subpath start, photo import, reopen and offline start', { timeout: 90_000 }, async (t) => {
   await runCompat(t, 'Firefox', firefox);
