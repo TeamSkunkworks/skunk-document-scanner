@@ -400,7 +400,7 @@ test('browser launch failure preserves the error and releases the server port', 
   await new Promise((resolve, reject) => replacement.close((error) => error ? reject(error) : resolve()));
 });
 
-test('E2E: retry-sw repairs missing precache and redundant update recovers to ready', { timeout: 45_000 }, async (t) => {
+test('E2E: retry-sw repairs missing precache and redundant update keeps offline readiness with failure notice', { timeout: 45_000 }, async (t) => {
   const { createServer } = await import('node:http');
   const { extname, resolve } = await import('node:path');
   const distDir = resolve(process.cwd(), 'dist');
@@ -479,7 +479,10 @@ test('E2E: retry-sw repairs missing precache and redundant update recovers to re
   await page.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
 
   await page.evaluate(() => window.__triggerFailedUpdate());
-  await page.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
+  await page.waitForFunction(() => (
+    document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.')
+    && document.body.textContent.includes('새 버전 설치에 실패했어요.')
+  ));
   assert.equal(await page.evaluate(() => document.body.textContent.includes('설치하는 중이에요')), false);
 });
 

@@ -35,12 +35,24 @@ async function startDistServer() {
 }
 
 test('storageStatusCopy distinguishes current offline readiness from update failure', () => {
-  const copy = storageStatusCopy({ swState: 'update-failed', offlineReady: true });
-  assert.match(copy.offlineLabel, /오프라인으로 다시 열 준비가 됐어요/);
-  assert.match(copy.offlineLabel, /새 버전 설치에 실패했어요/);
-  assert.equal(copy.canRetrySwUpdate, true);
-  assert.equal(copy.canRetrySw, false);
-  assert.equal(copy.swUpdateWaiting, false);
+  const readyCopy = storageStatusCopy({ swState: 'update-failed', offlineReady: true });
+  assert.match(readyCopy.offlineLabel, /오프라인으로 다시 열 준비가 됐어요/);
+  assert.match(readyCopy.offlineLabel, /새 버전 설치에 실패했어요/);
+  assert.equal(readyCopy.canRetrySwUpdate, true);
+  assert.equal(readyCopy.canRetrySw, false);
+  assert.equal(readyCopy.swUpdateWaiting, false);
+
+  const notReadyCopy = storageStatusCopy({ swState: 'update-failed', offlineReady: false });
+  assert.match(notReadyCopy.offlineLabel, /준비가 아직 되지 않았어요/);
+  assert.match(notReadyCopy.offlineLabel, /새 버전 설치에도 실패했어요/);
+  assert.equal(notReadyCopy.offlineLabel.includes('준비가 됐어요'), false);
+  assert.equal(notReadyCopy.canRetrySwUpdate, true);
+
+  const unknownCopy = storageStatusCopy({ swState: 'update-failed', offlineReady: null });
+  assert.match(unknownCopy.offlineLabel, /새 버전 설치에 실패했어요/);
+  assert.match(unknownCopy.offlineLabel, /준비가 됐는지는 확인하지 못했어요/);
+  assert.equal(unknownCopy.offlineLabel.includes('준비가 됐어요'), false);
+  assert.equal(unknownCopy.canRetrySwUpdate, true);
 });
 
 test('E2E: failed update keeps current offline readiness visible and retry checks update before user-controlled apply', { timeout: 45_000 }, async (t) => {
@@ -60,6 +72,11 @@ test('E2E: failed update keeps current offline readiness visible and retry check
     window.__updateCalls = 0;
     window.__skipWaitingCalls = 0;
 
+    let precacheReplyMode = 'complete';
+    window.__setPrecacheReplyMode = (mode) => {
+      precacheReplyMode = mode;
+    };
+
     const createWorker = (initialState) => {
       const listeners = new Map();
       const worker = {
@@ -71,6 +88,7 @@ test('E2E: failed update keeps current offline readiness visible and retry check
         },
         postMessage: (msg, ports) => {
           if (msg?.type === 'skunk:precache-status') {
+            if (precacheReplyMode === 'throw') throw new Error('port closed');
             ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
           } else if (msg?.type === 'SKIP_WAITING') {
             window.__skipWaitingCalls += 1;
@@ -103,8 +121,12 @@ test('E2E: failed update keeps current offline readiness visible and retry check
       update: async () => {
         window.__updateCalls += 1;
         if (nextUpdateMode === 'fail-reject') {
-          nextUpdateMode = 'succeed';
+          nextUpdateMode = 'noop';
           throw new Error('network error');
+        }
+        if (nextUpdateMode === 'noop') {
+          nextUpdateMode = 'succeed';
+          return;
         }
         const workerB = createWorker('installing');
         registration.installing = workerB;
@@ -144,7 +166,10 @@ test('E2E: failed update keeps current offline readiness visible and retry check
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
 
-  await page.evaluate(() => window.__triggerRedundantUpdate());
+  await page.evaluate(() => {
+    window.__setPrecacheReplyMode('throw');
+    window.__triggerRedundantUpdate();
+  });
   await page.waitForFunction(() => (
     document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.')
     && document.body.textContent.includes('새 버전 설치에 실패했어요.')
@@ -152,6 +177,15 @@ test('E2E: failed update keeps current offline readiness visible and retry check
   await page.getByRole('button', { name: '업데이트 다시 시도' }).waitFor();
   assert.equal(await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).count(), 0);
 
+  await page.evaluate(() => window.__setPrecacheReplyMode('complete'));
+  await page.getByRole('button', { name: '저장 상태 다시 확인' }).click();
+  await page.waitForFunction(() => (
+    document.querySelector('[data-storage-message]')?.textContent.includes('저장 상태를 다시 확인했어요.')
+    && document.body.textContent.includes('새 버전 설치에 실패했어요.')
+  ));
+  await page.getByRole('button', { name: '업데이트 다시 시도' }).waitFor();
+
+  await page.evaluate(() => window.__setPrecacheReplyMode('throw'));
   await page.getByRole('button', { name: '업데이트 다시 시도' }).click();
   await page.waitForFunction(() => (
     window.__updateCalls === 1
@@ -160,9 +194,18 @@ test('E2E: failed update keeps current offline readiness visible and retry check
   ));
   await page.getByRole('button', { name: '업데이트 다시 시도' }).waitFor();
 
+  await page.evaluate(() => window.__setPrecacheReplyMode('complete'));
   await page.getByRole('button', { name: '업데이트 다시 시도' }).click();
   await page.waitForFunction(() => (
     window.__updateCalls === 2
+    && document.querySelector('[data-storage-message]')?.textContent.includes('새 버전은 아직 없어요.')
+    && document.body.textContent.includes('새 버전 설치에 실패했어요.')
+  ));
+  await page.getByRole('button', { name: '업데이트 다시 시도' }).waitFor();
+
+  await page.getByRole('button', { name: '업데이트 다시 시도' }).click();
+  await page.waitForFunction(() => (
+    window.__updateCalls === 3
     && document.body.textContent.includes('새 버전이 준비됐어요. 현재 작업을 마친 뒤 원하는 시점에 적용할 수 있어요.')
   ));
   assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 0);

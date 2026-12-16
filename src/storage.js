@@ -85,7 +85,9 @@ export function storageStatusCopy(input = {}) {
         : status.swState === 'update-failed'
           ? (status.offlineReady === true
             ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요. 다만 새 버전 설치에 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
-            : '새 버전 설치에 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.')
+            : status.offlineReady === false
+              ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요. 새 버전 설치에도 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
+              : '새 버전 설치에 실패했어요. 현재 버전을 오프라인으로 다시 열 준비가 됐는지는 확인하지 못했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.')
           : status.offlineReady === true
             ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
             : status.offlineReady === false
