@@ -55,7 +55,7 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
   }
   if (!targetDoc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress, pageNumbers);
+    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress, pageNumbers, { imageOnly: options.imageOnly === true });
     return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
