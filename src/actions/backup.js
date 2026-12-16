@@ -1,5 +1,5 @@
 import { parseBackupBlob, summarizeBackup } from '../backup.js';
-import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from '../ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 
 const backupDateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -21,7 +21,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
   const ready = dialog.querySelector('.export-ready');
   const anchor = ready.querySelector('a');
   createButton.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy')) return;
+    if (isBusy(dialog)) return;
     const finishFocus = handoffDialogFocus(dialog, createButton);
     let focusTarget = createButton;
     if (url) {
@@ -80,7 +80,7 @@ export function openRestoreDialog({ restore, onRestored }) {
   const restoreButton = dialog.querySelector('[data-restore-backup]');
   const status = dialog.querySelector('.inline-message');
   function syncControls() {
-    const busy = dialog.hasAttribute('aria-busy');
+    const busy = isBusy(dialog);
     input.disabled = busy;
     restoreButton.disabled = busy || !parsed;
   }
@@ -115,7 +115,7 @@ export function openRestoreDialog({ restore, onRestored }) {
     }
   });
   restoreButton.addEventListener('click', async () => {
-    if (!parsed || dialog.hasAttribute('aria-busy')) return;
+    if (!parsed || isBusy(dialog)) return;
     const finishFocus = handoffDialogFocus(dialog, restoreButton);
     setBusy(dialog, true);
     syncControls();

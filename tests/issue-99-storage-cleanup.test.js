@@ -465,7 +465,7 @@ test('non-quota retry failure unlocks scanner and avoids quota-only close toast'
   await dialog.getByText(/촬영한 사진을 저장하지 못했어요/).waitFor();
   assert.equal(await retry.isEnabled(), true);
   assert.equal(await dialog.getByRole('button', { name: '완료' }).isEnabled(), true);
-  assert.equal(await dialog.getAttribute('aria-busy'), null);
+  assert.equal(await dialog.getAttribute('data-busy'), null);
 
   await dialog.getByRole('button', { name: '완료' }).click();
   await dialog.getByRole('button', { name: '촬영분 버리기' }).click();

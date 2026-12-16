@@ -33,7 +33,8 @@ async function recordStatus(page, selector) {
       const openDialog = document.querySelector('dialog[open]');
       window.__announcements.push({
         text: el.textContent,
-        busy: openDialog?.getAttribute('aria-busy') ?? null,
+        busy: openDialog?.getAttribute('data-busy') ?? null,
+        ariaBusy: openDialog?.getAttribute('aria-busy') ?? null,
         ownBusy: el.getAttribute('aria-busy'),
       });
     });
@@ -249,7 +250,7 @@ test('live regions exist before the first message and announce import, OCR and e
     });
     await scanDialog.locator('.scan-status').filter({ hasText: '파일 1개를 저장하지 못했어요.' }).waitFor();
     let recorded = await announcements(page);
-    assert.ok(recorded.some((entry) => entry.text.includes('사진을 보정하는 중…') && entry.busy === 'true' && entry.ownBusy === 'false'));
+    assert.ok(recorded.some((entry) => entry.text.includes('사진을 보정하는 중…') && entry.busy === 'true' && entry.ariaBusy === null && entry.ownBusy === 'false'));
     assert.ok(recorded.some((entry) => entry.text.includes('파일 1개를 저장하지 못했어요.') && entry.text.includes('실패 1개')));
     assert.equal(await page.evaluate(() => document.activeElement?.id), '');
     await scanDialog.locator('[data-done]').click();
@@ -265,7 +266,7 @@ test('live regions exist before the first message and announce import, OCR and e
     await exportDialog.locator('.export-ready').waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('.inline-message')?.textContent.startsWith('파일을 준비했어요'));
     recorded = await announcements(page);
-    assert.ok(recorded.some((entry) => entry.text === '이 기기에서 파일을 만드는 중…' && entry.busy === 'true' && entry.ownBusy === 'false'));
+    assert.ok(recorded.some((entry) => entry.text === '이 기기에서 파일을 만드는 중…' && entry.busy === 'true' && entry.ariaBusy === null && entry.ownBusy === 'false'));
     assert.ok(recorded.some((entry) => entry.text.startsWith('파일을 준비했어요')));
     assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('.export-ready a')), true);
     assert.deepEqual(errors, []);
@@ -439,7 +440,7 @@ test('live regions exist before the first message and announce import, OCR and e
     assert.equal(await dialog.locator('.inline-message').textContent(), '문자 인식을 완료했어요.');
 
     const recorded = await announcements(page);
-    assert.ok(recorded.some((entry) => entry.text === '문자 인식기를 여는 중…' && entry.busy === 'true' && entry.ownBusy === 'false'));
+    assert.ok(recorded.some((entry) => entry.text === '문자 인식기를 여는 중…' && entry.busy === 'true' && entry.ariaBusy === null && entry.ownBusy === 'false'));
     const progressAnnouncements = recorded.filter((entry) => entry.text.startsWith('글자를 읽는 중…'));
     assert.ok(progressAnnouncements.length >= 1, `expected at least one progress announcement, got ${JSON.stringify(recorded)}`);
     assert.ok(progressAnnouncements.length <= 4, `expected milestone-only progress announcements, got ${progressAnnouncements.length}: ${JSON.stringify(progressAnnouncements)}`);
