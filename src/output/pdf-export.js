@@ -60,7 +60,13 @@ export function yieldToPaint() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+export function throwIfAborted(signal) {
+  if (signal?.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
+}
+
 export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {}) {
+  const signal = options?.signal;
+  throwIfAborted(signal);
   assertPdfExportSize(doc.pages);
   const imageOnly = options?.imageOnly === true;
   let pdfLib;
@@ -75,6 +81,7 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
     popGraphicsState, pushGraphicsState, setTextRenderingMode,
   } = pdfLib;
+  throwIfAborted(signal);
   const pdf = await PDFDocument.create();
   pdf.setTitle(doc.title);
   let font;
@@ -89,7 +96,9 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
   const total = doc.pages.length;
 
   for (const [pageIndex, source] of doc.pages.entries()) {
+    throwIfAborted(signal);
     const image = await pdf.embedJpg(await source.image.arrayBuffer());
+    throwIfAborted(signal);
     const { width, height } = fitA4
       ? image.scaleToFit(...PageSizes.A4)
       : image.scale(Math.min(1, 14400 / Math.max(image.width, image.height)));
@@ -102,14 +111,21 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
     const lines = imageOnly ? [] : sourceLines;
     if (lines.length) {
       if (!font) {
+        throwIfAborted(signal);
         try {
           const [{ default: fontkit }, fontBytes] = await Promise.all([
-            import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴'),
+            import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴', signal),
           ]);
+          throwIfAborted(signal);
           pdf.registerFontkit(fontkit);
           font = await pdf.embedFont(fontBytes, { subset: true });
+          throwIfAborted(signal);
           supportsPrimary = createFontSupport(font);
         } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') {
+            throwIfAborted(signal);
+            throw error;
+          }
           const fontError = new Error('검색 가능한 PDF 글꼴을 불러오지 못했어요. 네트워크에 연결하거나 검색 가능한 PDF를 오프라인으로 준비한 뒤 다시 시도해 주세요. 글꼴 없이 만들려면 이미지 전용 PDF로 만들기를 선택해 주세요.', { cause: error });
           fontError.code = 'pdf-font-unavailable';
           throw fontError;
@@ -117,7 +133,9 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
       }
       const ensureSymbolSupport = async () => {
         if (!symbolFont) {
+          throwIfAborted(signal);
           symbolFont = await pdf.embedFont(StandardFonts.Symbol);
+          throwIfAborted(signal);
           supportsSymbol = createFontSupport(symbolFont);
         }
         return supportsSymbol;
@@ -125,6 +143,7 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
       const preparedLines = [];
       let pageHasSupportedRuns = false;
       for (const [index, { text, box }] of lines.entries()) {
+        throwIfAborted(signal);
         const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
         if (!line) continue;
         let needsSymbol = false;
@@ -196,11 +215,16 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
         page.pushOperators(popGraphicsState());
       }
     }
+    throwIfAborted(signal);
     onProgress?.({ completed: pageIndex + 1, total });
+    throwIfAborted(signal);
     if (pageIndex + 1 < total) await yieldToPaint();
   }
+  throwIfAborted(signal);
+  const savedPdf = await pdf.save();
+  throwIfAborted(signal);
   return {
-    blob: new Blob([await pdf.save()], { type: 'application/pdf' }),
+    blob: new Blob([savedPdf], { type: 'application/pdf' }),
     textReport: {
       unsupportedChars: [...unsupportedChars],
       unsupportedPages: [...unsupportedPages],
