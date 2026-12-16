@@ -26,8 +26,20 @@ jobs:
       - name: Install pinned Playwright Chromium
         run: npx playwright-core install chromium --with-deps
 
+      - name: Install pinned Playwright Firefox and WebKit
+        continue-on-error: true
+        run: npx playwright-core install firefox webkit
+
       - name: Build
+        id: build
         run: npm run build
 
       - name: Run tests
         run: npm run test:built
+
+      - name: Run Firefox and WebKit compatibility tests
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        env:
+          SKUNK_REQUIRE_COMPAT_ENGINES: '1'
+        run: npm run test:compat

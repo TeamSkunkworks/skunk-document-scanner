@@ -9,6 +9,7 @@ const testsDir = join(fileURLToPath(root), 'tests');
 const files = [];
 for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
   if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.test.js')) continue;
+  if (entry.name.endsWith('.compat.test.js')) continue;
   if (unitOnly && readFileSync(join(testsDir, entry.name), 'utf8').includes("from './launch-chromium.js'")) continue;
   files.push(join('tests', entry.name));
 }

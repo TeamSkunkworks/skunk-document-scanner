@@ -1,72 +1,12 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { launchChromium } from './launch-chromium.js';
-
-const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
-const mimeTypes = {
-  '.css': 'text/css; charset=utf-8',
-  '.gz': 'application/gzip',
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.ttf': 'font/ttf',
-  '.txt': 'text/plain; charset=utf-8',
-  '.webmanifest': 'application/manifest+json',
-};
-
-async function startSubpathApp(t) {
-  let browser;
-  let server;
-  t.after(async () => {
-    await browser?.close();
-    if (server) await new Promise((resolve) => {
-      server.close(resolve);
-      server.closeAllConnections();
-    });
-  });
-  const sendMissing = (response, pathname) => {
-    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-    response.end(`server-404 ${pathname}`);
-  };
-  server = createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://127.0.0.1');
-    if (url.pathname === '/app') {
-      response.writeHead(302, { location: '/app/' });
-      response.end();
-      return;
-    }
-    if (!url.pathname.startsWith('/app/')) {
-      sendMissing(response, url.pathname);
-      return;
-    }
-    let relative = decodeURIComponent(url.pathname.slice('/app/'.length));
-    if (relative === '' || relative.endsWith('/')) relative += 'index.html';
-    const safe = normalize(relative).replace(/^[/\\]+/, '');
-    if (safe.startsWith('..')) {
-      sendMissing(response, url.pathname);
-      return;
-    }
-    try {
-      const body = await readFile(join(distRoot, safe));
-      response.writeHead(200, { 'content-type': mimeTypes[extname(safe)] ?? 'application/octet-stream' });
-      response.end(body);
-    } catch {
-      sendMissing(response, url.pathname);
-    }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  browser = await launchChromium();
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  return { browser, origin, base: `${origin}/app/` };
-}
+import { startSubpathApp } from './subpath-server.js';
 
 test('service worker serves query-bearing precached static files offline and keeps unknown query paths falling through', { timeout: 45_000 }, async (t) => {
-  const { browser, base } = await startSubpathApp(t);
+  const { base } = await startSubpathApp(t);
+  const browser = await launchChromium();
+  t.after(() => browser.close());
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
