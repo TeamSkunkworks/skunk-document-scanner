@@ -370,3 +370,58 @@ test('E2E: apply button re-verifies waiting worker and refuses to apply if cache
     true,
   );
 });
+
+test('E2E: service worker refusal of SKIP_WAITING restores the retry flow instead of hanging', { timeout: 45_000 }, async (t) => {
+  const { browser, port } = await launchDistServer(t);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.__skipWaitingCalls = 0;
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const waitingWorker = {
+      state: 'installed',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        } else if (msg?.type === 'SKIP_WAITING') {
+          window.__skipWaitingCalls += 1;
+          ports?.[0]?.postMessage({ type: 'SKIP_WAITING', applied: false, missing: ['scan.svg'] });
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: waitingWorker,
+      active: activeWorker,
+      addEventListener: () => {},
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: activeWorker,
+        register: async () => registration,
+        addEventListener: () => {},
+      },
+    });
+  });
+
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();
+  await page.getByRole('button', { name: '새 버전 적용하기' }).click();
+
+  await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '새 버전 적용하기' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 1);
+  assert.equal(
+    await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('완전하지 않아 적용하지 않았어요')),
+    true,
+  );
+  assert.equal(page.url(), `http://127.0.0.1:${port}/`);
+});

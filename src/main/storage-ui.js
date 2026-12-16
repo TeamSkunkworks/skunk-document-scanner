@@ -73,6 +73,24 @@ export function createStorageUI({ app, getNavigation }) {
     return sendSwMessage(worker, 'skunk:repair-precache', 15000);
   }
 
+  function sendSkipWaiting(worker) {
+    if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(null), 8000);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(event.data?.applied === true);
+      };
+      try {
+        worker.postMessage({ type: 'SKIP_WAITING' }, [channel.port2]);
+      } catch {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
+  }
+
   async function applyPrecacheVerification(worker, generation) {
     const complete = await verifyPrecache(worker);
     if (generation !== swSyncGeneration) return;
@@ -215,7 +233,14 @@ export function createStorageUI({ app, getNavigation }) {
       return;
     }
     applyingSwUpdate = true;
-    waiting.postMessage({ type: 'SKIP_WAITING' });
+    const applied = await sendSkipWaiting(waiting);
+    if (applied === true) return;
+    applyingSwUpdate = false;
+    const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
+    if (generation !== swSyncGeneration) return;
+    storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
+    setSwStatus('failed', activeComplete === null ? null : activeComplete);
+    updatePanel(true);
   }
 
   function registerCurrentClient() {
