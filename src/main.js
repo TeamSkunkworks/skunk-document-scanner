@@ -983,6 +983,10 @@ app.addEventListener('click', async (event) => {
         await storageUI.retryServiceWorker(button);
         break;
       }
+      case 'retry-sw-update': {
+        await storageUI.retryServiceWorkerUpdate(button);
+        break;
+      }
       case 'apply-sw-update': {
         storageUI.applyServiceWorkerUpdate(button);
         break;

@@ -106,7 +106,13 @@ export function createStorageUI({ app, getNavigation }) {
           }
         } else if (worker.state === 'redundant') {
           if (registration.active) {
-            await applyPrecacheVerification(registration.active, generation);
+            const complete = await verifyPrecache(registration.active);
+            if (generation !== swSyncGeneration) return;
+            if (complete === false) {
+              setSwStatus('failed', false);
+            } else {
+              setSwStatus('update-failed', complete);
+            }
           } else {
             setSwStatus('failed', false);
           }
@@ -158,6 +164,27 @@ export function createStorageUI({ app, getNavigation }) {
       }
     } else {
       await registerServiceWorker();
+    }
+  }
+
+  async function retryServiceWorkerUpdate(button) {
+    button.disabled = true;
+    if (!swRegistration || typeof swRegistration.update !== 'function') {
+      await registerServiceWorker();
+      return;
+    }
+    const generation = ++swSyncGeneration;
+    const previousOfflineReady = storageStatus.offlineReady;
+    setSwStatus('installing', previousOfflineReady);
+    try {
+      await swRegistration.update();
+      if (generation !== swSyncGeneration) return;
+      await syncSwState(swRegistration);
+    } catch {
+      if (generation !== swSyncGeneration) return;
+      const complete = swRegistration.active ? await verifyPrecache(swRegistration.active) : false;
+      if (generation !== swSyncGeneration) return;
+      setSwStatus(complete === false ? 'failed' : 'update-failed', complete);
     }
   }
 
@@ -215,6 +242,7 @@ export function createStorageUI({ app, getNavigation }) {
     initStatus,
     syncServiceWorker: () => (swRegistration ? syncSwState(swRegistration) : Promise.resolve()),
     retryServiceWorker,
+    retryServiceWorkerUpdate,
     applyServiceWorkerUpdate,
     startServiceWorkerLifecycle,
   };
