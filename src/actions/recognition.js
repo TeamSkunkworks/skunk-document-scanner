@@ -242,7 +242,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     photoImage.style.transform = photoZoom.scale === 1 ? '' : `translate(${photoZoom.x}px, ${photoZoom.y}px) scale(${photoZoom.scale})`;
     photoViewport.classList.toggle('zoomed', photoZoom.scale > 1);
     photoZoomLevel.textContent = formatZoom(photoZoom.scale);
-    const busy = isBusy();
+    const busy = operationBusy();
     photoToggle.disabled = busy || !photoBlob;
     photoZoomOutButton.disabled = busy || photoZoom.scale <= 1;
     photoZoomInButton.disabled = busy || photoZoom.scale >= maxZoom;
@@ -359,7 +359,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   function handlePhotoKeydown(event) {
-    if (event.target !== event.currentTarget || isBusy()) return;
+    if (event.target !== event.currentTarget || operationBusy()) return;
     const directions = { ArrowUp: [0, -photoPanStep], ArrowDown: [0, photoPanStep], ArrowLeft: [-photoPanStep, 0], ArrowRight: [photoPanStep, 0] };
     const direction = directions[event.key];
     if (direction) {
@@ -378,7 +378,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   function startPhotoPan(event) {
-    if (isBusy() || event.target.closest?.('button')) return;
+    if (operationBusy() || event.target.closest?.('button')) return;
     if (photoPinch.down(event)) {
       photoPanDrag = null;
       photoViewport.classList.remove('dragging');
@@ -425,7 +425,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   photoViewport.addEventListener('pointerup', endPhotoPan);
   photoViewport.addEventListener('pointercancel', endPhotoPan);
   photoViewport.addEventListener('wheel', (event) => {
-    if (isBusy() || !(event.ctrlKey || event.metaKey)) return;
+    if (operationBusy() || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
     setPhotoZoom(photoZoom.scale * Math.exp(-deltaY * 0.0015));
@@ -452,12 +452,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     return normalizeCorrection(textarea.value);
   }
 
-  function isBusy() {
+  function operationBusy() {
     return busyOperation || Boolean(activeController);
   }
 
   function sync() {
-    const busy = isBusy();
+    const busy = operationBusy();
     setBusy(dialog, busy);
     for (const control of form.elements) control.disabled = busy;
     const running = Boolean(activeController);
@@ -572,8 +572,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (request !== ocrResourceRequest || !dialog.isConnected) return;
     ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     sync();
-    if (!isBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
-    else if (!isBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
+    if (!operationBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
+    else if (!operationBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
   });
 
   function clearConfirm() {
