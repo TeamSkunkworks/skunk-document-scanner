@@ -272,11 +272,38 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
+async function missingPrecacheFiles() {
+  const cache = await caches.open(cacheName);
+  const missing = [];
+  for (const url of urls) {
+    const cached = await cacheMatch(cache, url);
+    if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(fileByUrl.get(url) ?? url);
+  }
+  return missing;
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data) return;
   if (data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    const port = event.ports?.[0];
+    const reply = (payload) => {
+      try {
+        port?.postMessage(payload);
+      } catch {}
+    };
+    const task = (async () => {
+      const missing = await missingPrecacheFiles();
+      if (missing.length) {
+        reply({ type: 'SKIP_WAITING', applied: false, missing });
+        return;
+      }
+      await self.skipWaiting();
+      reply({ type: 'SKIP_WAITING', applied: true, missing: [] });
+    })().catch(() => {
+      reply({ type: 'SKIP_WAITING', applied: false, missing: [...FILES] });
+    });
+    if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
   }
   if (data.type === 'skunk:client-register') {
@@ -309,12 +336,7 @@ self.addEventListener('message', (event) => {
       } catch {}
     };
     const task = (async () => {
-      const cache = await caches.open(cacheName);
-      const missing = [];
-      for (const url of urls) {
-        const cached = await cacheMatch(cache, url);
-        if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(fileByUrl.get(url) ?? url);
-      }
+      const missing = await missingPrecacheFiles();
       reply({
         type: 'skunk:precache-status',
         complete: missing.length === 0,

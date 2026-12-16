@@ -975,7 +975,7 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'apply-sw-update': {
-        storageUI.applyServiceWorkerUpdate(button);
+        await storageUI.applyServiceWorkerUpdate(button);
         break;
       }
       case 'clear-search': {

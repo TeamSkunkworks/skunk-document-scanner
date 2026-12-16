@@ -83,13 +83,31 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
+  async function verifyWaitingUpdate(registration, waitingWorker, generation) {
+    const [waitingComplete, activeComplete] = await Promise.all([
+      verifyPrecache(waitingWorker),
+      registration.active ? verifyPrecache(registration.active) : Promise.resolve(false),
+    ]);
+    if (generation !== swSyncGeneration) return;
+    const offlineReady = activeComplete === null ? null : activeComplete;
+    if (waitingComplete === true) {
+      setSwStatus('waiting', offlineReady);
+    } else if (waitingComplete === false) {
+      setSwStatus('failed', offlineReady);
+    } else if (activeComplete === true) {
+      setSwStatus('ready', true);
+    } else if (activeComplete === false) {
+      setSwStatus('failed', false);
+    } else {
+      setSwStatus('unknown', null);
+    }
+  }
+
   async function syncSwState(registration) {
     if (!registration) return;
     const generation = ++swSyncGeneration;
     if (registration.waiting) {
-      const complete = registration.active ? await verifyPrecache(registration.active) : false;
-      if (generation !== swSyncGeneration) return;
-      setSwStatus('waiting', complete === null ? null : complete);
+      await verifyWaitingUpdate(registration, registration.waiting, generation);
       return;
     }
     if (registration.installing) {
@@ -100,7 +118,7 @@ export function createStorageUI({ app, getNavigation }) {
         if (generation !== swSyncGeneration) return;
         if (worker.state === 'installed') {
           if (navigator.serviceWorker.controller) {
-            setSwStatus('waiting', previousOfflineReady);
+            await verifyWaitingUpdate(registration, registration.waiting ?? worker, generation);
           } else {
             await applyPrecacheVerification(registration.active ?? worker, generation);
           }
@@ -147,12 +165,32 @@ export function createStorageUI({ app, getNavigation }) {
   async function retryServiceWorker(button) {
     button.disabled = true;
     const generation = ++swSyncGeneration;
-    setSwStatus('installing', false);
+    const previousOfflineReady = swRegistration?.active ? storageStatus.offlineReady : false;
+    setSwStatus('installing', previousOfflineReady);
+    if (swRegistration?.waiting) {
+      const [waitingRepaired, activeComplete] = await Promise.all([
+        repairPrecache(swRegistration.waiting),
+        swRegistration.active ? verifyPrecache(swRegistration.active) : Promise.resolve(false),
+      ]);
+      if (generation !== swSyncGeneration) return;
+      let offlineReady = activeComplete === null ? null : activeComplete;
+      if (activeComplete === false && swRegistration.active) {
+        const activeRepaired = await repairPrecache(swRegistration.active);
+        if (generation !== swSyncGeneration) return;
+        offlineReady = activeRepaired === null ? null : activeRepaired;
+      }
+      if (waitingRepaired === true) {
+        setSwStatus('waiting', offlineReady);
+      } else {
+        setSwStatus('failed', offlineReady);
+      }
+      return;
+    }
     if (swRegistration?.active) {
       const repaired = await repairPrecache(swRegistration.active);
       if (generation !== swSyncGeneration) return;
       if (repaired === true) {
-        setSwStatus(swRegistration.waiting ? 'waiting' : 'ready', true);
+        setSwStatus('ready', true);
       } else {
         await registerServiceWorker();
       }
@@ -161,12 +199,23 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
-  function applyServiceWorkerUpdate(button) {
-    if (swRegistration?.waiting) {
-      applyingSwUpdate = true;
-      button.disabled = true;
-      swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+  async function applyServiceWorkerUpdate(button) {
+    const waiting = swRegistration?.waiting;
+    if (!waiting) return;
+    button.disabled = true;
+    const generation = ++swSyncGeneration;
+    const complete = await verifyPrecache(waiting);
+    if (generation !== swSyncGeneration) return;
+    if (complete !== true || swRegistration?.waiting !== waiting) {
+      const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
+      if (generation !== swSyncGeneration) return;
+      storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
+      setSwStatus('failed', activeComplete === null ? null : activeComplete);
+      updatePanel(true);
+      return;
     }
+    applyingSwUpdate = true;
+    waiting.postMessage({ type: 'SKIP_WAITING' });
   }
 
   function registerCurrentClient() {
