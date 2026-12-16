@@ -111,15 +111,19 @@ async function runCompat(t, engineName, engine) {
     }
     throw error;
   }
-  const page = await context.newPage();
-  page.setDefaultTimeout(10_000);
   const errors = [];
   const externalRequests = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  const trackPageErrors = (target) => {
+    target.on('pageerror', (error) => errors.push(error.message));
+  };
+  for (const existingPage of context.pages()) trackPageErrors(existingPage);
+  context.on('page', trackPageErrors);
   context.on('request', (request) => {
     const url = request.url();
     if (!isAllowedRequestUrl(url, origin)) externalRequests.push(url);
   });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
 
   let response = await page.goto(base);
   assert.equal(response.status(), 200);
