@@ -68,10 +68,19 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
   const signal = options?.signal;
   throwIfAborted(signal);
   assertPdfExportSize(doc.pages);
+  const imageOnly = options?.imageOnly === true;
+  let pdfLib;
+  try {
+    pdfLib = await import('pdf-lib');
+  } catch (error) {
+    const engineError = new Error('PDF 엔진을 불러오지 못했어요. 네트워크에 연결하거나 이미지 PDF 엔진을 오프라인으로 준비한 뒤 다시 시도해 주세요.', { cause: error });
+    engineError.code = 'pdf-engine-unavailable';
+    throw engineError;
+  }
   const {
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
     popGraphicsState, pushGraphicsState, setTextRenderingMode,
-  } = await import('pdf-lib');
+  } = pdfLib;
   throwIfAborted(signal);
   const pdf = await PDFDocument.create();
   pdf.setTitle(doc.title);
@@ -83,6 +92,7 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
   const unsupportedPages = new Set();
   const fallbackChars = new Set();
   let hasSearchableText = false;
+  let omittedSearchText = false;
   const total = doc.pages.length;
 
   for (const [pageIndex, source] of doc.pages.entries()) {
@@ -96,25 +106,30 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
     const imageX = (page.getWidth() - width) / 2;
     const imageY = (page.getHeight() - height) / 2;
     page.drawImage(image, { x: imageX, y: imageY, width, height });
-    const lines = searchLines(source);
+    const sourceLines = searchLines(source);
+    if (imageOnly && sourceLines.length) omittedSearchText = true;
+    const lines = imageOnly ? [] : sourceLines;
     if (lines.length) {
       if (!font) {
         throwIfAborted(signal);
-        let fontkit;
-        let fontBytes;
         try {
-          [{ default: fontkit }, fontBytes] = await Promise.all([
+          const [{ default: fontkit }, fontBytes] = await Promise.all([
             import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴', signal),
           ]);
+          throwIfAborted(signal);
+          pdf.registerFontkit(fontkit);
+          font = await pdf.embedFont(fontBytes, { subset: true });
+          throwIfAborted(signal);
+          supportsPrimary = createFontSupport(font);
         } catch (error) {
-          if (signal?.aborted || error?.name === 'AbortError') throwIfAborted(signal);
-          throw error;
+          if (signal?.aborted || error?.name === 'AbortError') {
+            throwIfAborted(signal);
+            throw error;
+          }
+          const fontError = new Error('검색 가능한 PDF 글꼴을 불러오지 못했어요. 네트워크에 연결하거나 검색 가능한 PDF를 오프라인으로 준비한 뒤 다시 시도해 주세요. 글꼴 없이 만들려면 이미지 전용 PDF로 만들기를 선택해 주세요.', { cause: error });
+          fontError.code = 'pdf-font-unavailable';
+          throw fontError;
         }
-        throwIfAborted(signal);
-        pdf.registerFontkit(fontkit);
-        font = await pdf.embedFont(fontBytes, { subset: true });
-        throwIfAborted(signal);
-        supportsPrimary = createFontSupport(font);
       }
       const ensureSymbolSupport = async () => {
         if (!symbolFont) {
@@ -215,6 +230,8 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
       unsupportedPages: [...unsupportedPages],
       fallbackChars: [...fallbackChars],
       hasSearchableText,
+      imageOnly,
+      omittedSearchText,
     },
   };
 }

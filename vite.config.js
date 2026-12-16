@@ -340,14 +340,13 @@ export default defineConfig({
         const allFiles = [...new Set(['index.html', ...publicFiles, ...Object.keys(generatedAssets), ...names])];
         const bundleEntryName = (file) => bundle[file]?.name ?? file.split('/').pop() ?? file;
         const normalizedModulePath = (value) => String(value ?? '').replaceAll('\\', '/');
-        const isPdfChunk = (entry) => {
-          if (entry?.type !== 'chunk') return false;
-          const facade = normalizedModulePath(entry.facadeModuleId);
-          return facade.includes('pdf-lib/') || facade.includes('@pdf-lib/fontkit/') || Object.keys(entry.modules ?? {}).some((modulePath) => {
-            const normalized = normalizedModulePath(modulePath);
-            return normalized.includes('pdf-lib/') || normalized.includes('@pdf-lib/fontkit/') || normalized.includes('node_modules/pako/');
-          });
-        };
+        const chunkModulePaths = (entry) => [
+          normalizedModulePath(entry?.facadeModuleId),
+          ...Object.keys(entry?.modules ?? {}).map((modulePath) => normalizedModulePath(modulePath)),
+        ];
+        const isPdfLibChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/pdf-lib/') && !path.includes('/@pdf-lib/'));
+        const isFontkitChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/@pdf-lib/fontkit/'));
+        const isPakoChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/pako/'));
         const optionalGroupsFor = (file) => {
           const entry = bundle[file];
           const name = bundleEntryName(file);
@@ -355,15 +354,17 @@ export default defineConfig({
           if (name === 'kor.traineddata.gz') return ['ocr-kor'];
           if (name === 'eng.traineddata.gz') return ['ocr-eng'];
           if (name === 'tesseract-core-lstm.wasm.js' || name === 'worker.min.js') return ['ocr-kor', 'ocr-eng'];
-          if (name === 'GowunDodum_400Regular.ttf' || isPdfChunk(entry)) return ['pdf-searchable'];
-          return [];
+          const groups = [];
+          if (name === 'GowunDodum_400Regular.ttf' || isFontkitChunk(entry)) groups.push('pdf-font', 'pdf-searchable');
+          if (isPdfLibChunk(entry) || isPakoChunk(entry)) groups.push('pdf', 'pdf-searchable');
+          return [...new Set(groups)];
         };
         const optionalFiles = allFiles.filter((file) => optionalGroupsFor(file).length > 0);
         const files = allFiles.filter((file) => !optionalFiles.includes(file));
-        const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], 'pdf-searchable': [] };
+        const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], pdf: [], 'pdf-font': [], 'pdf-searchable': [] };
         for (const file of optionalFiles) for (const group of optionalGroupsFor(file)) optionalGroups[group].push(file);
-        for (const [group, members] of Object.entries(optionalGroups)) {
-          if (!members.length) throw new Error(`Optional resource group "${group}" is empty`);
+        for (const group of Object.keys(optionalGroups)) {
+          if (!optionalGroups[group].length) throw new Error(`Optional resource group "${group}" is empty`);
         }
         const hashes = {};
         const decodedHashes = {};

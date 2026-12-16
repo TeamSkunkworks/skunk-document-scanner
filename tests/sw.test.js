@@ -320,6 +320,11 @@ function createPolicyBundle() {
       code: 'export const extension = true;',
       facadeModuleId: '/node_modules/pdf-lib/extension.js',
     },
+    'assets/pako.js': {
+      type: 'chunk',
+      code: 'export const pako = true;',
+      facadeModuleId: '/node_modules/pako/index.js',
+    },
     'assets/font.ttf': { type: 'asset', name: 'GowunDodum_400Regular.ttf', source: 'font' },
     'assets/model-1.gz': { type: 'asset', name: 'kor.traineddata.gz', source: gzipSync('model 1') },
     'assets/model-2.gz': { type: 'asset', name: 'eng.traineddata.gz', source: gzipSync('model 2') },

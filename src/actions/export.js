@@ -1,7 +1,10 @@
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from '../ui.js';
 import {
+  describePdfEngineResourceStatus,
   describePdfResourceStatus,
   focusOptionalResourceStatus,
+  PDF_ENGINE_RESOURCE_GROUPS,
+  PDF_FONT_RESOURCE_GROUPS,
   prepareOptionalResources,
   queryOptionalResources,
   restoreOptionalResourceFocus,
@@ -127,14 +130,16 @@ export function summarizeExportSelection(doc, selectedIndices) {
   };
 }
 
-export function describeExportFormats(doc, selectedIndices) {
+export function describeExportFormats(doc, selectedIndices, options = {}) {
   const indices = resolveSelectedIndices(doc, selectedIndices);
   const selectedPages = indices.map((index) => doc.pages[index]);
   const sourcePageNumbers = indices.map((index) => index + 1);
   const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages, sourcePageNumbers);
   const partial = recognized > 0 && recognized < total;
   const rangeText = partial ? formatPageRanges(pageNumbers) : '';
-  const pdfSuffix = !recognized
+  const pdfSuffix = options?.imageOnly === true && recognized
+    ? ' · 이미지 전용이라 텍스트 검색 불가'
+    : !recognized
     ? ''
     : partial
       ? ` · ${total}장 중 ${recognized}장 텍스트 검색 가능 (${rangeText})`
@@ -173,6 +178,12 @@ export function formatPdfFontWarning(textReport, totalPages = 1) {
     ? '지원되는 한글·영문·기본 기호만 PDF에서 검색할 수 있어요.'
     : 'PDF 검색 레이어에 넣을 수 있는 지원 문자가 없어요.';
   return `PDF 글꼴이 지원하지 않는 문자(${preview}${extra})${pageInfo}는 검색 레이어에서 제외했어요. ${scope} 원문 전체가 필요하면 텍스트 파일(TXT)로 내보내 주세요.`;
+}
+
+export function formatPdfImageOnlyNotice(textReport) {
+  if (textReport?.imageOnly !== true) return '';
+  if (textReport?.omittedSearchText) return '이미지 전용 PDF로 만들었어요. 인식된 텍스트가 있어도 검색 가능한 텍스트는 들어가지 않았어요.';
+  return '이미지 전용 PDF로 만들었어요.';
 }
 
 export function openExport(doc, currentPage = null) {
@@ -227,9 +238,12 @@ export function openExport(doc, currentPage = null) {
         <button type="button" class="format-row" data-format="jpg"><span class="format-icon jpg">JPG</span><span><strong>JPG 이미지</strong><small>${summary.jpg}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="txt" ${summary.recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${summary.txt}</small></span>${icon('chevron')}</button>
       </div>
-      <section class="resource-panel" aria-label="검색 가능한 PDF 오프라인 준비">
+      <section class="resource-panel" aria-label="PDF 오프라인 준비">
+        <p aria-live="polite" tabindex="-1" data-pdf-engine-resource-status>이미지 PDF 엔진의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <button type="button" class="button secondary" data-prepare-pdf-engine hidden>${icon('download')}이미지 PDF 엔진 오프라인으로 준비</button>
         <p aria-live="polite" tabindex="-1" data-pdf-resource-status>검색 가능한 PDF 글꼴의 오프라인 준비 상태를 확인하는 중이에요…</p>
         <button type="button" class="button secondary" data-prepare-pdf hidden>${icon('download')}검색 가능한 PDF 오프라인으로 준비</button>
+        <label data-pdf-image-only-row hidden><input type="checkbox" data-pdf-image-only> 글꼴 없이 이미지 전용 PDF로 만들기 (검색 가능한 텍스트 없음)</label>
       </section>
       <p class="inline-message" role="status" aria-busy="false"></p>
       <p class="export-progress" aria-live="off"></p>
@@ -257,8 +271,13 @@ export function openExport(doc, currentPage = null) {
   const preparePdfButton = dialog.querySelector('[data-prepare-pdf]');
   const cancelExportButton = dialog.querySelector('[data-export-cancel]');
   let activeExportController = null;
+  const pdfEngineResourceStatus = dialog.querySelector('[data-pdf-engine-resource-status]');
+  const preparePdfEngineButton = dialog.querySelector('[data-prepare-pdf-engine]');
+  const pdfImageOnlyRow = dialog.querySelector('[data-pdf-image-only-row]');
+  const pdfImageOnlyInput = dialog.querySelector('[data-pdf-image-only]');
   let hasSearchableText = summary.recognized > 0;
   let pdfResourceState = 'checking';
+  let pdfEngineState = 'checking';
   let pdfResourceRequest = 0;
 
   function syncExportCancelButton() {
@@ -297,7 +316,7 @@ export function openExport(doc, currentPage = null) {
   }
 
   function syncSelectionUi(errorMessage = '') {
-    const nextFormats = describeExportFormats(doc, selectedIndices);
+    const nextFormats = describeExportFormats(doc, selectedIndices, { imageOnly: Boolean(pdfImageOnlyInput?.checked) });
     const nextSummary = summarizeExportSelection(doc, selectedIndices);
     hasSearchableText = nextFormats.recognized > 0;
     summaryOrder.textContent = nextSummary.orderLabel;
@@ -377,49 +396,119 @@ export function openExport(doc, currentPage = null) {
     });
   }
 
+  pdfImageOnlyInput?.addEventListener('change', () => {
+    clearReady();
+    syncSelectionUi();
+  });
+
   function applyPdfResourceState(progressData) {
     if (!pdfResourceStatus || !preparePdfButton) return;
+    const progress = progressData && progressData.total ? ` (${progressData.completed}/${progressData.total})` : '';
     if (pdfResourceState === 'preparing') {
-      const progress = progressData && progressData.total ? ` (${progressData.completed}/${progressData.total})` : '';
-      pdfResourceStatus.textContent = `검색 가능한 PDF 글꼴을 내려받는 중이에요.${progress} 창을 닫지 마세요.`;
+      pdfResourceStatus.textContent = pdfEngineState === 'preparing'
+        ? `검색 가능한 PDF를 만들 엔진과 글꼴을 내려받는 중이에요.${progress} 창을 닫지 마세요.`
+        : `검색 가능한 PDF 글꼴을 내려받는 중이에요.${progress} 창을 닫지 마세요.`;
     } else if (pdfResourceState === 'checking') {
       pdfResourceStatus.textContent = '검색 가능한 PDF 글꼴의 오프라인 준비 상태를 확인하는 중이에요…';
     } else {
       pdfResourceStatus.textContent = describePdfResourceStatus(pdfResourceState, navigator.onLine, hasSearchableText);
     }
+    if (pdfEngineResourceStatus) {
+      if (pdfEngineState === 'preparing') {
+        pdfEngineResourceStatus.textContent = `이미지 PDF 엔진을 내려받는 중이에요.${progress} 창을 닫지 마세요.`;
+      } else if (pdfEngineState === 'checking') {
+        pdfEngineResourceStatus.textContent = '이미지 PDF 엔진의 오프라인 준비 상태를 확인하는 중이에요…';
+      } else {
+        pdfEngineResourceStatus.textContent = describePdfEngineResourceStatus(pdfEngineState, navigator.onLine);
+      }
+    }
+    const busy = dialog.hasAttribute('aria-busy');
+    const preparing = pdfResourceState === 'preparing' || pdfEngineState === 'preparing';
     const showButton = pdfResourceState === 'missing' || pdfResourceState === 'error';
     preparePdfButton.hidden = !showButton;
-    preparePdfButton.disabled = dialog.hasAttribute('aria-busy') || !showButton || !navigator.onLine;
+    preparePdfButton.disabled = busy || !showButton || !navigator.onLine || preparing;
+    if (preparePdfEngineButton) {
+      const showEngineButton = pdfEngineState === 'missing' || pdfEngineState === 'error';
+      preparePdfEngineButton.hidden = !showEngineButton;
+      preparePdfEngineButton.disabled = busy || !showEngineButton || !navigator.onLine || preparing;
+    }
+    if (pdfImageOnlyRow && pdfImageOnlyInput) {
+      if (!hasSearchableText) pdfImageOnlyInput.checked = false;
+      const showImageOnly = hasSearchableText
+        && pdfEngineState === 'ready'
+        && pdfResourceState !== 'checking'
+        && !preparing;
+      pdfImageOnlyRow.hidden = !showImageOnly;
+      pdfImageOnlyInput.disabled = busy || !showImageOnly;
+    }
   }
 
   async function refreshPdfResourceStatus() {
     const request = ++pdfResourceRequest;
     pdfResourceState = 'checking';
+    pdfEngineState = 'checking';
     applyPdfResourceState();
-    const result = await queryOptionalResources(['pdf-searchable']).catch(() => ({ state: 'unavailable' }));
+    const [engineResult, fontResult] = await Promise.all([
+      queryOptionalResources(PDF_ENGINE_RESOURCE_GROUPS).catch(() => ({ state: 'unavailable' })),
+      queryOptionalResources(PDF_FONT_RESOURCE_GROUPS).catch(() => ({ state: 'unavailable' })),
+    ]);
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
-    pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'missing';
+    pdfEngineState = engineResult?.state === 'ready' ? 'ready' : engineResult?.state === 'unavailable' ? 'unavailable' : 'missing';
+    pdfResourceState = fontResult?.state === 'ready' ? 'ready' : fontResult?.state === 'unavailable' ? 'unavailable' : 'missing';
     applyPdfResourceState();
   }
 
+  preparePdfEngineButton?.addEventListener('click', async () => {
+    if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
+    const request = ++pdfResourceRequest;
+    const ownedFocus = focusOptionalResourceStatus(pdfEngineResourceStatus, preparePdfEngineButton);
+    pdfEngineState = 'preparing';
+    applyPdfResourceState();
+    const result = await prepareOptionalResources(PDF_ENGINE_RESOURCE_GROUPS, (progressData) => {
+      if (request === pdfResourceRequest) applyPdfResourceState(progressData);
+    }).catch(() => ({ state: 'error' }));
+    if (request !== pdfResourceRequest || !dialog.isConnected) return;
+    pdfEngineState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
+    applyPdfResourceState();
+    if (pdfEngineState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, preparePdfEngineButton);
+    else restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, formats[0]);
+  });
+
   preparePdfButton.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing') return;
+    if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
     const request = ++pdfResourceRequest;
     const ownedFocus = focusOptionalResourceStatus(pdfResourceStatus, preparePdfButton);
     pdfResourceState = 'preparing';
+    const preparingEngine = pdfEngineState !== 'ready';
+    if (preparingEngine) pdfEngineState = 'preparing';
     applyPdfResourceState();
-    const result = await prepareOptionalResources(['pdf-searchable'], (progressData) => {
+    if (preparingEngine) {
+      const engineResult = await prepareOptionalResources(PDF_ENGINE_RESOURCE_GROUPS, (progressData) => {
+        if (request === pdfResourceRequest) applyPdfResourceState(progressData);
+      }).catch(() => ({ state: 'error' }));
+      if (request !== pdfResourceRequest || !dialog.isConnected) return;
+      pdfEngineState = engineResult?.state === 'ready' ? 'ready' : engineResult?.state === 'unavailable' ? 'unavailable' : 'error';
+      if (pdfEngineState !== 'ready') {
+        pdfResourceState = pdfEngineState === 'unavailable' ? 'unavailable' : 'error';
+        applyPdfResourceState();
+        if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+        else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
+        return;
+      }
+      applyPdfResourceState();
+    }
+    const result = await prepareOptionalResources(PDF_FONT_RESOURCE_GROUPS, (progressData) => {
       if (request === pdfResourceRequest) applyPdfResourceState(progressData);
     }).catch(() => ({ state: 'error' }));
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     applyPdfResourceState();
-    if (pdfResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
-    else if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+    if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
+    else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
   });
 
   watchOptionalResourceConnection(dialog, () => {
-    if (pdfResourceState !== 'preparing') applyPdfResourceState();
+    if (pdfResourceState !== 'preparing' && pdfEngineState !== 'preparing') applyPdfResourceState();
   });
   void refreshPdfResourceStatus();
   for (const button of formats) button.addEventListener('click', async () => {
@@ -441,6 +530,7 @@ export function openExport(doc, currentPage = null) {
     cancelButtonFocused = document.activeElement === cancelExportButton;
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
+    const imageOnlyPdf = button.dataset.format.startsWith('pdf') && Boolean(pdfImageOnlyInput?.checked);
     try {
       const { exportDocument } = await import('../output.js');
       if (!dialog.open) return;
@@ -453,7 +543,7 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices, signal: controller.signal });
+      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(blob);
@@ -465,8 +555,10 @@ export function openExport(doc, currentPage = null) {
       share.hidden = !canShare;
       ready.hidden = false;
       const fontWarning = formatPdfFontWarning(textReport, selectedIndices.length);
-      status.textContent = fontWarning
-        ? `파일을 준비했어요. ${fontWarning}`
+      const imageOnlyNotice = formatPdfImageOnlyNotice(textReport);
+      const successDetail = imageOnlyNotice || fontWarning;
+      status.textContent = successDetail
+        ? `파일을 준비했어요. ${successDetail}`
         : canShare
           ? '파일을 준비했어요.'
           : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
@@ -477,6 +569,11 @@ export function openExport(doc, currentPage = null) {
         status.textContent = '파일 만들기를 중단했어요. 같은 페이지 범위와 순서로 다시 시도할 수 있어요.';
       } else {
         console.error('Scan export failed:', error);
+        if (error?.code === 'pdf-font-unavailable' || error?.code === 'pdf-engine-unavailable') {
+          if (error.code === 'pdf-font-unavailable') pdfResourceState = 'error';
+          else pdfEngineState = 'error';
+          applyPdfResourceState();
+        }
         status.textContent = message(error, '파일을 만들지 못했어요.');
       }
     } finally {
