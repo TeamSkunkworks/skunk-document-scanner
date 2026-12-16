@@ -1,5 +1,6 @@
 import fontUrl from '@expo-google-fonts/gowun-dodum/400Regular/GowunDodum_400Regular.ttf?url';
 import { readAsset } from './ocr-engine.js';
+import { savePdfToBlob } from './pdf-stream-writer.js';
 import { pdfSearchLinePlacement, searchLines } from './search-lines.js';
 
 function createFontSupport(font) {
@@ -221,10 +222,14 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
     if (pageIndex + 1 < total) await yieldToPaint();
   }
   throwIfAborted(signal);
-  const savedPdf = await pdf.save();
+  const blob = await savePdfToBlob(pdf, pdfLib, {
+    signal,
+    onAbortCheck: () => throwIfAborted(signal),
+    yieldStep: yieldToPaint,
+  });
   throwIfAborted(signal);
   return {
-    blob: new Blob([savedPdf], { type: 'application/pdf' }),
+    blob,
     textReport: {
       unsupportedChars: [...unsupportedChars],
       unsupportedPages: [...unsupportedPages],
