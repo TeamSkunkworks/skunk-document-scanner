@@ -28,6 +28,7 @@ BROWSER_PATH=/path/to/chrome npm test
 - `npm run preview` — Preview the production build locally.
 - `npm test` — Build into `dist/`, then run all unit and Playwright browser tests.
 - `npm run test:built` — Run the same tests against the existing `dist/` without rebuilding.
+- `npm run test:compat` — Run the Firefox/WebKit compatibility checks against `dist/` (requires those Playwright engines).
 
 ## Local-Only Processing & Network Verification
 

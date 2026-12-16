@@ -1,27 +1,14 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, join, normalize } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { firefox, webkit } from 'playwright-core';
+import { startSubpathApp } from './subpath-server.js';
 
 const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
-const mimeTypes = {
-  '.css': 'text/css; charset=utf-8',
-  '.gz': 'application/gzip',
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.ttf': 'font/ttf',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.webmanifest': 'application/manifest+json',
-};
 
 function isAllowedRequestUrl(url, origin) {
   try {
@@ -32,52 +19,9 @@ function isAllowedRequestUrl(url, origin) {
   }
 }
 
-async function startSubpathApp(t) {
-  let server;
-  t.after(async () => {
-    if (server) await new Promise((resolve) => {
-      server.close(resolve);
-      server.closeAllConnections();
-    });
-  });
-  server = createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://127.0.0.1');
-    if (url.pathname === '/app') {
-      response.writeHead(302, { location: '/app/' });
-      response.end();
-      return;
-    }
-    if (!url.pathname.startsWith('/app/')) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end(`server-404 ${url.pathname}`);
-      return;
-    }
-    let relative = decodeURIComponent(url.pathname.slice('/app/'.length));
-    if (relative === '' || relative.endsWith('/')) relative += 'index.html';
-    const safe = normalize(relative).replace(/^[/\\]+/, '');
-    if (safe.startsWith('..')) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end(`server-404 ${url.pathname}`);
-      return;
-    }
-    try {
-      const body = await readFile(join(distRoot, safe));
-      response.writeHead(200, { 'content-type': mimeTypes[extname(safe)] ?? 'application/octet-stream' });
-      response.end(body);
-    } catch {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end(`server-404 ${url.pathname}`);
-    }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  return { origin, base: `${origin}/app/` };
-}
-
 async function runCompat(t, engineName, engine) {
   if (!existsSync(join(distRoot, 'index.html'))) {
-    t.skip('빌드된 dist가 없어 이 검증을 건너뜁니다. 먼저 npm run build를 실행하세요.');
-    return;
+    throw new Error('빌드된 dist가 없습니다. 먼저 npm run build를 실행하세요.');
   }
   let executable = '';
   try {
