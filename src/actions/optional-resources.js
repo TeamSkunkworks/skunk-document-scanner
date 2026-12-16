@@ -1,3 +1,5 @@
+import { isBusy } from '../ui.js';
+
 export const OCR_RESOURCE_LABELS = { kor: '한국어', eng: '영어', 'kor+eng': '한국어 + 영어' };
 
 export function ocrResourceGroups(language) {
@@ -131,7 +133,7 @@ function requestOptionalResources(type, groups, onProgress) {
 export function watchOptionalResourceConnection(dialog, update) {
   const controller = new AbortController();
   function onConnectionChange() {
-    if (dialog.open && !dialog.hasAttribute('aria-busy')) update();
+    if (dialog.open && !isBusy(dialog)) update();
   }
 
   const options = { signal: controller.signal };

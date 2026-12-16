@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { preview } from './test-vite.js';
-import { announce } from '../src/ui.js';
+import { announce, isBusy, setBusy } from '../src/ui.js';
 
 test('live regions are present and visually hidden before startup and the first toast updates in place', { timeout: 30_000 }, async (t) => {
   const server = await preview({ logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
@@ -84,4 +84,29 @@ test('rapid repeats produce one replay and do not delay other messages', (t) => 
   announce(complete);
   t.mock.timers.tick(60);
   assert.deepEqual(polite.writes, [progress, '', progress, '', progress, '', complete]);
+});
+
+test('setBusy locks dialogs with data-busy without setting aria-busy on the dialog ancestor', () => {
+  const attributes = new Map();
+  const closeButton = { disabled: false };
+  const dialog = {
+    setAttribute(name, value) { attributes.set(name, value); },
+    removeAttribute(name) { attributes.delete(name); },
+    hasAttribute(name) { return attributes.has(name); },
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    querySelector(selector) { return selector === '[data-close]' ? closeButton : null; },
+  };
+
+  assert.equal(isBusy(dialog), false);
+  setBusy(dialog, true);
+  assert.equal(isBusy(dialog), true);
+  assert.equal(dialog.getAttribute('data-busy'), 'true');
+  assert.equal(dialog.getAttribute('aria-busy'), null);
+  assert.equal(closeButton.disabled, true);
+
+  setBusy(dialog, false);
+  assert.equal(isBusy(dialog), false);
+  assert.equal(dialog.getAttribute('data-busy'), null);
+  assert.equal(dialog.getAttribute('aria-busy'), null);
+  assert.equal(closeButton.disabled, false);
 });

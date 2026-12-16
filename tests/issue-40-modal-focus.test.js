@@ -206,7 +206,7 @@ test('pending modal actions only hand off focus when the user stayed with the ac
     await dialog.waitFor({ state: 'detached' });
     await assertFocused(opener);
     await finish(true);
-    await page.waitForFunction((el) => !el.hasAttribute('aria-busy'), pending);
+    await page.waitForFunction((el) => !el.hasAttribute('data-busy'), pending);
     await assertFocused(opener);
   });
 });

@@ -273,7 +273,7 @@ test('insecure HTTP import warns before a drop and ignores files until accepted'
         over: el.classList.contains('over'),
         done: document.querySelector('[data-done]')?.textContent ?? '',
         status: document.querySelector('.scan-status')?.textContent ?? '',
-        busy: document.querySelector('dialog.scanner-dialog')?.getAttribute('aria-busy'),
+        busy: document.querySelector('dialog.scanner-dialog')?.getAttribute('data-busy'),
       };
     }, photo.toString('base64'));
   }

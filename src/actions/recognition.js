@@ -1,4 +1,4 @@
-import { dialogHeader, icon, message, openDialog, setBusy } from '../ui.js';
+import { dialogHeader, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import { alignEditedLines } from '../output/search-lines.js';
 import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, preservedEditedOcr, savedTextStatus, unappliedOcrPages } from './ocr-state.js';
 import {
@@ -545,7 +545,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
     const showButton = ocrResourceState === 'missing' || ocrResourceState === 'error';
     prepareOcrButton.hidden = !showButton;
-    prepareOcrButton.disabled = dialog.hasAttribute('aria-busy') || !showButton || !navigator.onLine;
+    prepareOcrButton.disabled = isBusy(dialog) || !showButton || !navigator.onLine;
   }
 
   async function refreshOcrResourceStatus() {
@@ -560,7 +560,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   prepareOcrButton.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy') || ocrResourceState === 'preparing') return;
+    if (isBusy(dialog) || ocrResourceState === 'preparing') return;
     const request = ++ocrResourceRequest;
     const groups = ocrResourceGroups(form.elements.language.value);
     const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
@@ -891,7 +891,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   async function runRecognition(skipEdited) {
-    if (dialog.hasAttribute('aria-busy')) return;
+    if (isBusy(dialog)) return;
     if (hasUnappliedOcrResults(pendingSession)) {
       clearConfirm();
       showDiscardConfirm({
@@ -911,7 +911,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   async function startRecognition(skipEdited) {
-    if (dialog.hasAttribute('aria-busy')) return;
+    if (isBusy(dialog)) return;
     if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
     clearConfirm();
     const language = form.elements.language.value;
@@ -937,7 +937,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (dialog.hasAttribute('aria-busy')) return;
+    if (isBusy(dialog)) return;
     if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
     const scope = form.elements.scope.value;
     const targets = targetPages();
@@ -951,11 +951,11 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   cancelOcrButton.addEventListener('click', abortActiveRecognition);
   resumeButton.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy') || !pendingSession || hasDraft()) return;
+    if (isBusy(dialog) || !pendingSession || hasDraft()) return;
     await executeRecognitionSession();
   });
   async function applyPartialResults() {
-    if (dialog.hasAttribute('aria-busy') || !pendingSession || hasDraft()) return;
+    if (isBusy(dialog) || !pendingSession || hasDraft()) return;
     const session = pendingSession;
     const unappliedPages = session.pages.filter((item) => session.resultsByPageId.has(item.id) && !session.appliedIds.has(item.id));
     if (!unappliedPages.length) return;
@@ -1120,7 +1120,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   saveButton.addEventListener('click', () => { void saveTextDraft(); });
   async function restorePreservedText() {
     const preserved = livePage.preservedOcr;
-    if (!preserved || hasDraft() || dialog.hasAttribute('aria-busy')) return;
+    if (!preserved || hasDraft() || isBusy(dialog)) return;
     beginBusyOperation();
     try {
       const current = livePage.ocr;
@@ -1142,7 +1142,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
   restoreButton.addEventListener('click', () => { void restorePreservedText(); });
   async function dismissPreserved() {
-    if (!livePage.preservedOcr || dialog.hasAttribute('aria-busy')) return;
+    if (!livePage.preservedOcr || isBusy(dialog)) return;
     beginBusyOperation();
     try {
       await applySave(new Map([[page.id, { preservedOcr: null }]]), 'dismiss');

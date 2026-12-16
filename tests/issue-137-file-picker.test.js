@@ -116,19 +116,19 @@ test('picker results received during automatic capture are saved once after the 
   await holdNextCanvasBlob(page);
   await dialog.getByRole('checkbox', { name: '자동 촬영' }).check();
   await page.waitForFunction(() => typeof window.releaseCapture === 'function');
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   const buffer = await readFile(new URL('../public/scan-512.png', import.meta.url));
   const selection = ['first.png', 'second.png'].map((name) => ({ name, mimeType: 'image/png', buffer }));
   const files = dialog.locator('#scan-files');
   await files.setInputFiles(selection);
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
   await files.setInputFiles([{ name: 'third.png', mimeType: 'image/png', buffer }]);
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   await page.keyboard.press('Escape');
   assert.equal(await dialog.isVisible(), true);
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   await page.evaluate(() => window.releaseCapture());
   await dialog.getByRole('button', { name: '완료 · 4장' }).waitFor();
@@ -147,7 +147,7 @@ test('queued picker results are reported when the scanner closes during a save',
 
   const buffer = await readFile(new URL('../public/scan-512.png', import.meta.url));
   await dialog.locator('#scan-files').setInputFiles([{ name: 'queued.png', mimeType: 'image/png', buffer }]);
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   await page.evaluate(() => document.querySelector('.scanner-dialog').close());
   await dialog.waitFor({ state: 'hidden' });
@@ -172,7 +172,7 @@ async function assertAutoResumesAfterPicking(t, returnFromPicker) {
   await auto.check();
   await dialog.getByRole('button', { name: '사진 선택' }).click();
   await page.waitForFunction(() => Object.values(window.pickerTimeoutCounts ?? {}).some((count) => count >= 8));
-  assert.equal(await dialog.getAttribute('aria-busy'), null);
+  assert.equal(await dialog.getAttribute('data-busy'), null);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료');
 
   await returnFromPicker({ page, files });
@@ -207,7 +207,7 @@ test('files dropped during an import are saved once after the import', { timeout
   const buffer = await readFile(new URL('../public/scan-512.png', import.meta.url));
   await dialog.locator('#scan-files').setInputFiles([{ name: 'first.png', mimeType: 'image/png', buffer }]);
   await page.waitForFunction(() => typeof window.releaseCapture === 'function');
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   await page.evaluate((bytes) => {
     const raw = Uint8Array.from(atob(bytes), (character) => character.charCodeAt(0));
@@ -215,7 +215,7 @@ test('files dropped during an import are saved once after the import', { timeout
     dataTransfer.items.add(new File([raw], 'dropped.png', { type: 'image/png', lastModified: Date.now() }));
     document.querySelector('.drop-zone').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
   }, buffer.toString('base64'));
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   await page.evaluate(() => window.releaseCapture());
   await dialog.locator('[data-done]').click();

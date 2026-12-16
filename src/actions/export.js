@@ -1,4 +1,4 @@
-import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from '../ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import {
   describePdfEngineResourceStatus,
   describePdfResourceStatus,
@@ -331,7 +331,7 @@ export function openExport(doc, currentPage = null) {
       jpg: nextFormats.jpg,
       txt: nextFormats.txt,
     };
-    const busy = dialog.hasAttribute('aria-busy');
+    const busy = isBusy(dialog);
     for (const radio of scopeRadios) radio.disabled = busy;
     if (rangeInput) rangeInput.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
@@ -422,7 +422,7 @@ export function openExport(doc, currentPage = null) {
         pdfEngineResourceStatus.textContent = describePdfEngineResourceStatus(pdfEngineState, navigator.onLine);
       }
     }
-    const busy = dialog.hasAttribute('aria-busy');
+    const busy = isBusy(dialog);
     const preparing = pdfResourceState === 'preparing' || pdfEngineState === 'preparing';
     const showButton = pdfResourceState === 'missing' || pdfResourceState === 'error';
     preparePdfButton.hidden = !showButton;
@@ -459,7 +459,7 @@ export function openExport(doc, currentPage = null) {
   }
 
   preparePdfEngineButton?.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
+    if (isBusy(dialog) || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
     const request = ++pdfResourceRequest;
     const ownedFocus = focusOptionalResourceStatus(pdfEngineResourceStatus, preparePdfEngineButton);
     pdfEngineState = 'preparing';
@@ -475,7 +475,7 @@ export function openExport(doc, currentPage = null) {
   });
 
   preparePdfButton.addEventListener('click', async () => {
-    if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
+    if (isBusy(dialog) || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
     const request = ++pdfResourceRequest;
     const ownedFocus = focusOptionalResourceStatus(pdfResourceStatus, preparePdfButton);
     pdfResourceState = 'preparing';
