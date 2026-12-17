@@ -1,6 +1,6 @@
 import { dialogHeader, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import { alignEditedLines } from '../output/search-lines.js';
-import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, preservedEditedOcr, savedTextStatus, unappliedOcrPages } from './ocr-state.js';
+import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, pageSpatialFingerprint, preservedEditedOcr, resolvePreservedLines, savedTextStatus, unappliedOcrPages } from './ocr-state.js';
 import {
   OCR_RESOURCE_LABELS,
   describeOcrResourceStatus,
@@ -727,7 +727,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         replacedEditedCount += 1;
         updates.set(prev.id, {
           ocr: { ...result, edited: false },
-          preservedOcr: mergePreservedOcr(prev.preservedOcr, preservedEditedOcr(prev.ocr, 'recognize')),
+          preservedOcr: mergePreservedOcr(prev.preservedOcr, preservedEditedOcr(prev.ocr, 'recognize', undefined, pageSpatialFingerprint(prev))),
         });
       } else {
         updates.set(prev.id, { ocr: { ...result, edited: false } });
@@ -1125,10 +1125,10 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     try {
       const current = livePage.ocr;
       const restored = preserved.text ?? '';
-      const aligned = alignEditedLines(preserved.lines, restored);
+      const aligned = alignEditedLines(resolvePreservedLines(preserved, livePage), restored);
       await applySave(new Map([[page.id, {
         ocr: { text: restored, lines: aligned.lines, edited: true },
-        preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore') : null,
+        preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore', undefined, pageSpatialFingerprint(livePage)) : null,
       }]]), 'restore');
       savedText = loadSavedText();
       clearConfirm();
