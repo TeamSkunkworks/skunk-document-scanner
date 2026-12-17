@@ -250,15 +250,31 @@ test('waiting update exposes user-controlled apply state and SKIP_WAITING activa
 
   const scope = 'https://example.com/app/';
   const raw = await readFile(new URL('../src/sw.js', import.meta.url), 'utf8');
+  const bodyA = '<html></html>';
+  const hashA = createHash('sha256').update(bodyA).digest('hex');
   const source = `
     const REVISION = 'v2';
     const FILES = ['index.html'];
-    const HASHES = {};
+    const HASHES = { 'index.html': '${hashA}' };
     ${raw}
   `;
-  const harness = createSwHarness(source, scope, { [`${scope}index.html`]: '<html></html>' });
+  const harness = createSwHarness(source, scope, { [`${scope}index.html`]: bodyA });
+  let installWait;
+  harness.listeners.get('install')({
+    waitUntil(p) {
+      installWait = p;
+    },
+  });
+  await installWait;
   const messageHandler = harness.listeners.get('message');
-  messageHandler({ data: { type: 'SKIP_WAITING' } });
+  let msgWait;
+  messageHandler({
+    data: { type: 'SKIP_WAITING' },
+    waitUntil(p) {
+      msgWait = p;
+    },
+  });
+  await msgWait;
   assert.equal(harness.skipWaitingCalled, true);
 });
 
