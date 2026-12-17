@@ -101,25 +101,32 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
-  async function verifyWaitingUpdate(registration, waitingWorker, generation) {
-    const [waitingComplete, activeComplete] = await Promise.all([
-      verifyPrecache(waitingWorker),
-      registration.active ? verifyPrecache(registration.active) : Promise.resolve(false),
-    ]);
-    if (generation !== swSyncGeneration) return;
-    const offlineReady = activeComplete === null ? null : activeComplete;
-    if (waitingComplete === false) {
-      setSwStatus('failed', offlineReady);
+  async function settleWaitingWorker(registration, generation, { activeReady, waitingWorker } = {}) {
+    const waiting = waitingWorker ?? registration.waiting ?? null;
+    if (!waiting) return;
+    let offlineReady = activeReady;
+    let waitingComplete;
+    if (offlineReady === undefined) {
+      // 활성·대기 워커 확인은 서로 독립이라 함께 기다린다.
+      const [complete, activeComplete] = await Promise.all([
+        verifyPrecache(waiting),
+        registration.active ? verifyPrecache(registration.active) : Promise.resolve(false),
+      ]);
+      waitingComplete = complete;
+      offlineReady = activeComplete === null ? null : activeComplete;
     } else {
-      setSwStatus('waiting', offlineReady);
+      waitingComplete = await verifyPrecache(waiting);
     }
+    if (generation !== swSyncGeneration) return;
+    // 대기 버전의 오프라인 파일이 완전하지 않으면 적용 버튼 대신 다시 시도 경로를 남긴다.
+    setSwStatus(waitingComplete === false ? 'failed' : 'waiting', offlineReady);
   }
 
   async function syncSwState(registration, { preserveUpdateFailed = false } = {}) {
     if (!registration) return;
     const generation = ++swSyncGeneration;
     if (registration.waiting) {
-      await verifyWaitingUpdate(registration, registration.waiting, generation);
+      await settleWaitingWorker(registration, generation);
       return;
     }
     if (registration.installing) {
@@ -130,7 +137,7 @@ export function createStorageUI({ app, getNavigation }) {
         if (generation !== swSyncGeneration) return;
         if (worker.state === 'installed') {
           if (navigator.serviceWorker.controller) {
-            await verifyWaitingUpdate(registration, registration.waiting ?? worker, generation);
+            await settleWaitingWorker(registration, generation, { waitingWorker: registration.waiting ?? worker });
           } else {
             await applyPrecacheVerification(registration.active ?? worker, generation);
           }
@@ -220,7 +227,12 @@ export function createStorageUI({ app, getNavigation }) {
       const repaired = await repairPrecache(swRegistration.active);
       if (generation !== swSyncGeneration) return;
       if (repaired === true) {
-        setSwStatus('ready', true);
+        if (swRegistration.waiting) {
+          // 활성 버전을 복구하는 사이 대기 워커가 생겼으면 그 판정을 먼저 따른다.
+          await settleWaitingWorker(swRegistration, generation, { activeReady: true });
+        } else {
+          setSwStatus('ready', true);
+        }
       } else {
         await registerServiceWorker();
       }
