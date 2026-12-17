@@ -425,3 +425,107 @@ test('E2E: service worker refusal of SKIP_WAITING restores the retry flow instea
   );
   assert.equal(page.url(), `http://127.0.0.1:${port}/`);
 });
+
+test('E2E: unresponsive waiting worker keeps apply entry point and distinguishes timeout from incomplete cache', { timeout: 45_000 }, async (t) => {
+  const { browser, port } = await launchDistServer(t);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    let throwOnVerify = true;
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const waitingWorker = {
+      state: 'installed',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          if (throwOnVerify) throw new Error('unresponsive');
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        } else if (msg?.type === 'SKIP_WAITING') {
+          throw new Error('skip-waiting-unresponsive');
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: waitingWorker,
+      active: activeWorker,
+      addEventListener: () => {},
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: activeWorker,
+        register: async () => registration,
+        addEventListener: () => {},
+      },
+    });
+    window.__allowWaitingVerify = () => {
+      throwOnVerify = false;
+    };
+  });
+
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();
+
+  await page.getByRole('button', { name: '새 버전 적용하기' }).click();
+  await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).waitFor();
+  assert.equal(
+    await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('상태를 확인하지 못해 적용하지 않았어요')),
+    true,
+  );
+});
+
+test('E2E: unresponsive SKIP_WAITING shows timeout message instead of incomplete cache message', { timeout: 45_000 }, async (t) => {
+  const { browser, port } = await launchDistServer(t);
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const waitingWorker = {
+      state: 'installed',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        } else if (msg?.type === 'SKIP_WAITING') {
+          throw new Error('skip-waiting-unresponsive');
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: waitingWorker,
+      active: activeWorker,
+      addEventListener: () => {},
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: activeWorker,
+        register: async () => registration,
+        addEventListener: () => {},
+      },
+    });
+  });
+
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();
+  await page.getByRole('button', { name: '새 버전 적용하기' }).click();
+  await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).waitFor();
+  assert.equal(
+    await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('응답이 시간 내에 오지 않아 적용하지 않았어요')),
+    true,
+  );
+});

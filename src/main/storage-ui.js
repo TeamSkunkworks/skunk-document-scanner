@@ -108,16 +108,10 @@ export function createStorageUI({ app, getNavigation }) {
     ]);
     if (generation !== swSyncGeneration) return;
     const offlineReady = activeComplete === null ? null : activeComplete;
-    if (waitingComplete === true) {
-      setSwStatus('waiting', offlineReady);
-    } else if (waitingComplete === false) {
+    if (waitingComplete === false) {
       setSwStatus('failed', offlineReady);
-    } else if (activeComplete === true) {
-      setSwStatus('ready', true);
-    } else if (activeComplete === false) {
-      setSwStatus('failed', false);
     } else {
-      setSwStatus('unknown', null);
+      setSwStatus('waiting', offlineReady);
     }
   }
 
@@ -227,7 +221,9 @@ export function createStorageUI({ app, getNavigation }) {
     if (complete !== true || swRegistration?.waiting !== waiting) {
       const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
       if (generation !== swSyncGeneration) return;
-      storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
+      storageMessage = complete === null
+        ? '새 버전의 오프라인 파일 상태를 확인하지 못해 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
+        : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
       setSwStatus('failed', activeComplete === null ? null : activeComplete);
       updatePanel(true);
       return;
@@ -238,7 +234,9 @@ export function createStorageUI({ app, getNavigation }) {
     applyingSwUpdate = false;
     const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
     if (generation !== swSyncGeneration) return;
-    storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
+    storageMessage = applied === null
+      ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
+      : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
     setSwStatus('failed', activeComplete === null ? null : activeComplete);
     updatePanel(true);
   }
