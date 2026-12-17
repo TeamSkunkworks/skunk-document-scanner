@@ -12,9 +12,17 @@ export function applyOcrPatch(item, update) {
   return { ...item, ocr: update };
 }
 
-export function preservedEditedOcr(ocr, reason, savedAt = Date.now()) {
+export function pageSpatialFingerprint(page) {
+  if (!Number.isFinite(page?.width) || !Number.isFinite(page?.height)) return null;
+  return `${page.width}x${page.height}`;
+}
+
+export function preservedEditedOcr(ocr, reason, savedAt = Date.now(), spatial = null) {
   const preserved = { text: ocr?.text ?? '', reason, savedAt };
-  if (Array.isArray(ocr?.lines) && ocr.lines.length > 0) preserved.lines = ocr.lines;
+  if (Array.isArray(ocr?.lines) && ocr.lines.length > 0) {
+    preserved.lines = ocr.lines;
+    if (spatial) preserved.spatial = spatial;
+  }
   return preserved;
 }
 
@@ -40,8 +48,24 @@ export function mergePreservedOcr(existing, incoming) {
 
 export function preservedOcrWithoutLines(preservedOcr) {
   if (!preservedOcr) return null;
-  const { lines, ...rest } = preservedOcr;
+  const { lines, spatial, ...rest } = preservedOcr;
   return rest;
+}
+
+export function resolvePreservedLines(preservedOcr, page) {
+  const lines = preservedOcr?.lines;
+  if (!Array.isArray(lines) || lines.length === 0) return undefined;
+  const currentSpatial = pageSpatialFingerprint(page);
+  if (preservedOcr.spatial) {
+    return currentSpatial && preservedOcr.spatial !== currentSpatial ? undefined : lines;
+  }
+  if (!Number.isFinite(page?.width) || !Number.isFinite(page?.height)) return lines;
+  const outOfBounds = lines.some((line) => {
+    const box = line?.box;
+    if (!box) return false;
+    return box.x0 < 0 || box.y0 < 0 || box.x1 > page.width || box.y1 > page.height;
+  });
+  return outOfBounds ? undefined : lines;
 }
 
 export function unappliedOcrPages(session) {
