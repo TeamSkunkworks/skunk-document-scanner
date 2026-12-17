@@ -207,6 +207,7 @@ test('E2E: failed update keeps current offline readiness visible and retry check
   await page.waitForFunction(() => (
     window.__updateCalls === 3
     && document.body.textContent.includes('새 버전이 준비됐어요. 현재 작업을 마친 뒤 원하는 시점에 적용할 수 있어요.')
+    && document.querySelector('[data-storage-message]')?.textContent === ''
   ));
   assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 0);
   await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();

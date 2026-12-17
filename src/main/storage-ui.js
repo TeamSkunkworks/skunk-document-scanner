@@ -187,6 +187,7 @@ export function createStorageUI({ app, getNavigation }) {
     }
     const generation = ++swSyncGeneration;
     const previousOfflineReady = storageStatus.offlineReady;
+    storageMessage = '';
     setSwStatus('installing', previousOfflineReady);
     try {
       await swRegistration.update();
