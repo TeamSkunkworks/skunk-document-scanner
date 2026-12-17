@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { preservedEditedOcr, preservedOcrWithoutLines, savedTextStatus } from '../src/actions.js';
+import { pageSpatialFingerprint, resolvePreservedLines } from '../src/actions/ocr-state.js';
 import { buildModeChangePages } from '../src/mode-change.js';
 import { alignEditedLines } from '../src/output/search-lines.js';
 
@@ -221,4 +222,28 @@ test('restoring a preserved text when the image did not change keeps the valid l
     savedTextStatus(restored.placement, preserved.text, '보존된 교정 텍스트를 복구했어요.'),
     '보존된 교정 텍스트를 복구했어요.',
   );
+});
+
+test('resolvePreservedLines drops lines when spatial fingerprint mismatches and keeps when matching', () => {
+  const lines = boxedLines('첫째 줄', '둘째 줄');
+  const preserved = preservedEditedOcr(
+    { text: '첫째 줄\n둘째 줄', lines, edited: true },
+    'recognize',
+    10,
+    pageSpatialFingerprint({ width: 100, height: 1000 }),
+  );
+  assert.equal(resolvePreservedLines(preserved, { width: 100, height: 1000 }), lines);
+  assert.equal(resolvePreservedLines(preserved, { width: 80, height: 900 }), undefined);
+});
+
+test('resolvePreservedLines drops out-of-bounds legacy lines and keeps valid legacy lines', () => {
+  const lines = boxedLines('첫째 줄', '둘째 줄');
+  const legacyPreserved = {
+    text: '첫째 줄\n둘째 줄',
+    reason: 'recognize',
+    savedAt: 10,
+    lines,
+  };
+  assert.equal(resolvePreservedLines(legacyPreserved, { width: 100, height: 1000 }), lines);
+  assert.equal(resolvePreservedLines(legacyPreserved, { width: 100, height: 500 }), undefined);
 });
