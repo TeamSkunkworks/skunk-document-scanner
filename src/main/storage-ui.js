@@ -83,13 +83,28 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
+  async function settleWaitingWorker(registration, generation, activeReady) {
+    const waiting = registration.waiting ?? null;
+    let waitingComplete = waiting ? await verifyPrecache(waiting) : true;
+    if (generation !== swSyncGeneration) return;
+    if (waiting && waitingComplete === false) {
+      waitingComplete = await repairPrecache(waiting);
+      if (generation !== swSyncGeneration) return;
+    }
+    if (waitingComplete === true) {
+      setSwStatus('waiting', activeReady);
+    } else {
+      setSwStatus('update-failed', activeReady);
+    }
+  }
+
   async function syncSwState(registration, { preserveUpdateFailed = false } = {}) {
     if (!registration) return;
     const generation = ++swSyncGeneration;
     if (registration.waiting) {
       const complete = registration.active ? await verifyPrecache(registration.active) : false;
       if (generation !== swSyncGeneration) return;
-      setSwStatus('waiting', complete === null ? null : complete);
+      await settleWaitingWorker(registration, generation, complete === null ? null : complete);
       return;
     }
     if (registration.installing) {
@@ -100,7 +115,7 @@ export function createStorageUI({ app, getNavigation }) {
         if (generation !== swSyncGeneration) return;
         if (worker.state === 'installed') {
           if (navigator.serviceWorker.controller) {
-            setSwStatus('waiting', previousOfflineReady);
+            await settleWaitingWorker(registration, generation, previousOfflineReady);
           } else {
             await applyPrecacheVerification(registration.active ?? worker, generation);
           }
@@ -170,7 +185,11 @@ export function createStorageUI({ app, getNavigation }) {
       const repaired = await repairPrecache(swRegistration.active);
       if (generation !== swSyncGeneration) return;
       if (repaired === true) {
-        setSwStatus(swRegistration.waiting ? 'waiting' : 'ready', true);
+        if (swRegistration.waiting) {
+          await settleWaitingWorker(swRegistration, generation, true);
+        } else {
+          setSwStatus('ready', true);
+        }
       } else {
         await registerServiceWorker();
       }
@@ -216,12 +235,20 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
-  function applyServiceWorkerUpdate(button) {
-    if (swRegistration?.waiting) {
-      applyingSwUpdate = true;
-      button.disabled = true;
-      swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+  async function applyServiceWorkerUpdate(button) {
+    const waiting = swRegistration?.waiting;
+    if (!waiting) return;
+    button.disabled = true;
+    const generation = ++swSyncGeneration;
+    const complete = await verifyPrecache(waiting);
+    if (generation !== swSyncGeneration) return;
+    if (complete !== true) {
+      storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 기존 버전은 그대로 사용할 수 있어요.';
+      await settleWaitingWorker(swRegistration, generation, storageStatus.offlineReady);
+      return;
     }
+    applyingSwUpdate = true;
+    waiting.postMessage({ type: 'SKIP_WAITING' });
   }
 
   function registerCurrentClient() {
