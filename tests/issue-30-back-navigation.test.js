@@ -90,13 +90,13 @@ test('browser Back from a saved import does not reopen the document', { timeout:
   await page.getByRole('button', { name: '사진 추가' }).click();
   const busyDialog = page.getByRole('dialog', { name: '사진 가져오기' });
   await busyDialog.locator('input[type=file]').setInputFiles(held);
-  await page.waitForFunction(() => document.querySelector('dialog[open]')?.getAttribute('aria-busy') === 'true');
+  await page.waitForFunction(() => document.querySelector('dialog[open]')?.getAttribute('data-busy') === 'true');
   await page.goBack();
   await page.waitForFunction(() => location.hash.startsWith('#doc='));
-  assert.equal(await busyDialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await busyDialog.getAttribute('data-busy'), 'true');
   assert.equal(await page.evaluate(() => location.hash), opened);
   await page.evaluate(() => window.releaseHeldImport());
-  await page.waitForFunction(() => !document.querySelector('dialog[open]')?.hasAttribute('aria-busy'));
+  await page.waitForFunction(() => !document.querySelector('dialog[open]')?.hasAttribute('data-busy'));
   await busyDialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
   assert.deepEqual(errors, []);
 });

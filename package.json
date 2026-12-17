@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "npm run build && npm run test:built",
     "test:built": "node scripts/run-tests.js",
-    "test:unit": "node scripts/run-tests.js --unit"
+    "test:unit": "node scripts/run-tests.js --unit",
+    "test:compat": "node --test tests/issue-167-firefox-webkit.compat.test.js"
   },
   "dependencies": {
     "@expo-google-fonts/gowun-dodum": "0.4.1",

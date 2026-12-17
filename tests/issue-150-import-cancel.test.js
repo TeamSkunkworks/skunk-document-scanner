@@ -79,7 +79,7 @@ test('cancelling during sequential save keeps the confirmed file and resumes the
   const selection = ['first.png', 'second.png', 'third.png'].map((name) => ({ name, mimeType: 'image/png', buffer }));
   await dialog.locator('#scan-files').setInputFiles(selection);
   await page.waitForFunction(() => typeof window.releaseCapture === 'function');
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   const cancel = dialog.getByRole('button', { name: '남은 파일 중단' });
   await cancel.waitFor();
@@ -180,7 +180,7 @@ test('cancelling during hashing by keyboard writes no files and closing reports 
   const selection = ['hash-first.png', 'hash-second.png', 'hash-third.png'].map((name) => ({ name, mimeType: 'image/png', buffer }));
   await dialog.locator('#scan-files').setInputFiles(selection);
   await page.waitForFunction(() => window.hashHeld === true);
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
 
   const cancel = dialog.getByRole('button', { name: '남은 파일 중단' });
   await cancel.focus();

@@ -115,7 +115,7 @@ export function createStorageUI({ app, getNavigation }) {
     }
   }
 
-  async function syncSwState(registration) {
+  async function syncSwState(registration, { preserveUpdateFailed = false } = {}) {
     if (!registration) return;
     const generation = ++swSyncGeneration;
     if (registration.waiting) {
@@ -136,7 +136,14 @@ export function createStorageUI({ app, getNavigation }) {
           }
         } else if (worker.state === 'redundant') {
           if (registration.active) {
-            await applyPrecacheVerification(registration.active, generation);
+            const knownReady = storageStatus.offlineReady;
+            const complete = await verifyPrecache(registration.active);
+            if (generation !== swSyncGeneration) return;
+            if (complete === false) {
+              setSwStatus('failed', false);
+            } else {
+              setSwStatus('update-failed', complete === true ? true : knownReady);
+            }
           } else {
             setSwStatus('failed', false);
           }
@@ -149,6 +156,17 @@ export function createStorageUI({ app, getNavigation }) {
       return;
     }
     if (registration.active) {
+      if (preserveUpdateFailed && storageStatus.swState === 'update-failed') {
+        const knownReady = storageStatus.offlineReady;
+        const complete = await verifyPrecache(registration.active);
+        if (generation !== swSyncGeneration) return;
+        if (complete === false) {
+          setSwStatus('failed', false);
+        } else {
+          setSwStatus('update-failed', complete === true ? true : knownReady);
+        }
+        return;
+      }
       await applyPrecacheVerification(registration.active, generation);
     }
   }
@@ -208,6 +226,43 @@ export function createStorageUI({ app, getNavigation }) {
       }
     } else {
       await registerServiceWorker();
+    }
+  }
+
+  async function retryServiceWorkerUpdate(button) {
+    button.disabled = true;
+    if (!swRegistration || typeof swRegistration.update !== 'function') {
+      await registerServiceWorker();
+      return;
+    }
+    const generation = ++swSyncGeneration;
+    const previousOfflineReady = storageStatus.offlineReady;
+    storageMessage = '';
+    setSwStatus('installing', previousOfflineReady);
+    try {
+      await swRegistration.update();
+      if (generation !== swSyncGeneration) return;
+      if (swRegistration.waiting || swRegistration.installing) {
+        await syncSwState(swRegistration);
+        return;
+      }
+      const complete = swRegistration.active ? await verifyPrecache(swRegistration.active) : false;
+      if (generation !== swSyncGeneration) return;
+      if (complete === false) {
+        setSwStatus('failed', false);
+      } else {
+        storageMessage = '업데이트를 다시 확인했지만 새 버전은 아직 없어요.';
+        setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
+      }
+    } catch {
+      if (generation !== swSyncGeneration) return;
+      const complete = swRegistration.active ? await verifyPrecache(swRegistration.active) : false;
+      if (generation !== swSyncGeneration) return;
+      if (complete === false) {
+        setSwStatus('failed', false);
+      } else {
+        setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
+      }
     }
   }
 
@@ -285,8 +340,9 @@ export function createStorageUI({ app, getNavigation }) {
     refreshStatus,
     requestPersist,
     initStatus,
-    syncServiceWorker: () => (swRegistration ? syncSwState(swRegistration) : Promise.resolve()),
+    syncServiceWorker: () => (swRegistration ? syncSwState(swRegistration, { preserveUpdateFailed: true }) : Promise.resolve()),
     retryServiceWorker,
+    retryServiceWorkerUpdate,
     applyServiceWorkerUpdate,
     startServiceWorkerLifecycle,
   };

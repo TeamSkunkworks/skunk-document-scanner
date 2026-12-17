@@ -6,7 +6,7 @@ Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), sea
 
 - **Node.js**: `^20.19.0 || >=22.12.0` (see `package.json`)
 - **Browsers**: Modern Chromium-based, Firefox, and Safari browsers with Service Worker, IndexedDB, WebAssembly, and `MediaDevices` support.
-- **Automated PR Browser**: Pinned Playwright Chromium (`playwright-core`).
+- **Automated PR Browsers**: Pinned Playwright Chromium (`playwright-core`), plus Firefox/WebKit checks in `tests/*.compat.test.js`. These automated checks do not replace real-device Safari/Android verification.
 
 ## Clean Checkout Setup & Verification
 
@@ -26,8 +26,9 @@ BROWSER_PATH=/path/to/chrome npm test
 - `npm run dev` — Start Vite dev server.
 - `npm run build` — Build production bundle into `dist/`.
 - `npm run preview` — Preview the production build locally.
-- `npm test` — Build into `dist/`, then run all unit and Playwright browser tests.
-- `npm run test:built` — Run the same tests against the existing `dist/` without rebuilding.
+- `npm test` — Build into `dist/`, then run unit tests and Chromium Playwright tests. Firefox/WebKit checks are not included.
+- `npm run test:built` — Run those same unit and Chromium tests against the existing `dist/` without rebuilding.
+- `npm run test:compat` — Run `tests/*.compat.test.js` against an existing `dist/`. Missing Firefox/WebKit engines skip locally. CI requires the engines, so a missing engine fails this step instead of passing on skips.
 
 ## Local-Only Processing & Network Verification
 
@@ -60,7 +61,7 @@ Open **새 스캔** (New Scan), choose **카메라 켜기** (Turn on camera), an
 
 ## Mobile PWA Release Checklist
 
-Automated PR checks cover the build, core engine, and Chromium-emulated flows. Before cutting a release, verify the following real-device platform contracts on iOS Safari and Android Chrome over HTTPS:
+Automated PR checks cover the build, core engine, and Chromium-emulated flows, plus lightweight Firefox and WebKit (`playwright-core`) checks for subpath start, photo import, library reopen, and basic offline start. Passing those automated engine checks does not confirm the real-device Safari/Android contracts below. Before cutting a release, verify the following real-device platform contracts on iOS Safari and Android Chrome over HTTPS:
 
 - [ ] **Home Screen Install**: Install the PWA from the browser prompt/share sheet (including subpath URLs) and launch in standalone mode.
 - [ ] **Camera Switching & Permission Recovery**: Grant/deny camera permission, recover from denied state, and confirm pages captured before and after switching between front and back cameras are saved in the same scan.

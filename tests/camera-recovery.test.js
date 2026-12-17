@@ -142,6 +142,9 @@ async function installCameraMock(page, {
 
       const stream = canvas.captureStream(15);
       const [track] = stream.getVideoTracks();
+      if (state.nextBehavior === 'muted') {
+        Object.defineProperty(track, 'muted', { configurable: true, value: true });
+      }
       Object.defineProperty(track, 'label', { value: camera.label });
       const getSettings = track.getSettings.bind(track);
       track.getSettings = () => ({ ...getSettings(), deviceId: camera.deviceId });
@@ -775,6 +778,96 @@ test('camera pauses manual and auto capture while muted, resumes after unmute, a
     assert.equal(streamStats.endedRemoves, 1);
     assert.equal(streamStats.activeEndedListeners, 0);
   }
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('camera starts in muted state, allows photo import while muted, and resumes on unmute', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  const externalRequests = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  context.on('request', (request) => {
+    const url = request.url();
+    if (!isAllowedRequestUrl(url, origin)) externalRequests.push(url);
+  });
+
+  await installCameraMock(page);
+  await page.goto(origin);
+  await page.getByRole('button', { name: '새 스캔' }).click();
+
+  const dialog = page.getByRole('dialog');
+  const startButton = dialog.locator('[data-start]');
+  const shutter = dialog.getByRole('button', { name: '촬영', exact: true });
+  const done = dialog.locator('[data-done]');
+  const video = dialog.locator('video');
+
+  await page.evaluate(() => window.__cameraMock.setBehavior('muted', 'MUTED START'));
+  await startButton.click();
+  await video.waitFor({ state: 'visible' });
+  await dialog.getByText('카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.').waitFor();
+
+  assert.equal(await shutter.isDisabled(), true);
+  assert.equal(await done.evaluate((el) => document.activeElement === el), true);
+  assert.equal(await video.evaluate((el) => !el.hidden && el.srcObject !== null), true);
+  assert.equal(await dialog.locator('.camera-outline').evaluate((el) => el.hidden), true);
+
+  await page.evaluate(() => {
+    document.querySelector('[data-shutter]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await page.waitForTimeout(350);
+  assert.equal(await done.textContent(), '완료');
+
+  const photo = {
+    name: 'muted-import.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+  await dialog.locator('#scan-files').setInputFiles(photo);
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  assert.equal(await shutter.isDisabled(), true);
+  assert.equal(await video.evaluate((el) => !el.hidden && el.srcObject !== null), true);
+
+  const mutedStats = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.equal(mutedStats.streamCount, 1);
+  assert.equal(mutedStats.streams[0].readyState, 'live');
+  assert.equal(mutedStats.streams[0].stopCalls, 0);
+
+  const unmutedResult = await page.evaluate(() => window.__cameraMock.unmuteLatestTrack());
+  assert.deepEqual(unmutedResult, {
+    readyState: 'live',
+    muted: false,
+    status: '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.',
+  });
+  await dialog.locator('.camera-outline:not([hidden])').waitFor();
+  assert.equal(await shutter.isDisabled(), false);
+
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: /^2페이지/ }).waitFor();
+  assert.equal(await page.locator('.page-row').count(), 2);
+
+  const stats = await page.evaluate(() => window.__cameraMock.telemetry());
+  assert.equal(stats.streamCount, 1);
+  assert.equal(stats.activeTickTimerCount, 0);
+  assert.equal(stats.streams[0].readyState, 'ended');
+  assert.ok(stats.streams[0].stopCalls >= 1);
+  assert.equal(stats.streams[0].muteAdds, 1);
+  assert.equal(stats.streams[0].muteRemoves, 1);
+  assert.equal(stats.streams[0].activeMuteListeners, 0);
+  assert.equal(stats.streams[0].unmuteAdds, 1);
+  assert.equal(stats.streams[0].unmuteRemoves, 1);
+  assert.equal(stats.streams[0].activeUnmuteListeners, 0);
+  assert.equal(stats.streams[0].endedAdds, 1);
+  assert.equal(stats.streams[0].endedRemoves, 1);
+  assert.equal(stats.streams[0].activeEndedListeners, 0);
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   await context.close();

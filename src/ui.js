@@ -105,7 +105,7 @@ export function openDialog(className, content, onClose) {
     if (event.target.closest('[data-close]')) requestDialogClose(dialog);
   });
   dialog.addEventListener('cancel', (event) => {
-    if (dialog.hasAttribute('aria-busy')) event.preventDefault();
+    if (isBusy(dialog)) event.preventDefault();
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
@@ -185,9 +185,13 @@ export function announce(text, options = {}) {
   writeAnnouncer(region, messageText);
 }
 
+export function isBusy(dialog) {
+  return dialog?.hasAttribute('data-busy') ?? false;
+}
+
 export function setBusy(dialog, busy) {
-  if (busy) dialog.setAttribute('aria-busy', 'true');
-  else dialog.removeAttribute('aria-busy');
+  if (busy) dialog.setAttribute('data-busy', 'true');
+  else dialog.removeAttribute('data-busy');
   dialog.querySelector('[data-close]').disabled = busy;
 }
 

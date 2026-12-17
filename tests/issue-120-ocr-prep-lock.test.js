@@ -122,7 +122,7 @@ async function setupPage(browser, origin, t) {
 }
 
 async function assertDialogLocked(dialog) {
-  assert.equal(await dialog.getAttribute('aria-busy'), 'true');
+  assert.equal(await dialog.getAttribute('data-busy'), 'true');
   assert.equal(await dialog.getByLabel('언어').isDisabled(), true);
   assert.equal(await dialog.getByLabel('범위').isDisabled(), true);
   assert.equal(await dialog.getByRole('button', { name: '문자 인식 시작' }).isDisabled(), true);
@@ -131,7 +131,7 @@ async function assertDialogLocked(dialog) {
 }
 
 async function assertDialogUnlocked(dialog) {
-  assert.equal(await dialog.getAttribute('aria-busy'), null);
+  assert.equal(await dialog.getAttribute('data-busy'), null);
   assert.equal(await dialog.getByLabel('언어').isDisabled(), false);
   assert.equal(await dialog.getByLabel('범위').isDisabled(), false);
   assert.equal(await dialog.getByRole('button', { name: '문자 인식 시작' }).isDisabled(), false);

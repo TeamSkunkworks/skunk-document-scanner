@@ -42,11 +42,12 @@
 npm ci          # 의존성 설치
 npm run dev     # 개발 서버 실행
 npm run build   # 프로덕션 빌드 (dist/ 및 dist/sw.js 생성)
-npm test        # 빌드 후 전체 테스트 실행
+npm test        # 빌드 후 Chromium·단위 테스트 실행
 npm run test:unit  # 브라우저를 사용하지 않는 단위 테스트만 실행
+npm run test:compat  # Firefox·WebKit 호환성 테스트만 실행 (npm test에 포함되지 않음)
 ```
 
-- 새 체크아웃이나 코드 변경 후에는 `npm test`로 현재 코드를 빌드하고 전체 테스트를 실행합니다.
+- 새 체크아웃이나 코드 변경 후에는 `npm test`로 현재 코드를 빌드하고 Chromium·단위 테스트를 실행합니다. Firefox/WebKit 호환성 테스트는 `npm run test:compat`이며 `npm test`에 포함되지 않습니다.
 - CI처럼 빌드와 테스트를 분리하거나 현재 코드의 `dist/`를 이미 생성했다면, `npm run build`로 만든 산출물을 `npm run test:built`로 검증합니다. `tests/scanner.test.js`와 `tests/sw.test.js`를 개별 실행할 때도 현재 코드로 빌드한 `dist/`가 필요합니다.
 - 문서나 템플릿만 수정하는 변경이라도 가능하면 변경 사항의 마크다운/YAML 구문과 `git diff`를 점검합니다.
 - 빌드 산출물(`dist/`)이나 임시 파일은 커밋하지 않습니다.

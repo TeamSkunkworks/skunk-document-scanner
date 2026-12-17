@@ -376,7 +376,7 @@ test('export memory and responsiveness in a real browser stay bounded for a mult
   const currentPdfPeak = Math.max(summaries.currentPdfNoText.peakDelta, summaries.currentPdfNoText.afterReturnDelta);
   const legacyPdfPeak = stagePeakDelta(summaries.legacyPdfNoText);
   assert.ok(legacyPdfPeak > fixture.total * 1.5 && legacyPdfPeak < fixture.total * 3, `legacy pdf peak factor ${legacyPdfPeak / fixture.total}`);
-  assert.ok(currentPdfPeak > legacyPdfPeak * 0.6 && currentPdfPeak < legacyPdfPeak * 1.6, `current pdf peak ${currentPdfPeak} legacy pdf peak ${legacyPdfPeak}`);
+  assert.ok(currentPdfPeak < legacyPdfPeak * 0.85, `current pdf peak ${currentPdfPeak} legacy pdf peak ${legacyPdfPeak}`);
   assert.ok(summaries.currentPdfText.peakDelta < fixture.total * 3 + 40 * 1024 * 1024, `current pdf text peak ${summaries.currentPdfText.peakDelta}`);
   assert.ok(summaries.currentPdfText.retainedDelta < fixture.total * 0.6, `current pdf text retained ${summaries.currentPdfText.retainedDelta}`);
   assert.ok(summaries.currentPdfText.blobSize > fixture.total * 0.98 && summaries.currentPdfText.blobSize < fixture.total * 1.12, `pdf blob ratio ${summaries.currentPdfText.blobSize / fixture.total}`);

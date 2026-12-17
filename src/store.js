@@ -855,6 +855,92 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
         };
       }).then(() => true);
     },
+    setPageThumbnails(id, revision, thumbnails) {
+      const entries = thumbnails instanceof Map
+        ? [...thumbnails.entries()]
+        : Object.entries(thumbnails ?? {});
+      const pending = new Map(entries.filter(([pageId, thumbnail]) => pageId && thumbnail));
+      if (pending.size === 0) return Promise.resolve(false);
+      let changed = false;
+      return write(['documents', 'summaries'], { id, revision }, (tx, _current, fail) => {
+        const docs = tx.objectStore('documents');
+        let mainRecord;
+        let tailRecord;
+        let remaining = 2;
+        const apply = () => {
+          try {
+            if (!mainRecord) return;
+            const matched = new Set();
+            if (Array.isArray(mainRecord.pages)) {
+              let nextInline = null;
+              for (let index = 0; index < mainRecord.pages.length; index += 1) {
+                const page = mainRecord.pages[index];
+                if (!page || !pending.has(page.id)) continue;
+                matched.add(page.id);
+                if (page.thumbnail) continue;
+                nextInline ??= [...mainRecord.pages];
+                nextInline[index] = { ...page, thumbnail: pending.get(page.id) };
+              }
+              if (nextInline) {
+                changed = true;
+                docs.put({ ...mainRecord, pages: nextInline });
+              }
+            }
+            for (const pageId of tailRecord?.pageIds ?? []) {
+              if (!pending.has(pageId) || matched.has(pageId)) continue;
+              matched.add(pageId);
+              const req = docs.get(pageKey(id, pageId));
+              req.onerror = () => fail(req.error);
+              req.onsuccess = () => {
+                try {
+                  const record = req.result;
+                  if (!record?.page || record.page.thumbnail) return;
+                  changed = true;
+                  docs.put({ ...record, page: { ...record.page, thumbnail: pending.get(pageId) } });
+                } catch (error) {
+                  fail(error);
+                }
+              };
+            }
+            if (matched.size < pending.size && (tailRecord?.count ?? 0) > 0) {
+              for (let seq = 0; seq < tailRecord.count; seq += 1) {
+                const req = docs.get(orderKey(id, seq));
+                req.onerror = () => fail(req.error);
+                req.onsuccess = () => {
+                  try {
+                    const record = req.result;
+                    const page = record?.page;
+                    if (!page || page.thumbnail || !pending.has(page.id)) return;
+                    changed = true;
+                    docs.put({ ...record, page: { ...page, thumbnail: pending.get(page.id) } });
+                  } catch (error) {
+                    fail(error);
+                  }
+                };
+              }
+            }
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const finishRead = () => {
+          remaining -= 1;
+          if (remaining === 0) apply();
+        };
+        const mainReq = docs.get(id);
+        mainReq.onerror = () => fail(mainReq.error);
+        mainReq.onsuccess = () => {
+          mainRecord = mainReq.result;
+          finishRead();
+        };
+        const tailReq = docs.get(tailKey(id));
+        tailReq.onerror = () => fail(tailReq.error);
+        tailReq.onsuccess = () => {
+          tailRecord = tailReq.result;
+          finishRead();
+        };
+      }).then(() => changed);
+    },
     async remove(doc) {
       await write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
