@@ -85,7 +85,8 @@ export function createStorageUI({ app, getNavigation }) {
 
   async function settleWaitingWorker(registration, generation, activeReady) {
     const waiting = registration.waiting ?? null;
-    let waitingComplete = waiting ? await verifyPrecache(waiting) : true;
+    if (!waiting) return;
+    let waitingComplete = await verifyPrecache(waiting);
     if (generation !== swSyncGeneration) return;
     if (waiting && waitingComplete === false) {
       waitingComplete = await repairPrecache(waiting);
@@ -245,6 +246,7 @@ export function createStorageUI({ app, getNavigation }) {
     if (complete !== true) {
       storageMessage = '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 기존 버전은 그대로 사용할 수 있어요.';
       await settleWaitingWorker(swRegistration, generation, storageStatus.offlineReady);
+      if (generation === swSyncGeneration) updatePanel(true);
       return;
     }
     applyingSwUpdate = true;
