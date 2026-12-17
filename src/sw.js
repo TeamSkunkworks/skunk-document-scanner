@@ -282,6 +282,26 @@ async function missingPrecacheFiles() {
   return missing;
 }
 
+async function repairPrecacheFiles() {
+  const cache = await caches.open(cacheName);
+  const missing = [];
+  for (const url of urls) {
+    const cached = await cacheMatch(cache, url);
+    if (cached && await hasExpectedHash(cached, expectedHashValues(url))) continue;
+    try {
+      const response = await fetch(new Request(url, { cache: 'no-store' }));
+      if (!response.ok || !await hasExpectedHash(response, expectedHashValues(url))) {
+        missing.push(fileByUrl.get(url) ?? url);
+        continue;
+      }
+      await cache.put(url, response.clone());
+    } catch {
+      missing.push(fileByUrl.get(url) ?? url);
+    }
+  }
+  return missing;
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data) return;
@@ -293,7 +313,8 @@ self.addEventListener('message', (event) => {
       } catch {}
     };
     const task = (async () => {
-      const missing = await missingPrecacheFiles();
+      let missing = await missingPrecacheFiles();
+      if (missing.length && !port) missing = await repairPrecacheFiles();
       if (missing.length) {
         reply({ type: 'SKIP_WAITING', applied: false, missing });
         return;
@@ -356,22 +377,7 @@ self.addEventListener('message', (event) => {
       } catch {}
     };
     const task = (async () => {
-      const cache = await caches.open(cacheName);
-      const missing = [];
-      for (const url of urls) {
-        const cached = await cacheMatch(cache, url);
-        if (cached && await hasExpectedHash(cached, expectedHashValues(url))) continue;
-        try {
-          const response = await fetch(new Request(url, { cache: 'no-store' }));
-          if (!response.ok || !await hasExpectedHash(response, expectedHashValues(url))) {
-            missing.push(fileByUrl.get(url) ?? url);
-            continue;
-          }
-          await cache.put(url, response.clone());
-        } catch {
-          missing.push(fileByUrl.get(url) ?? url);
-        }
-      }
+      const missing = await repairPrecacheFiles();
       reply({
         type: 'skunk:repair-precache',
         complete: missing.length === 0,

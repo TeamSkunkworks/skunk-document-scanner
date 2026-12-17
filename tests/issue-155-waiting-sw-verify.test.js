@@ -529,3 +529,49 @@ test('E2E: unresponsive SKIP_WAITING shows timeout message instead of incomplete
     true,
   );
 });
+
+test('SKIP_WAITING without MessageChannel self-repairs incomplete precache before activating', async () => {
+  const scope = 'https://example.com/app/';
+  const raw = await readFile(new URL('../src/sw.js', import.meta.url), 'utf8');
+  const fileA = 'index.html';
+  const fileB = 'scan.svg';
+  const bodyA = '<html>v2</html>';
+  const bodyB = '<svg>v2</svg>';
+  const hashA = createHash('sha256').update(bodyA).digest('hex');
+  const hashB = createHash('sha256').update(bodyB).digest('hex');
+
+  const source = `
+    const REVISION = 'v2';
+    const FILES = ${JSON.stringify([fileA, fileB])};
+    const HASHES = ${JSON.stringify({ [fileA]: hashA, [fileB]: hashB })};
+    ${raw}
+  `;
+
+  const harness = createSwHarness(source, scope, {
+    [`${scope}${fileA}`]: bodyA,
+    [`${scope}${fileB}`]: bodyB,
+  });
+
+  let installWait;
+  harness.listeners.get('install')({
+    waitUntil(p) {
+      installWait = p;
+    },
+  });
+  await installWait;
+
+  harness.cacheMap.get(`skunk-scan:${scope}:v2`).delete(`${scope}${fileB}`);
+
+  const messageHandler = harness.listeners.get('message');
+  let legacyWait;
+  messageHandler({
+    data: { type: 'SKIP_WAITING' },
+    waitUntil(p) {
+      legacyWait = p;
+    },
+  });
+  await legacyWait;
+
+  assert.equal(harness.skipWaitingCalled, true);
+  assert.equal(harness.cacheMap.get(`skunk-scan:${scope}:v2`).has(`${scope}${fileB}`), true);
+});
