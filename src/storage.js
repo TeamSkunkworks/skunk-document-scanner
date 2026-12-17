@@ -24,7 +24,7 @@ export function isQuotaError(error) {
   return /quota/i.test(`${error.name ?? ''} ${error.message ?? ''}`);
 }
 
-const SW_STATES = new Set(['unknown', 'installing', 'failed', 'waiting', 'ready']);
+const SW_STATES = new Set(['unknown', 'installing', 'failed', 'update-failed', 'waiting', 'ready']);
 
 export function summarizeStorage(input = {}) {
   const estimate = input.estimate ?? null;
@@ -82,11 +82,17 @@ export function storageStatusCopy(input = {}) {
       ? '오프라인 앱 파일을 설치하는 중이에요…'
       : status.swState === 'failed'
         ? '오프라인 앱 파일 설치에 실패했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
-        : status.offlineReady === true
-          ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
-          : status.offlineReady === false
-            ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
-            : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
+        : status.swState === 'update-failed'
+          ? (status.offlineReady === true
+            ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요. 다만 새 버전 설치에 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
+            : status.offlineReady === false
+              ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요. 새 버전 설치에도 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
+              : '새 버전 설치에 실패했어요. 현재 버전을 오프라인으로 다시 열 준비가 됐는지는 확인하지 못했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.')
+          : status.offlineReady === true
+            ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
+            : status.offlineReady === false
+              ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
+              : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
   let compactUsage = status.remaining !== null
     ? `남은 공간 약 ${formatStorageBytes(status.remaining)}`
     : status.quota !== null
@@ -113,6 +119,7 @@ export function storageStatusCopy(input = {}) {
       : '',
     canRequestPersist: status.canRequestPersist,
     canRetrySw: status.swState === 'failed',
+    canRetrySwUpdate: status.swState === 'update-failed',
     swUpdateWaiting: status.swState === 'waiting',
     exportGuidance: '중요한 문서는 문서마다 내보내기로 PDF나 JPG 파일로 백업하세요. 편집을 이어가려면 아래 백업으로 편집 전 원본 사진과 보정·텍스트를 담은 파일을 만드세요. 브라우저에서 사이트 데이터를 직접 지우면 백업한 파일이 없으면 문서가 사라질 수 있어요.',
   };
