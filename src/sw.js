@@ -186,31 +186,85 @@ function optionalUrlsForGroups(groups) {
   return [...files].map((file) => new URL(file, scope).href);
 }
 
+class PrecacheError extends Error {
+  constructor(code) {
+    super({
+      connection: 'Failed to fetch offline files',
+      quota: 'Offline storage quota exceeded',
+      integrity: 'Integrity mismatch in offline files',
+      unavailable: 'Offline files are unavailable',
+      unknown: 'Offline preparation failed',
+    }[code]);
+    this.code = code;
+  }
+}
+
+function precacheErrorCode(error) {
+  if (error instanceof PrecacheError) return error.code;
+  if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error?.code === 22) return 'quota';
+  if (error?.name === 'SecurityError' || error?.name === 'NotSupportedError' || error?.name === 'InvalidStateError') return 'unavailable';
+  return 'unknown';
+}
+
+async function matchesPrecacheHash(response, expected, fromNetwork = false) {
+  let buffer;
+  try {
+    buffer = await response.clone().arrayBuffer();
+  } catch (error) {
+    if (fromNetwork) throw new PrecacheError('connection');
+    throw error;
+  }
+  const actual = await sha256Hex(buffer);
+  return typeof expected === 'string' ? expected === actual : expected.includes(actual);
+}
+
+async function fetchPrecacheFile(url, cache, expected) {
+  let response;
+  try {
+    response = await fetch(new Request(url, { cache }));
+  } catch {
+    throw new PrecacheError('connection');
+  }
+  if (!response.ok) throw new PrecacheError('connection');
+  if (expected) {
+    if (!globalThis.crypto?.subtle) throw new PrecacheError('unavailable');
+    if (!await matchesPrecacheHash(response, expected, true)) throw new PrecacheError('integrity');
+  }
+  return response;
+}
+
+async function reportInstallFailure(code) {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const payload = { type: 'skunk:install-failed', code, revision: REVISION };
+  for (const client of clients) {
+    const url = new URL(client.url);
+    if (url.origin === scopeUrl.origin && url.pathname.startsWith(scopeUrl.pathname)) {
+      try {
+        client.postMessage(payload);
+      } catch {}
+    }
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
-    const cache = await caches.open(cacheName);
+    let cache;
     try {
+      cache = await caches.open(cacheName);
       await Promise.all([...urls].map(async (url) => {
-        const res = await fetch(new Request(url, { cache: 'reload' }));
-        if (!res.ok) throw new Error(`Failed to fetch ${url}: ${res.status}`);
-        const expected = expectedHashes.get(url);
-        if (expected) {
-          const buf = await res.clone().arrayBuffer();
-          const actual = await sha256Hex(buf);
-          if (actual !== expected) {
-            throw new Error(`Integrity mismatch for ${url}`);
-          }
-        }
-        await cache.put(url, res);
+        const response = await fetchPrecacheFile(url, 'reload', expectedHashes.get(url));
+        await cache.put(url, response);
       }));
       const optionalCache = await caches.open(optionalCacheName);
       await Promise.all([...optionalUrls].map(async (url) => {
         const existing = await findVerifiedOptional(url);
         if (existing) await cachePutBestEffort(optionalCache, url, existing);
       }));
-    } catch (err) {
-      await caches.delete(cacheName);
-      throw err;
+    } catch (error) {
+      const code = precacheErrorCode(error);
+      if (cache) await caches.delete(cacheName).catch(() => {});
+      await reportInstallFailure(code).catch(() => {});
+      throw new PrecacheError(code);
     }
   })());
 });
@@ -272,34 +326,29 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
-async function missingPrecacheFiles() {
+async function inspectPrecache(repair = false) {
   const cache = await caches.open(cacheName);
   const missing = [];
+  let code;
   for (const url of urls) {
     const cached = await cacheMatch(cache, url);
-    if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(fileByUrl.get(url) ?? url);
-  }
-  return missing;
-}
-
-async function repairPrecacheFiles() {
-  const cache = await caches.open(cacheName);
-  const missing = [];
-  for (const url of urls) {
-    const cached = await cacheMatch(cache, url);
-    if (cached && await hasExpectedHash(cached, expectedHashValues(url))) continue;
-    try {
-      const response = await fetch(new Request(url, { cache: 'no-store' }));
-      if (!response.ok || !await hasExpectedHash(response, expectedHashValues(url))) {
-        missing.push(fileByUrl.get(url) ?? url);
+    const expected = expectedHashValues(url);
+    const canVerify = expected.length && globalThis.crypto?.subtle;
+    if (cached && canVerify && await matchesPrecacheHash(cached, expected)) continue;
+    let failure = cached && canVerify ? 'integrity' : 'unavailable';
+    if (repair && canVerify) {
+      try {
+        const response = await fetchPrecacheFile(url, 'no-store', expected);
+        await cache.put(url, response);
         continue;
+      } catch (error) {
+        failure = precacheErrorCode(error);
       }
-      await cache.put(url, response.clone());
-    } catch {
-      missing.push(fileByUrl.get(url) ?? url);
     }
+    missing.push(fileByUrl.get(url));
+    if (!code || code === 'unknown' || (code === 'unavailable' && failure !== 'unknown')) code = failure;
   }
-  return missing;
+  return { missing, code };
 }
 
 self.addEventListener('message', (event) => {
@@ -313,16 +362,16 @@ self.addEventListener('message', (event) => {
       } catch {}
     };
     const task = (async () => {
-      let missing = await missingPrecacheFiles();
-      if (missing.length && !port) missing = await repairPrecacheFiles();
-      if (missing.length) {
-        reply({ type: 'SKIP_WAITING', applied: false, missing });
+      let result = await inspectPrecache();
+      if (result.missing.length && !port) result = await inspectPrecache(true);
+      if (result.missing.length) {
+        reply({ type: 'SKIP_WAITING', applied: false, revision: REVISION, ...result });
         return;
       }
       await self.skipWaiting();
-      reply({ type: 'SKIP_WAITING', applied: true, missing: [] });
-    })().catch(() => {
-      reply({ type: 'SKIP_WAITING', applied: false, missing: [...FILES] });
+      reply({ type: 'SKIP_WAITING', applied: true, missing: [], revision: REVISION });
+    })().catch((error) => {
+      reply({ type: 'SKIP_WAITING', applied: false, missing: [...FILES], code: precacheErrorCode(error), revision: REVISION });
     });
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
@@ -349,42 +398,18 @@ self.addEventListener('message', (event) => {
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
   }
-  if (data.type === 'skunk:precache-status') {
+  if (data.type === 'skunk:precache-status' || data.type === 'skunk:repair-precache') {
     const port = event.ports?.[0];
     const reply = (payload) => {
       try {
-        port?.postMessage(payload);
+        port?.postMessage({ type: data.type, revision: REVISION, ...payload });
       } catch {}
     };
     const task = (async () => {
-      const missing = await missingPrecacheFiles();
-      reply({
-        type: 'skunk:precache-status',
-        complete: missing.length === 0,
-        missing,
-      });
-    })().catch(() => {
-      reply({ type: 'skunk:precache-status', complete: false, missing: [...FILES] });
-    });
-    if (typeof event.waitUntil === 'function') event.waitUntil(task);
-    return;
-  }
-  if (data.type === 'skunk:repair-precache') {
-    const port = event.ports?.[0];
-    const reply = (payload) => {
-      try {
-        port?.postMessage(payload);
-      } catch {}
-    };
-    const task = (async () => {
-      const missing = await repairPrecacheFiles();
-      reply({
-        type: 'skunk:repair-precache',
-        complete: missing.length === 0,
-        missing,
-      });
-    })().catch(() => {
-      reply({ type: 'skunk:repair-precache', complete: false, missing: [...FILES] });
+      const result = await inspectPrecache(data.type === 'skunk:repair-precache');
+      reply({ complete: result.missing.length === 0, ...result });
+    })().catch((error) => {
+      reply({ complete: false, missing: [...FILES], code: precacheErrorCode(error) });
     });
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
     return;
