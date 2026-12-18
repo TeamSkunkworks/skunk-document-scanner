@@ -737,6 +737,7 @@ test('document backup restores offline into a new library and stays editable and
   await dialog.locator('input[type=file]').setInputFiles(singlePhoto);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await second.page.getByRole('button', { name: /^3페이지/ }).waitFor();
   assert.equal(await second.page.locator('.page-row').count(), 3);
   await second.page.reload();
   await second.page.getByRole('heading', { name: 'book' }).waitFor();
