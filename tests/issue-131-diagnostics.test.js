@@ -149,6 +149,33 @@ test('DB and export diagnostics are local, opt-in, allowlisted, and omit cancell
 
   await page.getByRole('button', { name: /비밀사진-secret-131/ }).click();
   await page.getByRole('button', { name: '내보내기' }).click();
+  for (const failure of [
+    { name: 'Error', message: '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.', code: 'unknown' },
+    { name: 'Error', message: 'JPG ZIP 파일의 형식 한도를 넘었어요. 페이지를 나누어 각각 내보내 주세요.', code: 'unknown' },
+    { name: 'QuotaExceededError', message: privateData, code: 'quota' },
+    { name: 'Error', message: privateData, resourceCode: 'pdf-engine-unavailable', code: 'unavailable' },
+    { name: 'Error', message: privateData, resourceCode: 'pdf-font-unavailable', code: 'unavailable' },
+  ]) {
+    await page.evaluate((failure) => {
+      window.originalCreateObjectURL ??= URL.createObjectURL;
+      URL.createObjectURL = () => {
+        const error = new Error(failure.message);
+        error.name = failure.name;
+        error.code = failure.resourceCode;
+        throw error;
+      };
+    }, failure);
+    await exporter.getByRole('button', { name: /JPG 이미지/ }).click();
+    if (failure.code === 'unknown') await exporter.getByText(failure.message, { exact: true }).waitFor();
+    if (failure.code === 'quota') await exporter.getByText(/백업/).waitFor();
+    if (failure.code === 'unavailable') {
+      await exporter.getByText(/네트워크에 연결하거나/, { exact: false }).waitFor();
+      const resourceDialog = await openDiagnostics(page, exporter);
+      await resourceDialog.getByText(/필요한 리소스를 오프라인으로 준비/).waitFor();
+      await resourceDialog.getByRole('button', { name: '닫기' }).click();
+    }
+  }
+  await page.evaluate(() => { URL.createObjectURL = window.originalCreateObjectURL; });
   await page.evaluate((marker) => {
     const OriginalFile = window.File;
     window.File = class extends OriginalFile {
@@ -163,6 +190,9 @@ test('DB and export diagnostics are local, opt-in, allowlisted, and omit cancell
   await exportDialog.getByText(/네트워크 연결을 확인/).waitFor();
   assert.deepEqual(await copyPayload(page, exportDialog), [
     { operation: 'export', step: 'create-file', code: 'connection', revision },
+    { operation: 'export', step: 'create-file', code: 'unavailable', revision },
+    { operation: 'export', step: 'create-file', code: 'quota', revision },
+    { operation: 'export', step: 'create-file', code: 'unknown', revision },
     dbFailure,
   ]);
   assert.deepEqual(leakedConsole, []);

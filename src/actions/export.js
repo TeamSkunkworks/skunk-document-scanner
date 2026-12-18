@@ -1,5 +1,5 @@
 import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
-import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, openDialog, setBusy } from '../ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import {
   describePdfEngineResourceStatus,
   describePdfResourceStatus,
@@ -583,12 +583,10 @@ export function openExport(doc, currentPage = null) {
             status.textContent = 'PDF 엔진을 불러오지 못했어요. 네트워크에 연결하거나 이미지 PDF 엔진을 오프라인으로 준비한 뒤 다시 시도해 주세요.';
           }
           applyPdfResourceState();
-        } else if (code === 'quota') {
-          status.textContent = '저장 공간이 부족해 파일을 만들지 못했어요. 공간을 확보한 뒤 다시 시도해 주세요.';
         } else if (code === 'connection') {
           status.textContent = '연결 문제로 파일을 만들지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
         } else {
-          status.textContent = '파일을 만들지 못했어요.';
+          status.textContent = message(error, '파일을 만들지 못했어요.');
         }
         diagnosticsButton.hidden = false;
       }
