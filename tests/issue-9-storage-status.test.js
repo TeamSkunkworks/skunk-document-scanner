@@ -406,7 +406,7 @@ test('async quota failure on import aborts the transaction and leaves the existi
   await retry.click();
   await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
   await dialog.getByRole('button', { name: '완료 · 2장' }).click();
-  await page.locator('.page-row').first().waitFor();
+  await page.locator('.page-row').nth(2).waitFor();
   assert.equal(await page.locator('.page-row').count(), 3);
 
   const storedAfterRetry = await storedSummaries(page);
