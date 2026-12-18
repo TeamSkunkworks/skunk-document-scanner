@@ -124,11 +124,12 @@ test('sceneDifference distinguishes small number change and page replacement fro
   const page = await startVisionHarness(t);
   const metrics = await page.evaluate(() => {
     const { detectDocument, sceneDifference } = window.__visionTest;
-    function renderForm(kind) {
+    function renderForm(kind, font = 'bold 34px monospace') {
       const canvas = document.createElement('canvas');
       canvas.width = 640;
       canvas.height = 480;
       const ctx = canvas.getContext('2d');
+      ctx.font = font;
       const shiftX = kind === 'jitter' ? 4 : 0;
       const shiftY = kind === 'jitter' ? 3 : 0;
       const delta = kind === 'lightingBright' ? 28 : kind === 'lightingDark' ? -28 : 0;
@@ -171,7 +172,12 @@ test('sceneDifference distinguishes small number change and page replacement fro
         drawDigit(['top', 'upperLeft', 'upperRight', 'lowerLeft', 'lowerRight', 'bottom'], 444 + shiftX, 84 + shiftY);
         drawDigit(kind === 'numberChanged' ? ['top', 'upperRight', 'middle', 'lowerLeft', 'bottom'] : ['upperRight', 'lowerRight'], 458 + shiftX, 84 + shiftY);
       }
-      return detectDocument(canvas, 'document');
+      let rasterHash = 2166136261;
+      for (const byte of ctx.getImageData(0, 0, canvas.width, canvas.height).data) {
+        rasterHash = Math.imul(rasterHash ^ byte, 16777619);
+      }
+      const detection = detectDocument(canvas, 'document');
+      return detection && Object.assign(detection, { rasterHash });
     }
 
     const base = renderForm('base');
@@ -180,8 +186,23 @@ test('sceneDifference distinguishes small number change and page replacement fro
     const lightingBright = renderForm('lightingBright');
     const lightingDark = renderForm('lightingDark');
     const jitter = renderForm('jitter');
+    const fixtures = { base, numberChanged, replaced, lightingBright, lightingDark, jitter };
+    const fontComparisons = [];
+    for (const font of ['bold 34px Consolas', 'bold 34px "Courier New"', 'bold 34px Arial']) {
+      for (const [kind, expected] of Object.entries(fixtures)) {
+        const actual = renderForm(kind, font);
+        fontComparisons.push({
+          kind,
+          font,
+          sameRaster: actual.rasterHash === expected.rasterHash,
+          sameFingerprint: actual.fingerprint?.every((value, i) => value === expected.fingerprint[i]) ?? false,
+          sameCorners: JSON.stringify(actual.corners) === JSON.stringify(expected.corners),
+        });
+      }
+    }
 
     return {
+      fontComparisons,
       hasAll: Boolean(base && numberChanged && replaced && lightingBright && lightingDark && jitter),
       numberChanged: sceneDifference(base, numberChanged),
       replaced: sceneDifference(base, replaced),
@@ -191,6 +212,11 @@ test('sceneDifference distinguishes small number change and page replacement fro
     };
   });
 
+  for (const comparison of metrics.fontComparisons) {
+    assert.equal(comparison.sameRaster, true, `font-dependent fixture pixels: ${JSON.stringify(comparison)}`);
+    assert.equal(comparison.sameFingerprint, true, `font-dependent fingerprint: ${JSON.stringify(comparison)}`);
+    assert.equal(comparison.sameCorners, true, `font-dependent outline: ${JSON.stringify(comparison)}`);
+  }
   assert.equal(metrics.hasAll, true);
   assert.ok(metrics.numberChanged.drift < 0.02, `expected fixed outline drift, got ${metrics.numberChanged.drift}`);
   assert.ok(metrics.numberChanged.light < 4, `expected global brightness diff < 4, got ${metrics.numberChanged.light}`);
