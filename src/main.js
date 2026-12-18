@@ -1,6 +1,7 @@
 import './style.css';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
 import { createBackupBlob } from './backup.js';
+import { openDiagnostics, recordStorageBlocked, recordStorageOpenFailure, setDiagnosticRevision } from './diagnostics.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
@@ -12,6 +13,8 @@ import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReading
 import { createStorageUI } from './main/storage-ui.js';
 import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
+
+setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
 
 const app = document.querySelector('#app');
 app.dataset.booted = '1';
@@ -430,6 +433,7 @@ function render(focusTarget) {
     releaseMediaUrls();
     pruneLibraryUrls();
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
+    app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
   }
   showLocal();
@@ -942,6 +946,10 @@ function help() {
 
 app.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
+  if (button?.dataset.action === 'diagnostics') {
+    openDiagnostics();
+    return;
+  }
   if (!summaries || !button || reordering) return;
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
@@ -1241,11 +1249,13 @@ window.addEventListener('popstate', async () => {
 });
 
 function showBlocked() {
+  recordStorageBlocked();
   app.innerHTML = `<main class="startup">
     <h1>보관함 업그레이드를 기다리는 중이에요</h1>
     <p>다른 탭이나 창에서 스컹크 스캔이 열려 있어 보관함을 업그레이드하지 못하고 있어요. 열려 있는 다른 탭을 닫으면 자동으로 열립니다.</p>
     <div class="startup-actions">
       <button type="button" class="startup-button" data-startup-retry>다시 시도</button>
+      <button type="button" class="button secondary" data-action="diagnostics">로컬 진단 정보</button>
     </div>
   </main>`;
   app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
@@ -1260,6 +1270,7 @@ function showStartupError() {
     <p>브라우저의 사이트 데이터 저장을 허용한 뒤 다시 시도해 주세요.</p>
     <div class="startup-actions">
       <button type="button" class="startup-button" data-startup-retry>다시 시도</button>
+      <button type="button" class="button secondary" data-action="diagnostics">로컬 진단 정보</button>
     </div>
   </main>`;
   app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
@@ -1271,7 +1282,10 @@ function showStartupError() {
 async function boot() {
   app.innerHTML = '<main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>';
   try {
-    library = await openLibrary({ onBlocked: showBlocked, onChange: (change) => { void syncLibrary(change); } });
+    library = await openLibrary({ onBlocked: showBlocked, onChange: (change) => { void syncLibrary(change); } }).catch((error) => {
+      recordStorageOpenFailure(error);
+      throw error;
+    });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
     storageUI.getStatus().loading = true;
     void storageUI.initStatus()

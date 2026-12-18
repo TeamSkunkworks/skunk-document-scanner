@@ -1,5 +1,19 @@
+import { recordOfflineFailure, setDiagnosticRevision } from '../diagnostics.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
 import { storagePanel } from '../views.js';
+
+const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
+
+function diagnosticRevision(value) {
+  return typeof value === 'string' && /^[a-f0-9]{16}$/.test(value) ? value : undefined;
+}
+
+function registrationFailureCode(error) {
+  if (error?.name === 'NetworkError') return 'connection';
+  if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error?.code === 22) return 'quota';
+  if (error?.name === 'NotSupportedError' || error?.name === 'SecurityError' || error?.name === 'InvalidStateError') return 'unavailable';
+  return 'unknown';
+}
 
 export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
@@ -7,6 +21,7 @@ export function createStorageUI({ app, getNavigation }) {
   let swRegistration = null;
   let applyingSwUpdate = false;
   let swSyncGeneration = 0;
+  let swInstallAttempt = null;
 
   function updatePanel(focusMessage = false) {
     const panel = app.querySelector('[data-storage-panel]');
@@ -47,20 +62,29 @@ export function createStorageUI({ app, getNavigation }) {
     updatePanel();
   }
 
-  function sendSwMessage(worker, type, timeoutMs = 8000) {
+  function sendSwMessage(worker, type, statusKey = 'complete', timeoutMs = 8000) {
     if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(null);
     return new Promise((resolve) => {
       const channel = new MessageChannel();
-      const timer = setTimeout(() => resolve(null), timeoutMs);
-      channel.port1.onmessage = (event) => {
+      const finish = (result) => {
         clearTimeout(timer);
-        resolve(Boolean(event.data?.complete));
+        channel.port1.close();
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      channel.port1.onmessage = ({ data }) => {
+        if (data?.type !== undefined && data.type !== type) return;
+        finish({
+          complete: data?.[statusKey] === true,
+          revision: diagnosticRevision(data?.revision),
+          code: offlineCodes.has(data?.code) ? data.code : undefined,
+        });
       };
       try {
         worker.postMessage({ type }, [channel.port2]);
       } catch {
-        clearTimeout(timer);
-        resolve(null);
+        channel.port2.close();
+        finish(null);
       }
     });
   }
@@ -70,30 +94,32 @@ export function createStorageUI({ app, getNavigation }) {
   }
 
   function repairPrecache(worker) {
-    return sendSwMessage(worker, 'skunk:repair-precache', 15000);
+    return sendSwMessage(worker, 'skunk:repair-precache', 'complete', 15000);
   }
 
-  function sendSkipWaiting(worker) {
-    if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(null);
-    return new Promise((resolve) => {
-      const channel = new MessageChannel();
-      const timer = setTimeout(() => resolve(null), 8000);
-      channel.port1.onmessage = (event) => {
-        clearTimeout(timer);
-        resolve(event.data?.applied === true);
-      };
-      try {
-        worker.postMessage({ type: 'SKIP_WAITING' }, [channel.port2]);
-      } catch {
-        clearTimeout(timer);
-        resolve(null);
-      }
-    });
+  function observePrecache(worker, reply) {
+    if (!worker) return false;
+    if (reply?.revision && worker === swRegistration?.active
+      && !diagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content)) {
+      setDiagnosticRevision(reply.revision);
+    }
+    if (!reply?.complete) recordOfflineFailure(reply ? reply.code ?? 'unknown' : 'unavailable', reply?.revision);
+    return reply?.complete ?? null;
+  }
+
+  function recordInstallFallback(generation, code) {
+    const attempt = swInstallAttempt;
+    if (attempt?.generation !== generation || attempt.installed) {
+      recordOfflineFailure(code);
+    } else if (!attempt.reported && !attempt.fallback) {
+      attempt.fallback = recordOfflineFailure(code);
+    }
   }
 
   async function applyPrecacheVerification(worker, generation) {
-    const complete = await verifyPrecache(worker);
+    const reply = await verifyPrecache(worker);
     if (generation !== swSyncGeneration) return;
+    const complete = observePrecache(worker, reply);
     if (complete === null) {
       setSwStatus('unknown', null);
     } else {
@@ -104,21 +130,14 @@ export function createStorageUI({ app, getNavigation }) {
   async function settleWaitingWorker(registration, generation, { activeReady, waitingWorker } = {}) {
     const waiting = waitingWorker ?? registration.waiting ?? null;
     if (!waiting) return;
-    let offlineReady = activeReady;
-    let waitingComplete;
-    if (offlineReady === undefined) {
-      // 활성·대기 워커 확인은 서로 독립이라 함께 기다린다.
-      const [complete, activeComplete] = await Promise.all([
-        verifyPrecache(waiting),
-        registration.active ? verifyPrecache(registration.active) : Promise.resolve(false),
-      ]);
-      waitingComplete = complete;
-      offlineReady = activeComplete === null ? null : activeComplete;
-    } else {
-      waitingComplete = await verifyPrecache(waiting);
-    }
-    if (generation !== swSyncGeneration) return;
-    // 대기 버전의 오프라인 파일이 완전하지 않으면 적용 버튼 대신 다시 시도 경로를 남긴다.
+    const active = registration.active;
+    const [waitingReply, activeReply] = await Promise.all([
+      verifyPrecache(waiting),
+      activeReady === undefined ? verifyPrecache(active) : null,
+    ]);
+    if (generation !== swSyncGeneration || (registration.waiting ?? waitingWorker) !== waiting || registration.active !== active) return;
+    const offlineReady = activeReady === undefined ? observePrecache(active, activeReply) : activeReady;
+    const waitingComplete = observePrecache(waiting, waitingReply);
     setSwStatus(waitingComplete === false ? 'failed' : 'waiting', offlineReady);
   }
 
@@ -133,19 +152,29 @@ export function createStorageUI({ app, getNavigation }) {
       const previousOfflineReady = registration.active ? storageStatus.offlineReady : false;
       setSwStatus('installing', previousOfflineReady);
       const worker = registration.installing;
+      const attempt = swInstallAttempt?.worker === worker ? swInstallAttempt : { worker, reported: false };
+      attempt.generation = generation;
+      swInstallAttempt = attempt;
+      let handled = false;
       const handleWorkerState = async () => {
-        if (generation !== swSyncGeneration) return;
+        if (handled || generation !== swSyncGeneration) return;
         if (worker.state === 'installed') {
+          handled = true;
+          attempt.installed = true;
           if (navigator.serviceWorker.controller) {
             await settleWaitingWorker(registration, generation, { waitingWorker: registration.waiting ?? worker });
           } else {
             await applyPrecacheVerification(registration.active ?? worker, generation);
           }
-        } else if (worker.state === 'redundant') {
-          if (registration.active) {
+        } else if (worker.state === 'redundant' && !attempt.installed) {
+          handled = true;
+          recordInstallFallback(generation, 'unknown');
+          const active = registration.active;
+          if (active) {
             const knownReady = storageStatus.offlineReady;
-            const complete = await verifyPrecache(registration.active);
+            const reply = await verifyPrecache(active);
             if (generation !== swSyncGeneration) return;
+            const complete = reply ? observePrecache(active, reply) : null;
             if (complete === false) {
               setSwStatus('failed', false);
             } else {
@@ -165,8 +194,10 @@ export function createStorageUI({ app, getNavigation }) {
     if (registration.active) {
       if (preserveUpdateFailed && storageStatus.swState === 'update-failed') {
         const knownReady = storageStatus.offlineReady;
-        const complete = await verifyPrecache(registration.active);
+        const active = registration.active;
+        const reply = await verifyPrecache(active);
         if (generation !== swSyncGeneration) return;
+        const complete = reply ? observePrecache(active, reply) : null;
         if (complete === false) {
           setSwStatus('failed', false);
         } else {
@@ -184,16 +215,18 @@ export function createStorageUI({ app, getNavigation }) {
     setSwStatus('installing', false);
     try {
       const registration = await navigator.serviceWorker.register(new URL('./sw.js', document.baseURI));
+      if (generation !== swSyncGeneration) return;
       swRegistration = registration;
       if (!registration._skunkUpdateBound) {
         registration._skunkUpdateBound = true;
         registration.addEventListener('updatefound', () => {
-          void syncSwState(registration);
+          if (registration === swRegistration) void syncSwState(registration);
         });
       }
       await syncSwState(registration);
-    } catch {
+    } catch (error) {
       if (generation === swSyncGeneration) {
+        recordInstallFallback(generation, registrationFailureCode(error));
         setSwStatus('failed', false);
       }
     }
@@ -205,17 +238,23 @@ export function createStorageUI({ app, getNavigation }) {
     const previousOfflineReady = swRegistration?.active ? storageStatus.offlineReady : false;
     setSwStatus('installing', previousOfflineReady);
     if (swRegistration?.waiting) {
-      const [waitingRepaired, activeComplete] = await Promise.all([
-        repairPrecache(swRegistration.waiting),
-        swRegistration.active ? verifyPrecache(swRegistration.active) : Promise.resolve(false),
+      const registration = swRegistration;
+      const { active, waiting } = registration;
+      const [waitingReply, activeReply] = await Promise.all([
+        repairPrecache(waiting),
+        verifyPrecache(active),
       ]);
-      if (generation !== swSyncGeneration) return;
-      let offlineReady = activeComplete === null ? null : activeComplete;
-      if (activeComplete === false && swRegistration.active) {
-        const activeRepaired = await repairPrecache(swRegistration.active);
-        if (generation !== swSyncGeneration) return;
-        offlineReady = activeRepaired === null ? null : activeRepaired;
+      const isCurrent = () => generation === swSyncGeneration && registration.waiting === waiting && registration.active === active;
+      if (!isCurrent()) return;
+      let offlineReady;
+      if (active && activeReply?.complete === false) {
+        const repaired = await repairPrecache(active);
+        if (!isCurrent()) return;
+        offlineReady = observePrecache(active, repaired);
+      } else {
+        offlineReady = observePrecache(active, activeReply);
       }
+      const waitingRepaired = observePrecache(waiting, waitingReply);
       if (waitingRepaired === true) {
         setSwStatus('waiting', offlineReady);
       } else {
@@ -224,11 +263,12 @@ export function createStorageUI({ app, getNavigation }) {
       return;
     }
     if (swRegistration?.active) {
-      const repaired = await repairPrecache(swRegistration.active);
+      const active = swRegistration.active;
+      const reply = await repairPrecache(active);
       if (generation !== swSyncGeneration) return;
+      const repaired = observePrecache(active, reply);
       if (repaired === true) {
         if (swRegistration.waiting) {
-          // 활성 버전을 복구하는 사이 대기 워커가 생겼으면 그 판정을 먼저 따른다.
           await settleWaitingWorker(swRegistration, generation, { activeReady: true });
         } else {
           setSwStatus('ready', true);
@@ -258,18 +298,23 @@ export function createStorageUI({ app, getNavigation }) {
         await syncSwState(swRegistration);
         return;
       }
-      const complete = swRegistration.active ? await verifyPrecache(swRegistration.active) : false;
+      const active = swRegistration.active;
+      const reply = await verifyPrecache(active);
       if (generation !== swSyncGeneration) return;
+      const complete = observePrecache(active, reply);
       if (complete === false) {
         setSwStatus('failed', false);
       } else {
         storageMessage = '업데이트를 다시 확인했지만 새 버전은 아직 없어요.';
         setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
       }
-    } catch {
+    } catch (error) {
       if (generation !== swSyncGeneration) return;
-      const complete = swRegistration.active ? await verifyPrecache(swRegistration.active) : false;
+      recordInstallFallback(generation, registrationFailureCode(error));
+      const active = swRegistration.active;
+      const reply = await verifyPrecache(active);
       if (generation !== swSyncGeneration) return;
+      const complete = reply || !active ? observePrecache(active, reply) : null;
       if (complete === false) {
         setSwStatus('failed', false);
       } else {
@@ -283,28 +328,30 @@ export function createStorageUI({ app, getNavigation }) {
     if (!waiting) return;
     button.disabled = true;
     const generation = ++swSyncGeneration;
-    const complete = await verifyPrecache(waiting);
+    const verification = await verifyPrecache(waiting);
     if (generation !== swSyncGeneration) return;
-    if (complete !== true || swRegistration?.waiting !== waiting) {
-      const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
+    const sameWaiting = swRegistration?.waiting === waiting;
+    let reply = verification;
+    let applyAttempted = false;
+    if (verification?.complete && sameWaiting) {
+      applyingSwUpdate = true;
+      reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
+      if (reply?.complete) return;
+      applyingSwUpdate = false;
       if (generation !== swSyncGeneration) return;
-      storageMessage = complete === null
-        ? '새 버전의 오프라인 파일 상태를 확인하지 못해 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
-        : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
-      setSwStatus('failed', activeComplete === null ? null : activeComplete);
-      updatePanel(true);
-      return;
+      applyAttempted = true;
     }
-    applyingSwUpdate = true;
-    const applied = await sendSkipWaiting(waiting);
-    if (applied === true) return;
-    applyingSwUpdate = false;
-    const activeComplete = swRegistration?.active ? await verifyPrecache(swRegistration.active) : false;
+    const active = swRegistration?.active;
+    const activeReply = await verifyPrecache(active);
     if (generation !== swSyncGeneration) return;
-    storageMessage = applied === null
-      ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
+    const activeComplete = observePrecache(active, activeReply);
+    if (swRegistration?.waiting === waiting) observePrecache(waiting, reply);
+    storageMessage = reply === null
+      ? applyAttempted
+        ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
+        : '새 버전의 오프라인 파일 상태를 확인하지 못해 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
       : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
-    setSwStatus('failed', activeComplete === null ? null : activeComplete);
+    setSwStatus('failed', activeComplete);
     updatePanel(true);
   }
 
@@ -319,6 +366,21 @@ export function createStorageUI({ app, getNavigation }) {
 
   function startServiceWorkerLifecycle() {
     if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+    const scriptUrl = new URL('./sw.js', document.baseURI);
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      const attempt = swInstallAttempt;
+      if (!attempt || attempt.installed || attempt.reported || attempt.generation !== swSyncGeneration
+        || !event.isTrusted || event.origin !== scriptUrl.origin
+        || event.source !== attempt.worker || event.source.scriptURL !== scriptUrl.href) return;
+      const { data } = event;
+      if (data?.type !== 'skunk:install-failed' || !offlineCodes.has(data.code)) return;
+      const revision = diagnosticRevision(data.revision);
+      if (!revision) return;
+      attempt.reported = true;
+      recordOfflineFailure(data.code, revision, attempt.fallback);
+      attempt.fallback = null;
+    });
+    navigator.serviceWorker.startMessages?.();
     let hadSwController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (applyingSwUpdate) {

@@ -1,3 +1,4 @@
+import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import {
   describePdfEngineResourceStatus,
@@ -246,6 +247,7 @@ export function openExport(doc, currentPage = null) {
         <label data-pdf-image-only-row hidden><input type="checkbox" data-pdf-image-only> 글꼴 없이 이미지 전용 PDF로 만들기 (검색 가능한 텍스트 없음)</label>
       </section>
       <p class="inline-message" role="status" aria-busy="false"></p>
+      <button type="button" class="button secondary" data-export-diagnostics hidden>로컬 진단 정보</button>
       <p class="export-progress" aria-live="off"></p>
       <button type="button" class="button secondary export-cancel" data-export-cancel hidden>파일 만들기 중단</button>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
@@ -256,6 +258,8 @@ export function openExport(doc, currentPage = null) {
   const anchor = ready.querySelector('a');
   const share = ready.querySelector('[data-share]');
   const status = dialog.querySelector('.inline-message');
+  const diagnosticsButton = dialog.querySelector('[data-export-diagnostics]');
+  diagnosticsButton.addEventListener('click', openDiagnostics);
   const shareStatus = dialog.querySelector('.share-status');
   const progress = dialog.querySelector('.export-progress');
   const formats = [...dialog.querySelectorAll('[data-format]')];
@@ -312,6 +316,7 @@ export function openExport(doc, currentPage = null) {
     share.hidden = true;
     share.disabled = false;
     status.textContent = '';
+    diagnosticsButton.hidden = true;
     shareStatus.textContent = '';
   }
 
@@ -568,13 +573,22 @@ export function openExport(doc, currentPage = null) {
       if (error?.name === 'AbortError' || controller.signal.aborted) {
         status.textContent = '파일 만들기를 중단했어요. 같은 페이지 범위와 순서로 다시 시도할 수 있어요.';
       } else {
-        console.error('Scan export failed:', error);
-        if (error?.code === 'pdf-font-unavailable' || error?.code === 'pdf-engine-unavailable') {
-          if (error.code === 'pdf-font-unavailable') pdfResourceState = 'error';
-          else pdfEngineState = 'error';
+        const code = recordExportFailure(error);
+        if (code === 'unavailable') {
+          if (error.code === 'pdf-font-unavailable') {
+            pdfResourceState = 'error';
+            status.textContent = '검색 가능한 PDF 글꼴을 불러오지 못했어요. 네트워크에 연결하거나 검색 가능한 PDF를 오프라인으로 준비한 뒤 다시 시도해 주세요. 글꼴 없이 만들려면 이미지 전용 PDF로 만들기를 선택해 주세요.';
+          } else {
+            pdfEngineState = 'error';
+            status.textContent = 'PDF 엔진을 불러오지 못했어요. 네트워크에 연결하거나 이미지 PDF 엔진을 오프라인으로 준비한 뒤 다시 시도해 주세요.';
+          }
           applyPdfResourceState();
+        } else if (code === 'connection') {
+          status.textContent = '연결 문제로 파일을 만들지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
+        } else {
+          status.textContent = message(error, '파일을 만들지 못했어요.');
         }
-        status.textContent = message(error, '파일을 만들지 못했어요.');
+        diagnosticsButton.hidden = false;
       }
     } finally {
       dialog.removeEventListener('focusin', handleCancelFocusIn);

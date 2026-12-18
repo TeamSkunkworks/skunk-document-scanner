@@ -208,7 +208,7 @@ function createRelease(version, htmlContent, chunkContent) {
   return { revision, source, contents: { 'index.html': htmlContent, [chunkFile]: chunkContent } };
 }
 
-function createSwEnv(source, fetchHandler, store = new Map()) {
+function createSwEnv(source, fetchHandler, store = new Map(), { clients = [], beforeCachePut } = {}) {
   const listeners = new Map();
   const caches = {
     async open(name) {
@@ -216,6 +216,7 @@ function createSwEnv(source, fetchHandler, store = new Map()) {
       const map = store.get(name);
       return {
         async put(url, res) {
+          beforeCachePut?.();
           map.set(url, res);
         },
         async match(url) {
@@ -233,7 +234,7 @@ function createSwEnv(source, fetchHandler, store = new Map()) {
 
   const self = {
     registration: { scope: releaseScope },
-    clients: { async claim() {}, async matchAll() { return []; } },
+    clients: { async claim() {}, async matchAll() { return clients; } },
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
@@ -265,12 +266,97 @@ function createSwEnv(source, fetchHandler, store = new Map()) {
       listeners.get('fetch')({ request, respondWith(p) { promise = p; } });
       return promise;
     },
+    async message(type) {
+      let task;
+      let reply;
+      listeners.get('message')({
+        data: { type },
+        ports: [{ postMessage(payload) { reply = payload; } }],
+        waitUntil(p) { task = p; },
+      });
+      await task;
+      return reply;
+    },
   };
 }
 
 function makeResponse(body, status = 200) {
   return new Response(body, { status });
 }
+
+test('failed installs send only the classified reason and revision to in-scope clients', async (t) => {
+  const release = createRelease('diagnostics', '<html></html>', 'console.log("app")');
+  const sensitive = 'https://private.example/session?key=secret';
+  const scenarios = {
+    connection: {
+      fetch() { throw new Error(sensitive); },
+      rejection: /^Failed to fetch offline files$/,
+    },
+    quota: {
+      beforeCachePut() { throw new DOMException(sensitive, 'QuotaExceededError'); },
+      rejection: /^Offline storage quota exceeded$/,
+    },
+    integrity: {
+      fetch() { return makeResponse('mixed release'); },
+      rejection: /^Integrity mismatch in offline files$/,
+    },
+  };
+  for (const [code, scenario] of Object.entries(scenarios)) {
+    await t.test(code, async () => {
+      const messages = [];
+      const clients = [
+        `${releaseScope}index.html?key=secret`,
+        'https://example.com/app-other/index.html',
+        'https://other.example/app/index.html',
+      ].map((url) => ({
+        url,
+        postMessage(payload) { messages.push([url, { ...payload }]); },
+      }));
+      const fetch = scenario.fetch ?? ((request) => makeResponse(release.contents[request.url.slice(releaseScope.length)]));
+      const env = createSwEnv(release.source, fetch, new Map(), { clients, beforeCachePut: scenario.beforeCachePut });
+
+      await assert.rejects(() => env.dispatch('install'), { message: scenario.rejection });
+      assert.deepEqual(messages, [[clients[0].url, { type: 'skunk:install-failed', code, revision: release.revision }]]);
+    });
+  }
+});
+
+test('precache replies distinguish cached corruption from failed repair and retain the worker revision', async () => {
+  const release = createRelease('repair', '<html></html>', 'console.log("app")');
+  const store = new Map();
+  let failFetch = false;
+  const env = createSwEnv(release.source, (request) => {
+    if (failFetch) return makeResponse('', 503);
+    return makeResponse(release.contents[request.url.slice(releaseScope.length)]);
+  }, store);
+
+  await env.dispatch('install');
+  const cache = store.get(`skunk-scan:${releaseScope}:${release.revision}`);
+  cache.delete(`${releaseScope}index.html`);
+
+  const readReply = async (type) => {
+    const { complete, missing, code, revision } = await env.message(type);
+    return { complete, missing: [...missing], code, revision };
+  };
+  assert.deepEqual(await readReply('skunk:precache-status'), {
+    complete: false, missing: ['index.html'], code: 'unavailable', revision: release.revision,
+  });
+
+  cache.set(`${releaseScope}index.html`, makeResponse('corrupt'));
+  assert.deepEqual(await readReply('skunk:precache-status'), {
+    complete: false, missing: ['index.html'], code: 'integrity', revision: release.revision,
+  });
+
+  failFetch = true;
+  assert.deepEqual(await readReply('skunk:repair-precache'), {
+    complete: false, missing: ['index.html'], code: 'connection', revision: release.revision,
+  });
+
+  failFetch = false;
+  assert.deepEqual(await readReply('skunk:repair-precache'), {
+    complete: true, missing: [], code: undefined, revision: release.revision,
+  });
+});
 
 test('sw install rejects mixed release HTML and preserves existing cache', async () => {
   const releaseA = createRelease('A', '<html><script src="assets/index-A.js"></script></html>', 'console.log("A")');
@@ -399,7 +485,7 @@ test('sw install failure after a policy-only change leaves A usable offline', as
   const failed = createSwEnv(b.source, async (request) => (
     request.url === `${releaseScope}${extension}` ? makeResponse('', 503) : b.fetch(request)
   ), store);
-  await assert.rejects(() => failed.dispatch('install'), /Failed to fetch .*extension\.js: 503/);
+  await assert.rejects(() => failed.dispatch('install'), { message: 'Failed to fetch offline files' });
   assert.equal(store.has(cacheB), false);
 
   const restarted = createSwEnv(a.source, async () => { throw new Error('offline'); }, store);
