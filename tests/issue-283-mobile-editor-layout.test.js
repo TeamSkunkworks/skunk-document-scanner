@@ -66,7 +66,7 @@ function rectsOverlap(a, b, epsilon = 0.5) {
   );
 }
 
-async function assertNoControlOverlap(dialog, label) {
+async function assertNoControlOverlap(dialog, label, expectModeNote = false) {
   const layout = await dialog.locator('.edit-controls').evaluate((container) => {
     const cRect = container.getBoundingClientRect();
     const toBox = (el) => {
@@ -87,7 +87,7 @@ async function assertNoControlOverlap(dialog, label) {
     const visibleChildren = [...container.children]
       .filter((el) => !el.hidden && getComputedStyle(el).display !== 'none')
       .map(toBox);
-    const segmented = container.querySelector(':scope > .segmented');
+    const segmented = container.querySelector('.scan-mode-controls');
     const modeLabels = segmented
       ? [...segmented.querySelectorAll('label > span')].map(toBox)
       : [];
@@ -97,10 +97,7 @@ async function assertNoControlOverlap(dialog, label) {
       container: { left: cRect.left, right: cRect.right, width: cRect.width },
       visibleChildren,
       segmented: segmented ? toBox(segmented) : null,
-      segmentedGridColumn: segmented ? getComputedStyle(segmented).gridColumn : null,
-      modeNoteVisible: Boolean(modeNote && !modeNote.hidden),
-      modeNote: modeNote && !modeNote.hidden ? toBox(modeNote) : null,
-      modeNoteGridColumn: modeNote ? getComputedStyle(modeNote).gridColumn : null,
+      modeNote: modeNote && !modeNote.hidden && getComputedStyle(modeNote).display !== 'none' ? toBox(modeNote) : null,
       modeLabels,
       colorField: colorField ? toBox(colorField) : null,
     };
@@ -108,8 +105,7 @@ async function assertNoControlOverlap(dialog, label) {
 
   assert.ok(layout.segmented, `${label}: segmented control should exist`);
   assert.ok(layout.colorField, `${label}: color field should exist`);
-  assert.equal(layout.segmentedGridColumn, '1 / -1', `${label}: segmented should span full grid width`);
-  assert.equal(layout.modeNoteGridColumn, '1 / -1', `${label}: mode-change-note should span full grid width`);
+  assert.equal(Boolean(layout.modeNote), expectModeNote, `${label}: mode-change-note visibility`);
 
   assert.ok(
     layout.segmented.right <= layout.container.right + 1,
@@ -137,7 +133,7 @@ async function assertNoControlOverlap(dialog, label) {
     `${label}: mode labels overlap each other`,
   );
 
-  if (layout.modeNoteVisible && layout.modeNote) {
+  if (expectModeNote) {
     assert.ok(
       layout.modeNote.width >= layout.container.width - 2,
       `${label}: mode-change-note width (${layout.modeNote.width}) should fill container width (${layout.container.width})`,
@@ -162,43 +158,45 @@ async function assertNoControlOverlap(dialog, label) {
   }
 }
 
-for (const viewport of [
-  { width: 360, height: 640 },
-  { width: 390, height: 844 },
-]) {
-  test(`issue #283: mobile editor scan mode and color controls do not overlap at ${viewport.width}x${viewport.height}`, async (t) => {
-    const { browser, origin } = await startApp(t);
-    const fixture = await createSingleFixture(browser);
-    const context = await browser.newContext({ viewport });
-    const page = await context.newPage();
-    page.setDefaultTimeout(7000);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
+test('issue #283: mobile editor scan mode and color controls do not overlap', async (t) => {
+  const { browser, origin } = await startApp(t);
+  const fixture = await createSingleFixture(browser);
+  for (const viewport of [
+    { width: 360, height: 640 },
+    { width: 390, height: 844 },
+  ]) {
+    await t.test(`${viewport.width}x${viewport.height}`, async (t) => {
+      const context = await browser.newContext({ viewport });
+      t.after(() => context.close());
+      const page = await context.newPage();
+      page.setDefaultTimeout(7000);
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
 
-    await page.goto(origin);
-    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-    await importSingle(page, fixture);
-    await page.getByRole('heading', { name: 'single' }).waitFor();
+      await page.goto(origin);
+      await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+      await importSingle(page, fixture);
+      await page.getByRole('heading', { name: 'single' }).waitFor();
 
-    await page.getByRole('button', { name: '자르기 · 보정' }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: '자르기 · 보정' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.waitFor({ state: 'visible' });
 
-    const label = `${viewport.width}x${viewport.height}`;
-    await assertNoControlOverlap(dialog, `${label} initial`);
+      const label = `${viewport.width}x${viewport.height}`;
+      await assertNoControlOverlap(dialog, `${label} initial`);
 
-    await dialog.locator('input[name="edit-mode"][value="book"]').locator('..').click();
-    await dialog.locator('[data-mode-note]').waitFor({ state: 'visible' });
-    await assertNoControlOverlap(dialog, `${label} book mode with note`);
+      await dialog.locator('input[name="edit-mode"][value="book"]').locator('..').click();
+      await dialog.locator('[data-mode-note]').waitFor({ state: 'visible' });
+      await assertNoControlOverlap(dialog, `${label} book mode with note`, true);
 
-    await dialog.locator('input[name="edit-mode"][value="document"]').locator('..').click();
-    await dialog.locator('[data-mode-note]').waitFor({ state: 'hidden' });
-    await assertNoControlOverlap(dialog, `${label} back to document mode`);
+      await dialog.locator('input[name="edit-mode"][value="document"]').locator('..').click();
+      await dialog.locator('[data-mode-note]').waitFor({ state: 'hidden' });
+      await assertNoControlOverlap(dialog, `${label} back to document mode`);
 
-    await dialog.getByRole('button', { name: '닫기' }).click();
-    await dialog.waitFor({ state: 'hidden' });
+      await dialog.getByRole('button', { name: '닫기' }).click();
+      await dialog.waitFor({ state: 'hidden' });
 
-    assert.deepEqual(errors, []);
-    await context.close();
-  });
-}
+      assert.deepEqual(errors, []);
+    });
+  }
+});

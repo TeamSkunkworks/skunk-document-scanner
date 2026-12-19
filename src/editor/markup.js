@@ -38,7 +38,7 @@ export function editorMarkup({ book, settings, side }) {
         <p class="sr-only" data-editor-status aria-live="polite" aria-atomic="true"></p>
       </div>
       <div class="edit-controls">
-        <fieldset class="segmented" aria-label="스캔 유형">
+        <fieldset class="segmented scan-mode-controls" aria-label="스캔 유형">
           <label><input type="radio" name="edit-mode" value="document"${book ? '' : ' checked'}><span>${icon('file')}문서 · 한 장</span></label>
           <label><input type="radio" name="edit-mode" value="book"${book ? ' checked' : ''}><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
