@@ -143,7 +143,7 @@ async function findVerifiedOptional(url) {
   if (typeof caches.keys !== 'function') return null;
   const expected = expectedHashValues(url);
   for (const key of await caches.keys()) {
-    if (!key.startsWith(prefix) || key === clientStateCacheName) continue;
+    if (!key.startsWith(prefix) || key === optionalCacheName || key === clientStateCacheName) continue;
     let cache;
     try {
       cache = await caches.open(key);
@@ -257,6 +257,8 @@ self.addEventListener('install', (event) => {
       }));
       const optionalCache = await caches.open(optionalCacheName);
       await Promise.all([...optionalUrls].map(async (url) => {
+        const cached = await cacheMatch(optionalCache, url);
+        if (cached && await hasExpectedHash(cached, expectedHashValues(url))) return;
         const existing = await findVerifiedOptional(url);
         if (existing) await cachePutBestEffort(optionalCache, url, existing);
       }));
@@ -313,7 +315,7 @@ self.addEventListener('fetch', (event) => {
         await cachePutBestEffort(optionalCache, bareUrl, existing);
         return existing;
       }
-      const response = await fetch(request);
+      const response = await fetch(new Request(request.url, { cache: 'reload' }));
       if (!response.ok) return response;
       if (!await hasExpectedHash(response, expectedHashValues(bareUrl))) throw new Error(`Integrity mismatch for ${bareUrl}`);
       await cachePutBestEffort(optionalCache, bareUrl, response);
