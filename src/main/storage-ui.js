@@ -20,7 +20,7 @@ export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
   let storageMessage = '';
   let swRegistration = null;
-  let applyingSwUpdate = false;
+  let applyingSwGeneration = null;
   let swApplyTimer = null;
   let swSyncGeneration = 0;
   let swInstallAttempt = null;
@@ -343,18 +343,14 @@ export function createStorageUI({ app, getNavigation }) {
     let applyAttempted = false;
     if (verification?.complete && sameWaiting) {
       clearSwApplyTimer();
-      applyingSwUpdate = true;
+      applyingSwGeneration = generation;
       reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
       if (reply?.complete) {
-        if (!applyingSwUpdate || generation !== swSyncGeneration) {
-          clearSwApplyTimer();
-          applyingSwUpdate = false;
-          return;
-        }
+        if (applyingSwGeneration !== generation || generation !== swSyncGeneration) return;
         swApplyTimer = setTimeout(() => {
+          if (applyingSwGeneration !== generation) return;
           swApplyTimer = null;
-          if (!applyingSwUpdate) return;
-          applyingSwUpdate = false;
+          applyingSwGeneration = null;
           if (generation !== swSyncGeneration) return;
           storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
           updatePanel(true);
@@ -362,8 +358,10 @@ export function createStorageUI({ app, getNavigation }) {
         }, SW_CONTROLLER_CHANGE_TIMEOUT_MS);
         return;
       }
-      clearSwApplyTimer();
-      applyingSwUpdate = false;
+      if (applyingSwGeneration === generation) {
+        clearSwApplyTimer();
+        applyingSwGeneration = null;
+      }
       if (generation !== swSyncGeneration) return;
       applyAttempted = true;
     }
@@ -409,9 +407,9 @@ export function createStorageUI({ app, getNavigation }) {
     navigator.serviceWorker.startMessages?.();
     let hadSwController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (applyingSwUpdate) {
+      if (applyingSwGeneration !== null) {
         clearSwApplyTimer();
-        applyingSwUpdate = false;
+        applyingSwGeneration = null;
         window.location.reload();
         return;
       }

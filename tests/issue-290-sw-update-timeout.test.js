@@ -97,9 +97,15 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
     window.__sameDocumentMarker = 'alive';
   });
 
-  const beforeVerifyCalls = await page.evaluate(() => window.__swStats().verifyCalls);
   await applyButton.click();
   assert.equal(await applyButton.isDisabled(), true);
+
+  await page.waitForFunction(
+    () => window.__swStats().skipWaitingCalls === 1,
+    null,
+    { timeout: 5_000 },
+  );
+  const beforeVerifyCalls = await page.evaluate(() => window.__swStats().verifyCalls);
 
   await page.waitForFunction(
     () => document.querySelector('[data-storage-message]')?.textContent.includes('새 버전으로 전환하지 못했어요'),
@@ -142,8 +148,8 @@ test('reloads immediately when controllerchange arrives after SKIP_WAITING reply
           ports?.[0]?.postMessage({ type: 'SKIP_WAITING', applied: true });
           setTimeout(() => {
             registration.waiting = null;
-            registration.active = worker;
-            serviceWorker.controller = worker;
+            registration.active = waitingWorker;
+            serviceWorker.controller = waitingWorker;
             for (const fn of swListeners.get('controllerchange') ?? []) fn();
           }, 50);
         }
@@ -152,7 +158,6 @@ test('reloads immediately when controllerchange arrives after SKIP_WAITING reply
 
     const activeWorker = createWorker('activated');
     const waitingWorker = createWorker('installed');
-    const worker = waitingWorker;
     const registration = {
       installing: null,
       waiting: waitingWorker,
