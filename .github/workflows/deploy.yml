@@ -27,7 +27,8 @@ jobs:
         run: |
           deadline=$((SECONDS + 1800))
           while true; do
-            if latest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 20 --json databaseId,status,conclusion,headSha,createdAt --jq 'sort_by([.createdAt, .databaseId]) | reverse | .[0] // empty | [.databaseId, .status, (.conclusion // "-"), .headSha] | @tsv' 2>/dev/null); then
+            if latest=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 20 --json databaseId,status,conclusion,headSha,createdAt --jq 'sort_by([.createdAt, .databaseId]) | reverse | .[0] // empty | [.databaseId, .status, (if (.conclusion // "") == "" then "-" else .conclusion end), .headSha] | @tsv' 2>/dev/null); then
+              latest=${latest//$'\r'/}
               if [ -n "$latest" ]; then
                 IFS=$'\t' read -r run_id status conclusion head_sha <<< "$latest"
                 if [ "$head_sha" != "$GITHUB_SHA" ]; then
@@ -138,6 +139,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
 
       - name: Download dist artifact
         uses: actions/download-artifact@v7

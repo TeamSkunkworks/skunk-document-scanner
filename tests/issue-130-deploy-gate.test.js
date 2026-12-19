@@ -19,7 +19,8 @@ test('the deploy gate runs before checkout and build for the same commit', () =>
   assert.match(gate, /--event push/);
   assert.match(gate, /headSha/);
   assert.match(gate, /\[ "\$head_sha" != "\$GITHUB_SHA" \]/);
-  assert.match(gate, /\(\.conclusion \/\/ "-"\)/);
+  assert.match(gate, /if \(\.conclusion \/\/ ""\) == "" then "-" else \.conclusion end/);
+  assert.match(gate, /latest=\$\{latest\/\/\$'\\r'\/\}/);
   assert.match(deploy, /ref: \$\{\{ github\.sha \}\}/);
 });
 
@@ -41,4 +42,24 @@ test('the deploy gate uses only the actions read permission and does not log the
 test('pages deploy and release remain downstream of the gated build', () => {
   assert.match(deploy, /needs: build/);
   assert.match(deploy, /needs: deploy/);
+  const releaseIndex = deploy.indexOf('  release:');
+  assert.ok(releaseIndex >= 0);
+  const releaseSection = deploy.slice(releaseIndex);
+  const releaseCheckoutIndex = releaseSection.indexOf('- name: Checkout');
+  const releaseDownloadIndex = releaseSection.indexOf('- name: Download dist artifact');
+  assert.ok(releaseCheckoutIndex >= 0);
+  assert.ok(releaseDownloadIndex > releaseCheckoutIndex);
+  assert.match(
+    releaseSection.slice(releaseCheckoutIndex, releaseDownloadIndex),
+    /ref: \$\{\{ github\.sha \}\}/,
+  );
+});
+
+test('the deploy gate handles empty conclusion strings and CRLF without collapsing tabs', () => {
+  const jqExpr = gate.match(/--jq '([^']+)'/)?.[1];
+  assert.ok(jqExpr, 'expected --jq expression in deploy gate');
+  assert.doesNotMatch(jqExpr, /\(\.conclusion \/\/ "-"\)/);
+  assert.match(jqExpr, /if \(\.conclusion \/\/ ""\) == "" then "-" else \.conclusion end/);
+  assert.match(gate, /latest=\$\{latest\/\/\$'\\r'\/\}/);
+  assert.match(gate, /IFS=\$'\\t' read -r run_id status conclusion head_sha <<< "\$latest"/);
 });
