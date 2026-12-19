@@ -337,7 +337,9 @@ export function openExport(doc, currentPage = null) {
       txt: nextFormats.txt,
     };
     const busy = isBusy(dialog);
-    for (const radio of scopeRadios) radio.disabled = busy;
+    for (const radio of scopeRadios) {
+      radio.disabled = busy || (totalPages === 0 && radio.value !== 'all');
+    }
     if (rangeInput) rangeInput.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
