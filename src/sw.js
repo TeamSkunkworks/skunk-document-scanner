@@ -315,7 +315,7 @@ self.addEventListener('fetch', (event) => {
         await cachePutBestEffort(optionalCache, bareUrl, existing);
         return existing;
       }
-      const response = await fetch(new Request(request.url, { cache: 'reload' }));
+      const response = await fetch(request, { cache: 'reload' });
       if (!response.ok) return response;
       if (!await hasExpectedHash(response, expectedHashValues(bareUrl))) throw new Error(`Integrity mismatch for ${bareUrl}`);
       await cachePutBestEffort(optionalCache, bareUrl, response);

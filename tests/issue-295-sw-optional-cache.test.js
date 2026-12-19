@@ -183,22 +183,31 @@ test('fetch optional network fallback uses cache reload to bypass stale HTTP cac
   const groups = { 'pdf-searchable': ['assets/GowunDodum.ttf'] };
   const release = createRelease('rev-1', core, optional, groups);
   const fontUrl = `${scope}assets/GowunDodum.ttf`;
-  const seenRequests = [];
+  const seenCalls = [];
 
-  const env = createSwEnv(release, async (req) => {
-    seenRequests.push(req);
-    if (req instanceof Request && req.cache === 'reload') {
+  const env = createSwEnv(release, async (req, init) => {
+    seenCalls.push({ req, init });
+    const resolved = init ? new Request(req, init) : req;
+    if (resolved instanceof Request && resolved.cache === 'reload') {
       return new Response('pdf-font');
     }
     return new Response('stale-http-cache');
   });
 
-  const response = await env.fetchRequest(new Request(fontUrl));
+  const original = new Request(fontUrl, {
+    credentials: 'omit',
+    headers: { 'X-Custom-Header': 'preserve-me' },
+  });
+  const response = await env.fetchRequest(original);
   assert.equal(await response.text(), 'pdf-font');
-  assert.equal(seenRequests.length, 1);
-  assert.ok(seenRequests[0] instanceof Request);
-  assert.equal(seenRequests[0].url, fontUrl);
-  assert.equal(seenRequests[0].cache, 'reload');
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].req, original);
+  assert.equal(seenCalls[0].init?.cache, 'reload');
+  const resolved = new Request(seenCalls[0].req, seenCalls[0].init);
+  assert.equal(resolved.url, fontUrl);
+  assert.equal(resolved.cache, 'reload');
+  assert.equal(resolved.credentials, 'omit');
+  assert.equal(resolved.headers.get('x-custom-header'), 'preserve-me');
 
   const optionalCacheName = `skunk-scan:${scope}:optional`;
   assert.equal(await env.store.get(optionalCacheName).get(fontUrl).text(), 'pdf-font');
@@ -210,10 +219,10 @@ test('fetch optional network fallback rejects integrity mismatch without caching
   const groups = { 'pdf-searchable': ['assets/GowunDodum.ttf'] };
   const release = createRelease('rev-1', core, optional, groups);
   const fontUrl = `${scope}assets/GowunDodum.ttf`;
-  const seenRequests = [];
+  const seenCalls = [];
 
-  const env = createSwEnv(release, async (req) => {
-    seenRequests.push(req);
+  const env = createSwEnv(release, async (req, init) => {
+    seenCalls.push({ req, init });
     return new Response('tampered-font');
   });
 
@@ -221,8 +230,8 @@ test('fetch optional network fallback rejects integrity mismatch without caching
     () => env.fetchRequest(new Request(fontUrl)),
     /Integrity mismatch/,
   );
-  assert.equal(seenRequests.length, 1);
-  assert.equal(seenRequests[0].cache, 'reload');
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].init?.cache, 'reload');
   const optionalCacheName = `skunk-scan:${scope}:optional`;
   assert.equal(env.store.get(optionalCacheName)?.has(fontUrl) ?? false, false);
 });
