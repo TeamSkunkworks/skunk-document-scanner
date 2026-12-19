@@ -89,9 +89,9 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     if (!conflictError || typeof reload !== 'function') return;
     setBusy(dialog, true);
     setControlsDisabled(true);
-    let latest;
     try {
-      latest = await reload();
+      const latest = await reload();
+      baseTitle = typeof latest?.title === 'string' ? latest.title : null;
     } catch (error) {
       if (isLibraryConflict(error)) showConflict(error);
       status.textContent = message(error, '최신 버전을 불러오지 못했어요.');
@@ -100,7 +100,6 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
       setControlsDisabled(false);
       setBusy(dialog, false);
     }
-    baseTitle = typeof latest?.title === 'string' ? latest.title : null;
     clearConflict();
     form.requestSubmit();
   });
