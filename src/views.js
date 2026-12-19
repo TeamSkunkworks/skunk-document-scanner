@@ -199,7 +199,7 @@ export function documentView(doc, selected, imageURL) {
       </section>
       <aside class="page-stack" aria-label="페이지 목록">
         <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>
-        <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${page.id}"${selected === page ? ' aria-current="true"' : ''}>
+        <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${escape(page.id)}"${selected === page ? ' aria-current="true"' : ''}>
           <span class="page-thumb"><img src="${imageURL(pageThumbnail(page))}" alt="" loading="lazy" decoding="async"></span>
           <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${icon('chevron')}
         </button>`).join('')}</div>
