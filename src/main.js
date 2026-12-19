@@ -43,8 +43,10 @@ const libraryUrls = new Map();
 const libraryCards = new Map();
 let libraryEmptyKey = '';
 let coverBackfillScheduled = false;
+let coverBackfillResume = false;
 let searchWarmupScheduled = false;
 let pageBackfillDoc = null;
+let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
 const legacyOcrPages = new Map();
@@ -192,7 +194,11 @@ function updateLibraryCardHits(card, doc) {
 }
 
 function scheduleCoverThumbnailBackfill() {
-  if (coverBackfillScheduled || !summaries || activeDoc || hasOpenDialog()) return;
+  if (!summaries || activeDoc || hasOpenDialog()) return;
+  if (coverBackfillScheduled) {
+    coverBackfillResume = true;
+    return;
+  }
   coverBackfillScheduled = true;
   scheduleIdle(async () => {
     try {
@@ -225,14 +231,23 @@ function scheduleCoverThumbnailBackfill() {
       }
     } finally {
       coverBackfillScheduled = false;
+      if (coverBackfillResume) {
+        coverBackfillResume = false;
+        scheduleCoverThumbnailBackfill();
+      }
     }
   });
 }
 
 function schedulePageThumbnailBackfill(doc) {
-  if (!doc || activeDoc !== doc || hasOpenDialog() || pageBackfillDoc === doc) return;
+  if (!doc || activeDoc !== doc || hasOpenDialog()) return;
+  if (pageBackfillDoc === doc) {
+    pageBackfillResume = true;
+    return;
+  }
   if (!doc.pages?.some((page) => !page.thumbnail && page.image instanceof Blob)) return;
   pageBackfillDoc = doc;
+  pageBackfillResume = false;
   const revision = doc.revision ?? 0;
   scheduleIdle(async () => {
     const generated = new Map();
@@ -259,7 +274,13 @@ function schedulePageThumbnailBackfill(doc) {
         }
       }
     } finally {
-      if (pageBackfillDoc === doc) pageBackfillDoc = null;
+      if (pageBackfillDoc === doc) {
+        pageBackfillDoc = null;
+        if (pageBackfillResume) {
+          pageBackfillResume = false;
+          schedulePageThumbnailBackfill(doc);
+        }
+      }
     }
   }, 1500);
 }

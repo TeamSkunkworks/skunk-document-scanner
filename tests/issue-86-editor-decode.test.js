@@ -495,9 +495,7 @@ test('editor refuses existing oversized original with untrusted orientation with
     window.createImageBitmap = async (...args) => {
       const source = args[0];
       window.__decodeCalls.push({
-        type: source instanceof Blob ? source.type : null,
-        size: source instanceof Blob ? source.size : null,
-        options: args[1] ?? null,
+        bytes: source instanceof Blob ? Array.from(new Uint8Array(await source.arrayBuffer())) : null,
       });
       return original.apply(window, args);
     };
@@ -510,7 +508,7 @@ test('editor refuses existing oversized original with untrusted orientation with
   assert.equal(await page.locator('#toast').textContent(), EDITOR_REFUSE_MESSAGE);
   const decodeCalls = await page.evaluate(() => window.__decodeCalls);
   const targetDecodeCalls = decodeCalls.filter(
-    (call) => call.type === 'image/png' && call.size === sourceBytes.length,
+    (call) => call.bytes && Buffer.from(call.bytes).equals(Buffer.from(sourceBytes)),
   );
   assert.deepEqual(targetDecodeCalls, []);
 
