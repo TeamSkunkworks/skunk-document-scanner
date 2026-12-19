@@ -245,6 +245,7 @@ test('live regions exist before the first message and announce import, OCR and e
     const scanDialog = page.getByRole('dialog', { name: '사진 가져오기' });
     assert.ok(await scanDialog.getByRole('status').count() >= 1);
     await recordStatus(page, '.scan-status');
+    await scanDialog.locator('.drop-zone').focus();
     await scanDialog.locator('input[type=file]').setInputFiles({
       name: '깨진 사진.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not an image'),
     });
@@ -252,7 +253,7 @@ test('live regions exist before the first message and announce import, OCR and e
     let recorded = await announcements(page);
     assert.ok(recorded.some((entry) => entry.text.includes('사진을 보정하는 중…') && entry.busy === 'true' && entry.ariaBusy === null && entry.ownBusy === 'false'));
     assert.ok(recorded.some((entry) => entry.text.includes('파일 1개를 저장하지 못했어요.') && entry.text.includes('실패 1개')));
-    assert.equal(await page.evaluate(() => document.activeElement?.id), '');
+    assert.equal(await scanDialog.locator('[data-retry-failed]').evaluate((button) => button === document.activeElement), true);
     await scanDialog.locator('[data-done]').click();
     await scanDialog.waitFor({ state: 'detached' });
 

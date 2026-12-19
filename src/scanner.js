@@ -815,6 +815,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   async function bring(selected, { restoreRetryFocus = false } = {}) {
     const chosen = Array.from(selected ?? []);
     if (!chosen.length || busy || ended || !dialog.open) return;
+    const previousFocus = dialog.contains(document.activeElement) ? document.activeElement : null;
     lock(true);
     importInProgress = true;
     importCancelRequested = false;
@@ -822,6 +823,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     cancelImport.disabled = false;
     cancelImport.textContent = '남은 파일 중단';
     resumeCancelled.hidden = true;
+    if (previousFocus?.disabled || previousFocus === resumeCancelled) cancelImport.focus();
     const failed = [];
     const resolvedIdentities = new Set();
     let savedFiles = 0;
@@ -943,7 +945,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         if (batchCancelledFiles.length) {
           if (!resumeCancelled.disabled) resumeCancelled.focus();
         } else if (restoreRetryFocus || cancelRequested || cancelWasFocused) {
-          const target = !retryFailed.hidden && !retryFailed.disabled ? retryFailed : done;
+          const target = retryFailed.hidden ? done : retryFailed;
           if (target.isConnected && !target.disabled) target.focus();
         }
       }
