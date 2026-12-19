@@ -191,3 +191,43 @@ test('disables resume-cancelled button while scanner is locked during capture', 
   assert.equal(await resumeButton.isDisabled(), false);
   await context.close();
 });
+
+test('does not queue capture for retry when write commits but follow-up read fails', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  await context.grantPermissions(['camera'], { origin });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const dialog = await openCameraScanner(page, origin);
+
+  await page.evaluate(() => {
+    window.__putCount = 0;
+    window.__failedGetCount = 0;
+    const originalPut = IDBObjectStore.prototype.put;
+    const originalGet = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'documents') window.__putCount += 1;
+      return originalPut.apply(this, args);
+    };
+    IDBObjectStore.prototype.get = function (...args) {
+      if (this.name === 'documents' && window.__putCount > 0 && window.__failedGetCount === 0) {
+        window.__failedGetCount += 1;
+        throw new DOMException('Transaction inactive', 'TransactionInactiveError');
+      }
+      return originalGet.apply(this, args);
+    };
+  });
+
+  await dialog.getByRole('button', { name: '촬영' }).click();
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-done]');
+    return button.textContent === '완료 · 1장' && !button.disabled;
+  });
+  assert.equal(await dialog.locator('.retry-save-row').isHidden(), true);
+  assert.equal(await page.evaluate(() => window.__failedGetCount), 1);
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
+  await context.close();
+});
