@@ -192,11 +192,12 @@ function updateLibraryCardHits(card, doc) {
 }
 
 function scheduleCoverThumbnailBackfill() {
-  if (coverBackfillScheduled || !summaries) return;
+  if (coverBackfillScheduled || !summaries || activeDoc || hasOpenDialog()) return;
   coverBackfillScheduled = true;
   scheduleIdle(async () => {
     try {
       for (const summary of [...summaries.values()]) {
+        if (activeDoc || hasOpenDialog()) break;
         if (summaries.get(summary.id) !== summary) continue;
         if (summary.coverThumbnail || !(summary.cover instanceof Blob)) continue;
         try {
@@ -229,7 +230,7 @@ function scheduleCoverThumbnailBackfill() {
 }
 
 function schedulePageThumbnailBackfill(doc) {
-  if (!doc || pageBackfillDoc === doc) return;
+  if (!doc || activeDoc !== doc || hasOpenDialog() || pageBackfillDoc === doc) return;
   if (!doc.pages?.some((page) => !page.thumbnail && page.image instanceof Blob)) return;
   pageBackfillDoc = doc;
   const revision = doc.revision ?? 0;
@@ -237,7 +238,7 @@ function schedulePageThumbnailBackfill(doc) {
     const generated = new Map();
     try {
       for (const page of doc.pages) {
-        if (activeDoc !== doc) break;
+        if (activeDoc !== doc || hasOpenDialog()) break;
         if (page.thumbnail || !(page.image instanceof Blob)) continue;
         try {
           const thumbnail = await thumbnailFromBlob(page.image);
@@ -435,6 +436,7 @@ function render(focusTarget) {
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
+    scheduleCoverThumbnailBackfill();
   }
   showLocal();
   if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
@@ -1229,7 +1231,10 @@ app.addEventListener('change', (event) => {
   }
 });
 new MutationObserver(() => {
-  if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+  if (hasOpenDialog()) return;
+  if (syncDeferred) void syncLibrary();
+  if (activeDoc) schedulePageThumbnailBackfill(activeDoc);
+  else scheduleCoverThumbnailBackfill();
 }).observe(document.body, { childList: true });
 window.addEventListener('focus', () => { void syncLibrary(); });
 document.addEventListener('visibilitychange', () => {

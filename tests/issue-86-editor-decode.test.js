@@ -480,9 +480,10 @@ test('editor refuses existing oversized original with untrusted orientation with
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
 
+  const sourceBytes = pngWithOrientation(20000, 20000, 6);
   await page.goto(origin);
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
-  await seedOversizedDocument(page, Array.from(pngWithOrientation(20000, 20000, 6)), '방향 미신뢰 거대 원본');
+  await seedOversizedDocument(page, Array.from(sourceBytes), '방향 미신뢰 거대 원본');
   await page.reload();
 
   await page.getByRole('button', { name: /방향 미신뢰 거대 원본/ }).click();
@@ -492,7 +493,12 @@ test('editor refuses existing oversized original with untrusted orientation with
     window.__decodeCalls = [];
     const original = window.createImageBitmap;
     window.createImageBitmap = async (...args) => {
-      window.__decodeCalls.push(args[1] ?? null);
+      const source = args[0];
+      window.__decodeCalls.push({
+        type: source instanceof Blob ? source.type : null,
+        size: source instanceof Blob ? source.size : null,
+        options: args[1] ?? null,
+      });
       return original.apply(window, args);
     };
   });
@@ -502,7 +508,11 @@ test('editor refuses existing oversized original with untrusted orientation with
 
   assert.equal(await page.locator('dialog.editor-dialog').count(), 0);
   assert.equal(await page.locator('#toast').textContent(), EDITOR_REFUSE_MESSAGE);
-  assert.deepEqual(await page.evaluate(() => window.__decodeCalls), []);
+  const decodeCalls = await page.evaluate(() => window.__decodeCalls);
+  const targetDecodeCalls = decodeCalls.filter(
+    (call) => call.type === 'image/png' && call.size === sourceBytes.length,
+  );
+  assert.deepEqual(targetDecodeCalls, []);
 
   assert.deepEqual(errors, []);
   await context.close();
