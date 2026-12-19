@@ -137,3 +137,56 @@ test('submitting unchanged title without conflict closes without writing a new r
   const after = await readStoredDocs(page);
   assert.deepEqual(after.find((doc) => doc.id === target.id), target);
 });
+
+test('reapplying rename with the latest conflicting title closes without writing a new revision', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(7000);
+  const [tabA, tabB] = await Promise.all([context.newPage(), context.newPage()]);
+  const photo = {
+    name: 'p1.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+
+  await tabA.goto(origin);
+  await tabA.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await importInto(tabA.getByRole('dialog'), photo, 'p1.png');
+  await tabA.getByRole('heading', { name: 'p1' }).waitFor();
+
+  const initialDocs = await readStoredDocs(tabA);
+  const target = initialDocs.find((doc) => doc.title === 'p1');
+  assert.ok(target);
+
+  await tabB.goto(tabA.url());
+  await tabB.getByRole('heading', { name: 'p1' }).waitFor();
+
+  await tabB.bringToFront();
+  await tabB.getByRole('button', { name: '문서 이름 변경' }).click();
+  const dialogB = tabB.getByRole('dialog');
+  await dialogB.getByLabel('문서 이름').fill('임시 변경');
+
+  await tabA.bringToFront();
+  await tabA.getByRole('button', { name: '문서 이름 변경' }).click();
+  const dialogA = tabA.getByRole('dialog');
+  await dialogA.getByLabel('문서 이름').fill('TabA이름');
+  await dialogA.getByRole('button', { name: '이름 저장' }).click();
+  await tabA.getByRole('heading', { name: 'TabA이름' }).waitFor();
+
+  const latestDocs = await readStoredDocs(tabA);
+  const latest = latestDocs.find((doc) => doc.id === target.id);
+  assert.ok(latest);
+  assert.equal(latest.title, 'TabA이름');
+
+  await tabB.bringToFront();
+  await dialogB.getByRole('button', { name: '이름 저장' }).click();
+  await dialogB.getByRole('button', { name: '최신 버전에 다시 적용' }).waitFor();
+
+  await dialogB.getByLabel('문서 이름').fill('TabA이름');
+  await dialogB.getByRole('button', { name: '최신 버전에 다시 적용' }).click();
+  await dialogB.waitFor({ state: 'hidden' });
+
+  await tabB.getByRole('heading', { name: 'TabA이름' }).waitFor();
+  const afterDocs = await readStoredDocs(tabB);
+  assert.deepEqual(afterDocs.find((doc) => doc.id === target.id), latest);
+});
