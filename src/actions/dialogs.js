@@ -38,6 +38,7 @@ export function openConfirm({ title, description, confirm, onSaved }) {
 export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
   let savedPath = null;
   let conflictError = null;
+  let baseTitle = doc.title;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader('문서 이름 변경')}
     <form class="action-body rename-form"><label class="field">문서 이름<input name="title" required maxlength="120" value="${escape(doc.title)}" autofocus></label>
@@ -89,7 +90,8 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     setBusy(dialog, true);
     setControlsDisabled(true);
     try {
-      await reload();
+      const latest = await reload();
+      baseTitle = typeof latest?.title === 'string' ? latest.title : null;
     } catch (error) {
       if (isLibraryConflict(error)) showConflict(error);
       status.textContent = message(error, '최신 버전을 불러오지 못했어요.');
@@ -128,7 +130,7 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     event.preventDefault();
     const title = form.elements.title.value.trim();
     if (!title) { status.textContent = '문서 이름을 입력해 주세요.'; return; }
-    if (title === doc.title && !conflictError) { dialog.close(); return; }
+    if (title === baseTitle && !conflictError) { dialog.close(); return; }
     setBusy(dialog, true);
     setControlsDisabled(true);
     try {
