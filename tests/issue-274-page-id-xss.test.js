@@ -63,12 +63,10 @@ test('documentView escapes HTML special characters in page.id', () => {
 
 test('restored backup with HTML special characters in page.id blocks XSS and keeps page actions working', async (t) => {
   const server = await preview({ logLevel: 'error', build: { outDir: 'dist' }, preview: { host: '127.0.0.1', port: 0 } });
+  t.after(() => { server.httpServer.close(); });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   const browser = await launchChromium();
-  t.after(async () => {
-    await browser.close();
-    server.httpServer.close();
-  });
+  t.after(async () => { await browser.close(); });
 
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   context.setDefaultTimeout(8000);
