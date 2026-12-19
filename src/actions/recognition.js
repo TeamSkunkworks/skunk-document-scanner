@@ -21,8 +21,9 @@ function normalizeCorrection(text) {
 
 export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew }) {
   let updated = false;
-  const pagesById = new Map(doc.pages.map((item) => [item.id, item]));
-  const docIndexById = new Map(doc.pages.map((item, index) => [item.id, index + 1]));
+  let currentPages = doc.pages;
+  const pagesById = new Map(currentPages.map((item) => [item.id, item]));
+  const docIndexById = new Map(currentPages.map((item, index) => [item.id, index + 1]));
   let livePage = pagesById.get(page.id);
   let activeController = null;
   let busyOperation = false;
@@ -517,17 +518,37 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     noteSavedUpdates(updates);
   }
 
+  function syncScopeOptions() {
+    const scopeSelect = form.elements.scope;
+    const allOption = scopeSelect.querySelector('option[value="all"]');
+    const multiPage = currentPages.length > 1;
+    if (multiPage && !allOption) {
+      const option = document.createElement('option');
+      option.value = 'all';
+      option.textContent = '모든 페이지 (다시 인식)';
+      scopeSelect.append(option);
+    } else if (!multiPage && allOption) {
+      if (scopeSelect.value === 'all') {
+        scopeSelect.value = 'current';
+        clearConfirm();
+      }
+      allOption.remove();
+    }
+  }
+
   function reloadSnapshot(latest) {
     const clean = !hasDraft();
+    currentPages = latest.pages;
     pagesById.clear();
     docIndexById.clear();
-    latest.pages.forEach((item, index) => {
+    currentPages.forEach((item, index) => {
       pagesById.set(item.id, item);
       docIndexById.set(item.id, index + 1);
     });
     livePage = pagesById.get(page.id) ?? livePage;
     savedText = normalizeCorrection(livePage?.ocr?.text ?? '');
     if (clean) textarea.value = livePage?.ocr?.text ?? '';
+    syncScopeOptions();
     syncPreservedPanel();
     syncPhotoImage();
   }
@@ -681,8 +702,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   function targetPages() {
-    const list = form.elements.scope.value === 'all' ? doc.pages : [page];
-    return list.map((item) => pagesById.get(item.id));
+    const list = form.elements.scope.value === 'all' ? currentPages : [page];
+    return list.map((item) => pagesById.get(item.id)).filter(Boolean);
   }
 
   function showConfirm(scope, editedCount, uneditedCount) {
