@@ -699,17 +699,18 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     (hasMixedTargets ? skipEditedButton : replaceEditedButton).focus();
   }
 
-  async function applySave(updates, kind) {
+  async function applySave(updates, kind, targetIds) {
     try {
       await saveUpdates(updates);
     } catch (error) {
-      if (isLibraryConflict(error)) showConflict(error, { updates, kind });
+      if (isLibraryConflict(error)) showConflict(error, { updates, kind, targetIds });
       throw error;
     }
   }
 
   async function commitOcrResults(targetList, resultsMap) {
     const updates = new Map();
+    const targetIds = [];
     let keptEmptyCount = 0;
     let replacedEditedCount = 0;
     let anyRecognized = false;
@@ -717,6 +718,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       const prev = pagesById.get(item.id);
       const result = resultsMap.get(item.id);
       if (!prev || !result) continue;
+      targetIds.push(prev.id);
       const hasText = Boolean(result.text.trim());
       if (hasText) anyRecognized = true;
       if (isEditedOcr(prev.ocr)) {
@@ -733,7 +735,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
         updates.set(prev.id, { ocr: { ...result, edited: false } });
       }
     }
-    if (updates.size > 0) await applySave(updates, 'session');
+    if (updates.size > 0) await applySave(updates, 'session', targetIds);
     savedText = loadSavedText();
     syncPreservedPanel();
     return { keptEmptyCount, replacedEditedCount, anyRecognized };
@@ -1197,9 +1199,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       await saveAsNew(action.updates);
       noteSavedUpdates(action.updates);
       clearConflict();
+      let sessionRemainingCount = null;
       if (action.kind === 'session' && pendingSession) {
-        for (const pageId of action.updates.keys()) pendingSession.appliedIds.add(pageId);
-        pendingSession.outcome = 'applied';
+        const appliedTargetIds = action.targetIds ?? action.updates.keys();
+        for (const pageId of appliedTargetIds) pendingSession.appliedIds.add(pageId);
+        sessionRemainingCount = pendingSession.pages.filter((item) => !pendingSession.resultsByPageId.has(item.id)).length;
+        if (sessionRemainingCount === 0) pendingSession = null;
+        else pendingSession.outcome = 'applied';
         syncRecoveryPanel();
       }
       if (action.kind === 'text') {
@@ -1208,7 +1214,9 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       }
       syncPreservedPanel();
       status.textContent = action.kind === 'session'
-        ? '완료한 결과를 새 문서로 따로 보관했어요. 남은 페이지 인식은 새 문서에서 이어갈 수 있어요.'
+        ? sessionRemainingCount === 0
+          ? '완료한 결과를 새 문서로 따로 보관했어요.'
+          : '완료한 결과를 새 문서로 따로 보관했어요. 남은 페이지 인식은 새 문서에서 이어갈 수 있어요.'
         : '수정 내용을 새 문서로 따로 보관했어요.';
     } catch (error) {
       if (isLibraryConflict(error)) showConflict(error, action);
