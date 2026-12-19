@@ -192,14 +192,33 @@ function readPngHeader(bytes) {
 }
 
 function readWebpHeader(bytes) {
-  if (bytes.length < 30) return null;
-  if (bytes[12] !== 0x56 || bytes[13] !== 0x50 || bytes[14] !== 0x38 || bytes[15] !== 0x58) return null;
+  if (bytes.length < 25) return null;
   const size = u32(bytes, 16, true);
-  if (size < 10) return null;
-  const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
-  const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-  if (!width || !height) return null;
-  return { width, height, orientation: 1, orientationTrusted: false };
+  if (chunkTypeIs(bytes, 12, 'VP8X')) {
+    if (bytes.length < 30 || size < 10) return null;
+    const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+    const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+    if (!width || !height) return null;
+    return { width, height, orientation: 1, orientationTrusted: false };
+  }
+  if (chunkTypeIs(bytes, 12, 'VP8 ')) {
+    if (bytes.length < 30 || size < 10) return null;
+    if ((bytes[20] & 0x01) !== 0) return null;
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    const width = u16(bytes, 26, true) & 0x3fff;
+    const height = u16(bytes, 28, true) & 0x3fff;
+    if (!width || !height) return null;
+    return { width, height, orientation: 1 };
+  }
+  if (chunkTypeIs(bytes, 12, 'VP8L')) {
+    if (size < 5 || bytes[20] !== 0x2f) return null;
+    const bits = u32(bytes, 21, true);
+    if ((bits >>> 29) !== 0) return null;
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >>> 14) & 0x3fff) + 1;
+    return { width, height, orientation: 1 };
+  }
+  return null;
 }
 
 export function readImageHeader(bytes) {
