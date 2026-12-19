@@ -4,7 +4,6 @@ const IMPORT_HEADER_BYTES = 256 * 1024;
 export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
-import { isLibraryConflict } from './store.js';
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -601,7 +600,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       pendingFileSelections.unshift(selected);
     }
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-resume-cancelled], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
@@ -645,14 +644,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       say(hasUsableVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : mutedPaused ? mutedMessage : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
       if (auto) auto.checked = false;
-      if (isQuotaError(error) && blob) {
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota: true });
+      if (blob) {
+        const quota = isQuotaError(error);
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota });
         updateRetryButton();
-        say(quotaFailureGuidance('capture'));
-      } else if (isLibraryConflict(error) && blob) {
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota: false });
-        updateRetryButton();
-        say(`${message(error, '촬영한 사진을 저장하지 못했어요.')} 실패한 사진 다시 저장으로 이어서 저장할 수 있어요.`);
+        say(quota
+          ? quotaFailureGuidance('capture')
+          : `${message(error, '촬영한 사진을 저장하지 못했어요.')} 실패한 사진 다시 저장으로 이어서 저장할 수 있어요.`);
       } else {
         say(message(error, '촬영한 사진을 저장하지 못했어요.'));
       }
