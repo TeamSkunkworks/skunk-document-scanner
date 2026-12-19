@@ -35,14 +35,16 @@ async function startDistServer(t) {
   return `http://127.0.0.1:${port}`;
 }
 
-test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload when controllerchange does not arrive', { timeout: 30_000 }, async (t) => {
+for (const updateTiming of ['none', 'before-reply', 'after-reply']) {
+test(`resets apply lock without controllerchange when updatefound is ${updateTiming}`, { timeout: 30_000 }, async (t) => {
   const origin = await startDistServer(t);
   const browser = await launchChromium();
   t.after(() => browser.close());
 
   const context = await browser.newContext();
-  await context.addInitScript(() => {
+  await context.addInitScript((updateTiming) => {
     const swListeners = new Map();
+    const registrationListeners = new Map();
     let skipWaitingCalls = 0;
     let verifyCalls = 0;
     window.__bootCount = (window.__bootCount ?? 0) + 1;
@@ -57,6 +59,7 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
           ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
         } else if (msg?.type === 'SKIP_WAITING') {
           skipWaitingCalls += 1;
+          if (updateTiming === 'before-reply') registrationListeners.get('updatefound')?.();
           ports?.[0]?.postMessage({ type: 'SKIP_WAITING', applied: true });
         }
       },
@@ -68,8 +71,11 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
       installing: null,
       waiting: waitingWorker,
       active: activeWorker,
-      addEventListener() {},
+      addEventListener(type, fn) {
+        registrationListeners.set(type, fn);
+      },
     };
+    window.__fireUpdateFound = () => registrationListeners.get('updatefound')?.();
     const serviceWorker = {
       controller: activeWorker,
       register: async () => registration,
@@ -87,7 +93,7 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
       serviceWorker.controller = createWorker('activated');
       for (const fn of swListeners.get('controllerchange') ?? []) fn();
     };
-  });
+  }, updateTiming);
 
   const page = await context.newPage();
   await page.goto(`${origin}/`);
@@ -98,13 +104,17 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
   });
 
   await applyButton.click();
-  assert.equal(await applyButton.isDisabled(), true);
+  if (updateTiming !== 'before-reply') assert.equal(await applyButton.isDisabled(), true);
 
   await page.waitForFunction(
     () => window.__swStats().skipWaitingCalls === 1,
     null,
     { timeout: 5_000 },
   );
+  if (updateTiming === 'after-reply') {
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.__fireUpdateFound());
+  }
   const beforeVerifyCalls = await page.evaluate(() => window.__swStats().verifyCalls);
 
   await page.waitForFunction(
@@ -128,6 +138,7 @@ test('resets apply lock, re-syncs waiting worker, and prevents unexpected reload
   );
   assert.equal(await page.evaluate(() => window.__sameDocumentMarker), 'alive');
 });
+}
 
 test('reloads immediately when controllerchange arrives after SKIP_WAITING reply', { timeout: 30_000 }, async (t) => {
   const origin = await startDistServer(t);

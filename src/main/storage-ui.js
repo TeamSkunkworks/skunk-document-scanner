@@ -346,12 +346,11 @@ export function createStorageUI({ app, getNavigation }) {
       applyingSwGeneration = generation;
       reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
       if (reply?.complete) {
-        if (applyingSwGeneration !== generation || generation !== swSyncGeneration) return;
+        if (applyingSwGeneration !== generation) return;
         swApplyTimer = setTimeout(() => {
           if (applyingSwGeneration !== generation) return;
           swApplyTimer = null;
           applyingSwGeneration = null;
-          if (generation !== swSyncGeneration) return;
           storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
           updatePanel(true);
           if (swRegistration) void syncSwState(swRegistration);
