@@ -5,6 +5,35 @@ import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerT
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
 
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) sorted[key] = canonicalValue(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function normalizeSettingsForCompare(settings) {
+  const mode = settings.mode === 'book' ? 'book' : 'document';
+  const turns = ((settings.turns ?? 0) % 4 + 4) % 4;
+  const spreadTurns = ((settings.spreadTurns ?? 0) % 4 + 4) % 4;
+  return canonicalValue({
+    ...settings,
+    mode,
+    split: settings.split ?? null,
+    turns,
+    spreadTurns,
+  });
+}
+
+export function canonicalSettingsKey(settings) {
+  return JSON.stringify(normalizeSettingsForCompare(settings));
+}
+
 export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan, reload, saveAsNew }) {
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
@@ -21,8 +50,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     }
   }
   const initialSettings = structuredClone(settings);
-  const initial = JSON.stringify(initialSettings);
-  const hasChanges = () => JSON.stringify(settings) !== initial;
+  const initial = canonicalSettingsKey(initialSettings);
+  const hasChanges = () => canonicalSettingsKey(settings) !== initial;
   const book = settings.mode === 'book';
   const originalMode = settings.mode;
   const isBook = () => settings.mode === 'book';
