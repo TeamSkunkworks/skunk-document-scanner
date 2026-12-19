@@ -186,6 +186,27 @@ test('compat navigation retries only once on same-URL interruption', async () =>
   await assert.rejects(() => gotoCompatPage(differentUrlPage, url), /other/);
 });
 
+test('compat navigation fails after two same-URL interruptions', async () => {
+  const url = 'http://127.0.0.1:6667/app/';
+  const interrupted = new Error(`page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`);
+  let calls = 0;
+  let waited = 0;
+  const page = {
+    async goto() {
+      calls += 1;
+      throw interrupted;
+    },
+    async waitForLoadState(state) {
+      assert.equal(state, 'domcontentloaded');
+      waited += 1;
+    },
+  };
+
+  await assert.rejects(() => gotoCompatPage(page, url), (error) => error === interrupted);
+  assert.equal(calls, 2);
+  assert.equal(waited, 1);
+});
+
 test('firefox: subpath start, photo import, reopen and offline start', { timeout: 90_000 }, async (t) => {
   await runCompat(t, 'Firefox', firefox);
 });
