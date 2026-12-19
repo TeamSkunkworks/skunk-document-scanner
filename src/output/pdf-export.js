@@ -44,16 +44,24 @@ function hasNonSpaceCharacter(text) {
 
 const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024;
 const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
-const PDF_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
+const PDF_PAGE_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
+const PDF_TOTAL_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. 페이지를 나누어 내보내거나 JPG로 저장해 주세요.';
 
 function assertPdfExportSize(pages) {
   let total = 0;
+  let totalExceeded = false;
   for (const page of pages) {
     const size = page.image.size;
-    if (size > PDF_PAGE_BYTE_LIMIT || total + size > PDF_EXPORT_BYTE_LIMIT) {
-      throw new Error(PDF_TOO_LARGE);
+    if (size > PDF_PAGE_BYTE_LIMIT) {
+      throw new Error(PDF_PAGE_TOO_LARGE);
     }
     total += size;
+    if (total > PDF_EXPORT_BYTE_LIMIT) {
+      totalExceeded = true;
+    }
+  }
+  if (totalExceeded) {
+    throw new Error(PDF_TOTAL_TOO_LARGE);
   }
 }
 

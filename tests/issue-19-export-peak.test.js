@@ -31,7 +31,8 @@ const { exportDocument } = await import('../src/output.js');
 
 const JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/9k=';
 const jpeg = Uint8Array.from(Buffer.from(JPEG_BASE64, 'base64'));
-const TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
+const PAGE_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
+const TOTAL_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. 페이지를 나누어 내보내거나 JPG로 저장해 주세요.';
 
 function jpegBlob() {
   return new Blob([jpeg], { type: 'image/jpeg' });
@@ -212,15 +213,16 @@ test('oversized pdf pages reject before any byte read', async () => {
   });
   const pageLimit = 40 * 1024 * 1024;
   const cases = [
-    [page(unread(pageLimit + 1))],
-    [page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024))],
-    [page(unread(pageLimit)), page(unread(25 * 1024 * 1024))],
+    { pages: [page(unread(pageLimit + 1))], message: PAGE_TOO_LARGE },
+    { pages: [page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024))], message: TOTAL_TOO_LARGE },
+    { pages: [page(unread(pageLimit)), page(unread(25 * 1024 * 1024))], message: TOTAL_TOO_LARGE },
+    { pages: [page(unread(35 * 1024 * 1024)), page(unread(35 * 1024 * 1024)), page(unread(pageLimit + 1))], message: PAGE_TOO_LARGE },
   ];
-  for (const pages of cases) {
+  for (const { pages, message } of cases) {
     for (const format of ['pdf', 'pdf-original']) {
       await assert.rejects(
         () => exportDocument({ title: '큰문서', pages }, format),
-        (error) => error instanceof Error && error.message === TOO_LARGE,
+        (error) => error instanceof Error && error.message === message,
       );
     }
   }
