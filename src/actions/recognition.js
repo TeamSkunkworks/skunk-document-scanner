@@ -28,6 +28,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   let activeController = null;
   let busyOperation = false;
   let pendingSession = null;
+  const allPagesLabel = '모든 페이지 (다시 인식)';
 
   function warnBeforeUnload(event) {
     if (!dialog.open) return;
@@ -40,7 +41,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     <form class="action-body" data-recognize>
       <div class="form-columns">
         <label class="field">언어<select name="language"><option value="kor+eng">한국어 + 영어</option><option value="kor">한국어</option><option value="eng">영어</option></select></label>
-        <label class="field">범위<select name="scope"><option value="current">현재 페이지</option>${doc.pages.length > 1 ? '<option value="all">모든 페이지 (다시 인식)</option>' : ''}</select></label>
+        <label class="field">범위<select name="scope"><option value="current">현재 페이지</option>${currentPages.length > 1 ? `<option value="all">${allPagesLabel}</option>` : ''}</select></label>
       </div>
       <section class="resource-panel" aria-label="인식 모델 오프라인 준비">
         <p aria-live="polite" tabindex="-1" data-ocr-resource-status>인식 모델의 오프라인 준비 상태를 확인하는 중이에요…</p>
@@ -525,7 +526,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (multiPage && !allOption) {
       const option = document.createElement('option');
       option.value = 'all';
-      option.textContent = '모든 페이지 (다시 인식)';
+      option.textContent = allPagesLabel;
       scopeSelect.append(option);
     } else if (!multiPage && allOption) {
       if (scopeSelect.value === 'all') {
@@ -941,7 +942,10 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const scope = form.elements.scope.value;
     const targets = targetPages();
     const pages = skipEdited ? targets.filter((item) => !isEditedOcr(item.ocr)) : targets;
-    if (!pages.length) return;
+    if (!pages.length) {
+      status.textContent = '인식할 페이지가 없어요. 문서를 다시 열어 페이지를 선택해 주세요.';
+      return;
+    }
     pendingSession = {
       language,
       scope,
@@ -964,6 +968,11 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; clearConfirm(); return; }
     const scope = form.elements.scope.value;
     const targets = targetPages();
+    if (!targets.length) {
+      clearConfirm();
+      status.textContent = '인식할 페이지가 없어요. 문서를 다시 열어 페이지를 선택해 주세요.';
+      return;
+    }
     const editedTargets = targets.filter((item) => isEditedOcr(item.ocr));
     if (editedTargets.length > 0) {
       showConfirm(scope, editedTargets.length, targets.length - editedTargets.length);

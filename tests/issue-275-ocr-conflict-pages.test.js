@@ -84,6 +84,18 @@ async function setupContextWithOcrMock(browser, t) {
   return context;
 }
 
+async function setupTabs(browser, t) {
+  const context = await setupContextWithOcrMock(browser, t);
+  const tabA = await context.newPage();
+  const tabB = await context.newPage();
+  const errors = [];
+  for (const tab of [tabA, tabB]) {
+    tab.setDefaultTimeout(10_000);
+    tab.on('pageerror', (error) => errors.push(error.message));
+  }
+  return { tabA, tabB, errors };
+}
+
 async function importFixtures(page, fixtures) {
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   const scanDialog = page.getByRole('dialog');
@@ -137,14 +149,7 @@ test('E2E: issue #275 OCR conflict recovery syncs pages list and scope options',
   browser = await launchChromium();
 
   await t.test('deleted page (3 -> 2) runs OCR on remaining pages without throwing', async (sub) => {
-    const context = await setupContextWithOcrMock(browser, sub);
-    const tabA = await context.newPage();
-    const tabB = await context.newPage();
-    tabA.setDefaultTimeout(10_000);
-    tabB.setDefaultTimeout(10_000);
-    const errors = [];
-    tabA.on('pageerror', (error) => errors.push(error.message));
-    tabB.on('pageerror', (error) => errors.push(error.message));
+    const { tabA, tabB, errors } = await setupTabs(browser, sub);
 
     await tabA.goto(origin);
     await tabA.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
@@ -179,14 +184,7 @@ test('E2E: issue #275 OCR conflict recovery syncs pages list and scope options',
   });
 
   await t.test('deleted page (2 -> 1) removes all option and resets scope to current', async (sub) => {
-    const context = await setupContextWithOcrMock(browser, sub);
-    const tabA = await context.newPage();
-    const tabB = await context.newPage();
-    tabA.setDefaultTimeout(10_000);
-    tabB.setDefaultTimeout(10_000);
-    const errors = [];
-    tabA.on('pageerror', (error) => errors.push(error.message));
-    tabB.on('pageerror', (error) => errors.push(error.message));
+    const { tabA, tabB, errors } = await setupTabs(browser, sub);
 
     await tabA.goto(origin);
     await tabA.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
@@ -222,15 +220,38 @@ test('E2E: issue #275 OCR conflict recovery syncs pages list and scope options',
     assert.deepEqual(errors, []);
   });
 
+  await t.test('deleted current page reports an empty target after applying other page results', async (sub) => {
+    const { tabA, tabB, errors } = await setupTabs(browser, sub);
+    await tabA.goto(origin);
+    await tabA.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    await importFixtures(tabA, await createPageFixtures(browser, 2));
+    await tabB.goto(tabA.url());
+    await tabB.getByRole('button', { name: /^1페이지/ }).click();
+    await tabB.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = tabB.getByRole('dialog');
+    await dialog.getByLabel('현재 페이지 텍스트').fill('보존할 교정본');
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+
+    await tabA.reload();
+    await deletePageInTab(tabA, 1);
+    await tabB.bringToFront();
+    await dialog.getByLabel('범위').selectOption('all');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.getByRole('button', { name: '교정본 제외하고 인식' }).click();
+    await dialog.locator('[data-conflict-panel]').waitFor({ state: 'visible' });
+    await dialog.getByRole('button', { name: '최신 버전에 다시 적용' }).click();
+    await dialog.getByText(/문자 인식을 완료했어요/).waitFor();
+    assert.deepEqual(await scopeOptionValues(dialog), ['current']);
+    assert.equal(await dialog.getByLabel('범위').inputValue(), 'current');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.getByText('인식할 페이지가 없어요. 문서를 다시 열어 페이지를 선택해 주세요.').waitFor();
+    assert.equal(await tabB.evaluate(() => window.__ocrMock.recognizeCalls), 1);
+    assert.deepEqual(errors, []);
+  });
+
   await t.test('added page (1 -> 2) adds all option and includes the new page in OCR', async (sub) => {
-    const context = await setupContextWithOcrMock(browser, sub);
-    const tabA = await context.newPage();
-    const tabB = await context.newPage();
-    tabA.setDefaultTimeout(10_000);
-    tabB.setDefaultTimeout(10_000);
-    const errors = [];
-    tabA.on('pageerror', (error) => errors.push(error.message));
-    tabB.on('pageerror', (error) => errors.push(error.message));
+    const { tabA, tabB, errors } = await setupTabs(browser, sub);
 
     await tabA.goto(origin);
     await tabA.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
