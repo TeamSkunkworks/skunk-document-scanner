@@ -2,7 +2,7 @@ import './style.css';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
 import { createBackupBlob } from './backup.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageOpenFailure, setDiagnosticRevision } from './diagnostics.js';
-import { openEditor } from './editor.js';
+import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
@@ -870,7 +870,7 @@ async function editPage(doc, page, isCurrent) {
     const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
     const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
     const filterChanged = oldFilter !== newFilter;
-    const spatialChanged = JSON.stringify(oldSpatial) !== JSON.stringify(newSpatial);
+    const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
     const changed = await Promise.all(baseDoc.pages.map(async (item) => {
       if (item.sourceId !== original.id) return item;
