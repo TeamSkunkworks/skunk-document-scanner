@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importFileHeaderOversized } from '../src/scanner.js';
-import { decodePlan, readImageHeader } from '../src/vision.js';
+import { decodeImage, decodePlan, readImageHeader } from '../src/vision.js';
 
 const MAX_SIDE = 4096;
 const MAX_PIXELS = 8 * 1024 * 1024;
@@ -110,6 +110,40 @@ test('medium-large WebP VP8 and VP8L images plan a bounded resize', () => {
     const info = readImageHeader(bytes);
     assert.deepEqual(info, { width: 8000, height: 6000, orientation: 1 });
     assertResizeWithinBudget(decodePlan(info));
+  }
+});
+
+test('decodeImage requests a bounded resize for medium-large WebP VP8 and VP8L headers', async () => {
+  const original = globalThis.createImageBitmap;
+  const calls = [];
+  globalThis.createImageBitmap = async (_blob, options) => {
+    calls.push(options);
+    return {
+      width: options.resizeWidth,
+      height: options.resizeHeight,
+      close() {},
+    };
+  };
+  try {
+    for (const [name, bytes] of [
+      ['medium.webp', webpVp8(8000, 6000)],
+      ['medium-lossless.webp', webpVp8l(8000, 6000)],
+    ]) {
+      calls.length = 0;
+      const expected = decodePlan(readImageHeader(bytes));
+      assertResizeWithinBudget(expected);
+      const bitmap = await decodeImage(fileFromBytes(name, bytes));
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].imageOrientation, 'from-image');
+      assert.equal(calls[0].resizeWidth, expected.width);
+      assert.equal(calls[0].resizeHeight, expected.height);
+      assert.equal(calls[0].resizeQuality, 'high');
+      assert.equal(bitmap.width, expected.width);
+      assert.equal(bitmap.height, expected.height);
+    }
+  } finally {
+    if (original === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = original;
   }
 });
 
