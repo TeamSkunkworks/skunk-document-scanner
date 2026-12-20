@@ -257,7 +257,7 @@ export function openExport(doc, currentPage = null) {
       <label class="field">파일명 (선택 사항, 확장자 제외)
         <input type="text" data-export-filename value="" placeholder="${escape(defaultBaseName)}" aria-describedby="export-filename-hint" autocomplete="off">
       </label>
-      <p id="export-filename-hint" class="confirmation">비워 두면 문서 제목 기반 기본 파일명으로 저장해요. 금지 문자와 길이 제한은 자동으로 정리해요.</p>
+      <p id="export-filename-hint" class="confirmation">비워 두면 문서 제목 기반 기본 파일명으로 저장해요. 금지 문자와 길이 제한은 자동으로 정리해요. 파일명을 바꾼 뒤에는 내보낼 형식을 다시 선택해 주세요.</p>
       <div class="export-formats">
         <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>${summary.pdfA4}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>${summary.pdfOriginal}</small></span>${icon('chevron')}</button>
@@ -422,8 +422,10 @@ export function openExport(doc, currentPage = null) {
     syncSelectionUi(parsed.error);
   });
 
-  filenameInput?.addEventListener('input', () => {
+  filenameInput.addEventListener('input', () => {
+    if (ready.hidden) return;
     clearReady();
+    status.textContent = '파일명이 바뀌었어요. 내보낼 형식을 다시 선택해 주세요.';
   });
 
   for (const button of quickSelectButtons) {

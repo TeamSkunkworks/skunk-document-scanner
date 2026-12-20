@@ -150,6 +150,12 @@ test('export dialog shows file size and applies optional sanitized custom filena
 
   await filenameInput.fill('계약서-서명페이지');
   await ready.waitFor({ state: 'hidden' });
+  const status = dialog.locator('.inline-message');
+  assert.match(await status.textContent(), /내보낼 형식을 다시 선택해 주세요/);
+  await filenameInput.press('End');
+  await filenameInput.press('Space');
+  assert.match(await status.textContent(), /내보낼 형식을 다시 선택해 주세요/);
+  assert.equal(await filenameInput.evaluate((input) => input === document.activeElement), true);
   await dialog.locator('[data-format="txt"]').click();
   await ready.waitFor({ state: 'visible' });
   assert.equal(await readyFilename.textContent(), '계약서-서명페이지.txt');
@@ -210,6 +216,10 @@ test('backup dialog shows formatted file size alongside filename', { timeout: 60
 
   const filename = await ready.locator('.filename').textContent();
   const fileSizeText = await ready.locator('[data-file-size]').textContent();
+  const size = await ready.locator('a[download]').evaluate(async (anchor) => {
+    const response = await fetch(anchor.href);
+    return (await response.blob()).size;
+  });
   assert.equal(filename, '백업 크기 테스트-백업.zip');
-  assert.match(fileSizeText ?? '', /^파일 크기: \d+(?:[.,]\d+)?(?:바이트|KB|MB|GB|TB|PB)$/);
+  assert.equal(fileSizeText, `파일 크기: ${formatStorageBytes(size)}`);
 });
