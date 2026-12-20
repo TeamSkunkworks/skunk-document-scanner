@@ -1,12 +1,13 @@
 import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
 
 const IMPORT_HEADER_BYTES = 256 * 1024;
-const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
-const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
-const SHA256_YIELD_INTERVAL_MS = 16;
 export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
+
+const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
+const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
+const SHA256_YIELD_INTERVAL_MS = 16;
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -186,16 +187,17 @@ function canUseNativeSha256(file) {
 }
 
 export async function importFileFingerprint(file) {
+  let readError;
   if (canUseNativeSha256(file)) {
-    let buffer = await file.arrayBuffer();
+    let buffer;
     try {
+      buffer = await file.arrayBuffer();
       return `sha256:${file.name}:${await sha256NativeHex(buffer)}`;
-    } catch {
-      if (typeof file?.stream !== 'function') {
+    } catch (error) {
+      if (buffer !== undefined && typeof file?.stream !== 'function') {
         return `sha256:${file.name}:${await sha256FallbackHex(buffer)}`;
       }
-    } finally {
-      buffer = null;
+      if (buffer === undefined) readError = error;
     }
   }
   if (typeof file?.stream === 'function') {
@@ -204,12 +206,9 @@ export async function importFileFingerprint(file) {
     } catch {
     }
   }
-  let buffer = await file.arrayBuffer();
-  try {
-    return `sha256:${file.name}:${await sha256Hex(buffer)}`;
-  } finally {
-    buffer = null;
-  }
+  if (readError) throw readError;
+  const buffer = await file.arrayBuffer();
+  return `sha256:${file.name}:${await sha256Hex(buffer)}`;
 }
 
 export async function importFileHeaderOversized(file) {

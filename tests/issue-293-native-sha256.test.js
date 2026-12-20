@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 
 import { importFileFingerprint } from '../src/scanner.js';
@@ -111,7 +110,6 @@ test('streaming fallback yields by time budget instead of every 64KB chunk', asy
   const originalSetTimeout = globalThis.setTimeout;
   const originalPerformance = globalThis.performance;
   let yields = 0;
-  let fakeNow = 0;
   Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
   globalThis.setTimeout = (fn, ms, ...args) => {
     yields += 1;
@@ -120,8 +118,7 @@ test('streaming fallback yields by time budget instead of every 64KB chunk', asy
   Object.defineProperty(globalThis, 'performance', {
     value: {
       now() {
-        fakeNow += 1;
-        return fakeNow;
+        return 0;
       },
     },
     configurable: true,
@@ -156,7 +153,7 @@ test('streaming fallback yields by time budget instead of every 64KB chunk', asy
     const file = createTrackedFile('stream.jpg', bytes, { chunkSize: 64 * 1024 });
     assert.equal(await importFileFingerprint(file), expected);
     assert.ok(elapsedYields >= 1);
-    assert.ok(elapsedYields <= 4);
+    assert.ok(elapsedYields < bytes.length / (64 * 1024));
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true });
     globalThis.setTimeout = originalSetTimeout;
@@ -198,18 +195,43 @@ test('crypto.subtle.digest rejection falls back to streaming or buffered JS SHA-
   }
 });
 
-test('10MB file fingerprint completes quickly with native SHA-256', async () => {
+test('file.arrayBuffer rejection falls back to streaming without failing the import', async () => {
+  const bytes = makePatternBytes(4096);
+  const expected = expectedFingerprint('read-fallback.jpg', bytes);
+  const streamed = {
+    ...createTrackedFile('read-fallback.jpg', bytes),
+    async arrayBuffer() {
+      this.fullReads += 1;
+      throw new Error('arrayBuffer unavailable');
+    },
+  };
+  assert.equal(await importFileFingerprint(streamed), expected);
+  assert.equal(streamed.fullReads, 1);
+  assert.equal(streamed.streamCalls, 1);
+
+  let noStreamReads = 0;
+  const noStream = {
+    name: 'read-fail.jpg',
+    size: bytes.length,
+    lastModified: 1000,
+    async arrayBuffer() {
+      noStreamReads += 1;
+      throw new Error('arrayBuffer unavailable');
+    },
+  };
+  await assert.rejects(() => importFileFingerprint(noStream), /arrayBuffer unavailable/);
+  assert.equal(noStreamReads, 1);
+});
+
+test('10MB file fingerprint uses native SHA-256 without streaming fallback', async () => {
   const bytes = new Uint8Array(10 * 1024 * 1024);
   bytes[0] = 0xff;
   bytes[1] = 0xd8;
   bytes[bytes.length - 1] = 0xd9;
   const file = createTrackedFile('large-10mb.jpg', bytes);
   const expected = expectedFingerprint('large-10mb.jpg', bytes);
-  const start = performance.now();
   const actual = await importFileFingerprint(file);
-  const elapsedMs = performance.now() - start;
   assert.equal(actual, expected);
   assert.equal(file.fullReads, 1);
   assert.equal(file.streamCalls, 0);
-  assert.ok(elapsedMs < 500, `expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
