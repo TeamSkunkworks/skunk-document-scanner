@@ -194,10 +194,10 @@ export async function importFileFingerprint(file) {
       buffer = await file.arrayBuffer();
       return `sha256:${file.name}:${await sha256NativeHex(buffer)}`;
     } catch (error) {
-      if (buffer !== undefined && typeof file?.stream !== 'function') {
+      if (buffer !== undefined) {
         return `sha256:${file.name}:${await sha256FallbackHex(buffer)}`;
       }
-      if (buffer === undefined) readError = error;
+      readError = error;
     }
   }
   if (typeof file?.stream === 'function') {

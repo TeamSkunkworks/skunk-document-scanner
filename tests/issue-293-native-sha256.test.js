@@ -161,7 +161,7 @@ test('streaming fallback yields by time budget instead of every 64KB chunk', asy
   }
 });
 
-test('crypto.subtle.digest rejection falls back to streaming or buffered JS SHA-256', async () => {
+test('crypto.subtle.digest rejection reuses the buffer even when streaming is unavailable', async () => {
   const bytes = makePatternBytes(4096);
   const expected = expectedFingerprint('retry.jpg', bytes);
   const originalCrypto = globalThis.crypto;
@@ -177,9 +177,12 @@ test('crypto.subtle.digest rejection falls back to streaming or buffered JS SHA-
   });
   try {
     const streamed = createTrackedFile('retry.jpg', bytes);
+    streamed.stream = () => {
+      throw new Error('stream unavailable');
+    };
     assert.equal(await importFileFingerprint(streamed), expected);
     assert.equal(streamed.fullReads, 1);
-    assert.equal(streamed.streamCalls, 1);
+    assert.equal(streamed.streamCalls, 0);
 
     const buffered = {
       name: 'retry.jpg',
