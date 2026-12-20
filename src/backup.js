@@ -44,8 +44,11 @@ function tooLargeError() {
   return backupError('too-large', '백업 파일이 너무 커요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.');
 }
 
-function manifestTooLargeError() {
-  return backupError('too-large', '백업 정보 파일(manifest.json)이 너무 커서 복원할 수 없어요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.');
+function manifestTooLargeError(creating = false) {
+  const text = creating
+    ? '백업 정보 파일(manifest.json)이 너무 커서 백업을 만들 수 없어요. 문서를 나누어 백업해 주세요. 기존 문서는 그대로 있어요.'
+    : '백업 정보 파일(manifest.json)이 너무 커서 복원할 수 없어요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.';
+  return backupError('too-large', text);
 }
 
 function createAbortError() {
@@ -357,6 +360,7 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
     documents: prepared.map((doc) => doc.meta),
   };
   const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  if (manifestBytes.length > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError(true);
   await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes, signal);
   if (zipError) throw zipError;
   throwIfAborted(signal);

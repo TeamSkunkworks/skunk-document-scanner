@@ -51,15 +51,9 @@ export function openBackupDialog({ heading, description, createBackup }) {
 
   createButton.addEventListener('click', async () => {
     if (isBusy(dialog)) return;
-    const finishFocus = handoffDialogFocus(dialog, createButton);
     let focusTarget = createButton;
     const controller = new AbortController();
     activeBackupController = controller;
-    let cancelButtonFocused = false;
-    const handleCancelFocusIn = (event) => {
-      if (event.target !== cancelButton) cancelButtonFocused = false;
-    };
-    dialog.addEventListener('focusin', handleCancelFocusIn);
     if (url) {
       URL.revokeObjectURL(url);
       url = undefined;
@@ -71,7 +65,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
     createButton.disabled = true;
     syncBackupCancelButton();
     cancelButton.focus({ preventScroll: true });
-    cancelButtonFocused = document.activeElement === cancelButton;
+    const finishFocus = handoffDialogFocus(dialog, cancelButton);
     status.textContent = '이 기기에서 백업 파일을 만드는 중…';
     progress.textContent = '';
     try {
@@ -95,21 +89,12 @@ export function openBackupDialog({ heading, description, createBackup }) {
         status.textContent = message(error, '백업 파일을 만들지 못했어요. 기존 문서는 그대로 있어요.');
       }
     } finally {
-      dialog.removeEventListener('focusin', handleCancelFocusIn);
-      const focusWasCancelButton = cancelButtonFocused
-        && (document.activeElement === cancelButton || document.activeElement === document.body);
       activeBackupController = null;
-      syncBackupCancelButton();
       progress.textContent = '';
       setBusy(dialog, false);
       createButton.disabled = false;
-      if (dialog.open && focusWasCancelButton) {
-        const nextFocus = focusTarget === anchor && !ready.hidden ? anchor : createButton;
-        if (nextFocus.disabled) finishFocus?.(focusTarget);
-        else nextFocus.focus({ preventScroll: true });
-      } else {
-        finishFocus?.(focusTarget);
-      }
+      finishFocus?.(focusTarget);
+      syncBackupCancelButton();
     }
   });
 }

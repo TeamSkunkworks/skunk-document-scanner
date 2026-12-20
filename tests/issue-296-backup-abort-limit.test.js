@@ -182,6 +182,18 @@ test('createBackupBlob stops mid-chunk when aborted inside a multi-chunk blob', 
   assert.equal(page.getReads(), 0);
 });
 
+test('createBackupBlob rejects oversized manifest.json before writing manifest entry', async () => {
+  const source = createCountingBlob(new Uint8Array([1, 2, 3]), 'image/png');
+  const page = createCountingBlob(new Uint8Array([4, 5, 6]), 'image/jpeg');
+  const entry = makeEntry(source.blob, page.blob);
+  entry.doc.pages[0].ocr = { text: 'a'.repeat(MAX_BACKUP_MANIFEST_BYTES), lines: [], edited: true };
+
+  await assert.rejects(
+    createBackupBlob([entry], { exportedAt: 1700000002000 }),
+    (error) => error?.backupKind === 'too-large' && /manifest\.json/.test(error.message),
+  );
+});
+
 test('parseBackupBlob rejects oversized manifest.json before JSON.parse', async () => {
   const oversized = new Uint8Array(MAX_BACKUP_MANIFEST_BYTES + 1);
   oversized.fill(0x20);
@@ -267,16 +279,16 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
   const page = await context.newPage();
   await page.goto(origin);
 
-  const result = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     const { openBackupDialog } = await import('/src/actions/backup.js');
     let attempt = 0;
-    const signals = [];
+    window.__backupSignals = [];
     openBackupDialog({
       heading: '문서 백업',
       description: '중단 테스트 설명',
       createBackup(onProgress, { signal }) {
         attempt += 1;
-        signals.push(signal);
+        window.__backupSignals.push(signal);
         if (attempt <= 2) {
           onProgress({ completed: 1, total: 5 });
           return new Promise((resolve, reject) => {
@@ -292,67 +304,82 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
         });
       },
     });
-
-    const dialog = document.querySelector('dialog[open]');
-    const createButton = dialog.querySelector('[data-create-backup]');
-    const cancelButton = dialog.querySelector('[data-backup-cancel]');
-    const status = dialog.querySelector('.inline-message');
-
-    createButton.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const cancelVisibleDuringRun = !cancelButton.hidden && !cancelButton.disabled;
-    const createDisabledDuringRun = createButton.disabled;
-    cancelButton.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const afterButtonCancel = {
-      status: status.textContent,
-      aborted: signals[0].aborted,
-      cancelHidden: cancelButton.hidden,
-      createEnabled: !createButton.disabled,
-      focusedCreate: document.activeElement === createButton,
-    };
-
-    createButton.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const cancelEvent = new Event('cancel', { cancelable: true });
-    dialog.dispatchEvent(cancelEvent);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const afterEscapeCancel = {
-      prevented: cancelEvent.defaultPrevented,
-      dialogOpen: dialog.open,
-      status: status.textContent,
-      aborted: signals[1].aborted,
-      cancelHidden: cancelButton.hidden,
-      createEnabled: !createButton.disabled,
-    };
-
-    createButton.click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const ready = dialog.querySelector('.export-ready');
-    const afterRetry = {
-      readyVisible: !ready.hidden,
-      filename: ready.querySelector('.filename').textContent,
-      status: status.textContent,
-    };
-
-    dialog.close();
-    return { cancelVisibleDuringRun, createDisabledDuringRun, afterButtonCancel, afterEscapeCancel, afterRetry };
   });
 
-  assert.equal(result.cancelVisibleDuringRun, true);
-  assert.equal(result.createDisabledDuringRun, true);
-  assert.equal(result.afterButtonCancel.aborted, true);
-  assert.match(result.afterButtonCancel.status, /중단했어요/);
-  assert.equal(result.afterButtonCancel.cancelHidden, true);
-  assert.equal(result.afterButtonCancel.createEnabled, true);
-  assert.equal(result.afterButtonCancel.focusedCreate, true);
-  assert.equal(result.afterEscapeCancel.prevented, true);
-  assert.equal(result.afterEscapeCancel.dialogOpen, true);
-  assert.equal(result.afterEscapeCancel.aborted, true);
-  assert.match(result.afterEscapeCancel.status, /중단했어요/);
-  assert.equal(result.afterEscapeCancel.cancelHidden, true);
-  assert.equal(result.afterEscapeCancel.createEnabled, true);
-  assert.equal(result.afterRetry.readyVisible, true);
-  assert.equal(result.afterRetry.filename, 'retry-backup.zip');
-  assert.match(result.afterRetry.status, /준비했어요/);
+  const dialog = page.locator('dialog[open]');
+  const createButton = dialog.locator('[data-create-backup]');
+  const cancelButton = dialog.locator('[data-backup-cancel]');
+  const status = dialog.locator('.inline-message');
+  const ready = dialog.locator('.export-ready');
+
+  await createButton.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('dialog[open] [data-backup-cancel]');
+    const create = document.querySelector('dialog[open] [data-create-backup]');
+    return el && !el.hidden && !el.disabled && create?.disabled;
+  });
+  await cancelButton.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('dialog[open] .inline-message');
+    const cancel = document.querySelector('dialog[open] [data-backup-cancel]');
+    const create = document.querySelector('dialog[open] [data-create-backup]');
+    return /중단했어요/.test(el?.textContent ?? '') && cancel?.hidden && !create?.disabled;
+  });
+  const afterButtonCancel = await page.evaluate(() => ({
+    status: document.querySelector('dialog[open] .inline-message').textContent,
+    aborted: window.__backupSignals[0].aborted,
+    cancelHidden: document.querySelector('dialog[open] [data-backup-cancel]').hidden,
+    createEnabled: !document.querySelector('dialog[open] [data-create-backup]').disabled,
+    focusedCreate: document.activeElement === document.querySelector('dialog[open] [data-create-backup]'),
+  }));
+
+  await createButton.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('dialog[open] [data-backup-cancel]');
+    const create = document.querySelector('dialog[open] [data-create-backup]');
+    return window.__backupSignals.length === 2 && el && !el.hidden && !el.disabled && create?.disabled;
+  });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('dialog[open] .inline-message');
+    const cancel = document.querySelector('dialog[open] [data-backup-cancel]');
+    const create = document.querySelector('dialog[open] [data-create-backup]');
+    return /중단했어요/.test(el?.textContent ?? '') && cancel?.hidden && !create?.disabled;
+  });
+  const afterEscapeCancel = await page.evaluate(() => ({
+    dialogOpen: Boolean(document.querySelector('dialog[open]')),
+    status: document.querySelector('dialog[open] .inline-message').textContent,
+    aborted: window.__backupSignals[1].aborted,
+    cancelHidden: document.querySelector('dialog[open] [data-backup-cancel]').hidden,
+    createEnabled: !document.querySelector('dialog[open] [data-create-backup]').disabled,
+    focusedCreate: document.activeElement === document.querySelector('dialog[open] [data-create-backup]'),
+  }));
+
+  await createButton.click();
+  await page.waitForFunction(() => {
+    const readyEl = document.querySelector('dialog[open] .export-ready');
+    return readyEl && !readyEl.hidden;
+  });
+  const afterRetry = {
+    readyVisible: await ready.isVisible(),
+    filename: await ready.locator('.filename').textContent(),
+    status: await status.textContent(),
+  };
+
+  await page.evaluate(() => document.querySelector('dialog[open]')?.close());
+
+  assert.equal(afterButtonCancel.aborted, true);
+  assert.match(afterButtonCancel.status, /중단했어요/);
+  assert.equal(afterButtonCancel.cancelHidden, true);
+  assert.equal(afterButtonCancel.createEnabled, true);
+  assert.equal(afterButtonCancel.focusedCreate, true);
+  assert.equal(afterEscapeCancel.dialogOpen, true);
+  assert.equal(afterEscapeCancel.aborted, true);
+  assert.match(afterEscapeCancel.status, /중단했어요/);
+  assert.equal(afterEscapeCancel.cancelHidden, true);
+  assert.equal(afterEscapeCancel.createEnabled, true);
+  assert.equal(afterEscapeCancel.focusedCreate, true);
+  assert.equal(afterRetry.readyVisible, true);
+  assert.equal(afterRetry.filename, 'retry-backup.zip');
+  assert.match(afterRetry.status, /준비했어요/);
 });
