@@ -3,6 +3,7 @@ import { persistRequestMessage, readStorageStatus, requestPersistentStorage, sum
 import { storagePanel } from '../views.js';
 
 const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
+const SW_CONTROLLER_CHANGE_TIMEOUT_MS = 6000;
 
 function diagnosticRevision(value) {
   return typeof value === 'string' && /^[a-f0-9]{16}$/.test(value) ? value : undefined;
@@ -19,9 +20,16 @@ export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
   let storageMessage = '';
   let swRegistration = null;
-  let applyingSwUpdate = false;
+  let applyingSwGeneration = null;
+  let swApplyTimer = null;
   let swSyncGeneration = 0;
   let swInstallAttempt = null;
+
+  function clearSwApplyTimer() {
+    if (swApplyTimer === null) return;
+    clearTimeout(swApplyTimer);
+    swApplyTimer = null;
+  }
 
   function updatePanel(focusMessage = false) {
     const panel = app.querySelector('[data-storage-panel]');
@@ -334,10 +342,25 @@ export function createStorageUI({ app, getNavigation }) {
     let reply = verification;
     let applyAttempted = false;
     if (verification?.complete && sameWaiting) {
-      applyingSwUpdate = true;
+      clearSwApplyTimer();
+      applyingSwGeneration = generation;
       reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
-      if (reply?.complete) return;
-      applyingSwUpdate = false;
+      if (reply?.complete) {
+        if (applyingSwGeneration !== generation) return;
+        swApplyTimer = setTimeout(() => {
+          if (applyingSwGeneration !== generation) return;
+          swApplyTimer = null;
+          applyingSwGeneration = null;
+          storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
+          updatePanel(true);
+          if (swRegistration) void syncSwState(swRegistration);
+        }, SW_CONTROLLER_CHANGE_TIMEOUT_MS);
+        return;
+      }
+      if (applyingSwGeneration === generation) {
+        clearSwApplyTimer();
+        applyingSwGeneration = null;
+      }
       if (generation !== swSyncGeneration) return;
       applyAttempted = true;
     }
@@ -383,7 +406,9 @@ export function createStorageUI({ app, getNavigation }) {
     navigator.serviceWorker.startMessages?.();
     let hadSwController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (applyingSwUpdate) {
+      if (applyingSwGeneration !== null) {
+        clearSwApplyTimer();
+        applyingSwGeneration = null;
         window.location.reload();
         return;
       }
