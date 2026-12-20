@@ -27,6 +27,22 @@ function isAllowedRequestUrl(url, origin) {
   }
 }
 
+function isSameUrlInterruption(error, url) {
+  return error instanceof Error
+    && error.message.includes(`Navigation to "${url}" is interrupted by another navigation to "${url}"`);
+}
+
+async function gotoCompatPage(page, url) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await page.goto(url, { waitUntil: 'domcontentloaded' });
+    } catch (error) {
+      if (attempt === 1 || !isSameUrlInterruption(error, url)) throw error;
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+    }
+  }
+}
+
 async function runCompat(t, engineName, engine) {
   if (!existsSync(join(distRoot, 'index.html'))) {
     throw new Error('빌드된 dist가 없습니다. 먼저 npm run build를 실행하세요.');
@@ -77,7 +93,7 @@ async function runCompat(t, engineName, engine) {
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
 
-  let response = await page.goto(base);
+  let response = await gotoCompatPage(page, base);
   assert.equal(response.status(), 200);
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
   await page.waitForFunction(() => Boolean(navigator.serviceWorker?.controller), null, { timeout: 20_000 });
@@ -120,7 +136,7 @@ async function runCompat(t, engineName, engine) {
   assert.equal(await page.locator('.page-row').count(), 1);
 
   const offlinePage = await context.newPage();
-  response = await offlinePage.goto(base);
+  response = await gotoCompatPage(offlinePage, base);
   assert.equal(response.status(), 200);
   await offlinePage.getByRole('heading', { name: '내 보관함' }).waitFor();
   await offlinePage.getByRole('button', { name: /compat/ }).waitFor();
@@ -133,6 +149,62 @@ async function runCompat(t, engineName, engine) {
 test('required compat engines fail closed when the executable is missing', () => {
   assert.equal(typeof missingCompatEngine('Firefox', false), 'string');
   assert.throws(() => missingCompatEngine('WebKit', true), /CI에서는 엔진이 없으면/);
+});
+
+test('compat navigation retries only once on same-URL interruption', async () => {
+  const url = 'http://127.0.0.1:6667/app/';
+  const interrupted = new Error(`page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`);
+  const okResponse = { status: () => 200 };
+  let calls = 0;
+  let waited = 0;
+  const page = {
+    async goto(target, options) {
+      assert.equal(target, url);
+      assert.equal(options.waitUntil, 'domcontentloaded');
+      calls += 1;
+      if (calls === 1) throw interrupted;
+      return okResponse;
+    },
+    async waitForLoadState(state) {
+      assert.equal(state, 'domcontentloaded');
+      waited += 1;
+    },
+  };
+  const response = await gotoCompatPage(page, url);
+  assert.equal(response, okResponse);
+  assert.equal(calls, 2);
+  assert.equal(waited, 1);
+
+  const differentUrlPage = {
+    async goto() {
+      throw new Error(`page.goto: Navigation to "${url}" is interrupted by another navigation to "http://127.0.0.1:6667/other/"`);
+    },
+    async waitForLoadState() {
+      assert.fail('should not wait for different-URL interruption');
+    },
+  };
+  await assert.rejects(() => gotoCompatPage(differentUrlPage, url), /other/);
+});
+
+test('compat navigation fails after two same-URL interruptions', async () => {
+  const url = 'http://127.0.0.1:6667/app/';
+  const interrupted = new Error(`page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`);
+  let calls = 0;
+  let waited = 0;
+  const page = {
+    async goto() {
+      calls += 1;
+      throw interrupted;
+    },
+    async waitForLoadState(state) {
+      assert.equal(state, 'domcontentloaded');
+      waited += 1;
+    },
+  };
+
+  await assert.rejects(() => gotoCompatPage(page, url), (error) => error === interrupted);
+  assert.equal(calls, 2);
+  assert.equal(waited, 1);
 });
 
 test('firefox: subpath start, photo import, reopen and offline start', { timeout: 90_000 }, async (t) => {
