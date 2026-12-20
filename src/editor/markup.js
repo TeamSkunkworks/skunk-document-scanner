@@ -44,11 +44,15 @@ export function editorMarkup({ book, settings, side }) {
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
-        <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
+        <div class="edit-pair">
+          <button type="button" class="button secondary" data-rotate-left>왼쪽으로 회전</button>
+          <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
+        </div>
         <div class="edit-pair">
           <button type="button" class="button secondary" data-detect>${icon('scan')}자동 테두리</button>
           <button type="button" class="button quiet" data-full>전체 사진</button>
         </div>
+        <button type="button" class="button quiet" data-reset disabled>원래대로 되돌리기</button>
         <div class="crop-controls" data-crop-controls>
           <div class="corner-picker" role="group" aria-label="조절할 모서리 선택">
             ${cornerNames.map((name, index) => `<button type="button" class="button quiet" data-select-corner="${index}" aria-pressed="${index === 0}">${name}</button>`).join('')}

@@ -107,6 +107,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const keepEditingButton = dialog.querySelector('[data-keep-editing]');
   const discardChangesButton = dialog.querySelector('[data-discard-changes]');
   const saveButton = dialog.querySelector('[data-save]');
+  const resetButton = dialog.querySelector('[data-reset]');
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
@@ -381,8 +382,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       } catch {
       }
     }
-    if (hasChanges()) window.addEventListener('beforeunload', warnBeforeUnload);
+    const dirty = hasChanges();
+    if (dirty) window.addEventListener('beforeunload', warnBeforeUnload);
     else window.removeEventListener('beforeunload', warnBeforeUnload);
+    if (resetButton) resetButton.disabled = !dirty;
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
@@ -491,10 +494,30 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
         return;
       }
       applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);
+    } else if (button.hasAttribute('data-rotate-left')) {
+      upgradeLegacyErasures();
+      settings.turns = ((settings.turns ?? 0) + 3) % 4;
+      showTab('result');
     } else if (button.hasAttribute('data-rotate')) {
       upgradeLegacyErasures();
       settings.turns = (settings.turns + 1) % 4;
       showTab('result');
+    } else if (button === resetButton) {
+      if (!hasChanges()) return;
+      restoreSettingsSnapshot(structuredClone(initialSettings));
+      activeSide = side;
+      autoSplit = undefined;
+      bookDraft = undefined;
+      legacyChecked = false;
+      const filterSelect = dialog.querySelector('#scan-filter');
+      if (filterSelect) filterSelect.value = settings.filter;
+      if (straightenInput) straightenInput.checked = Boolean(settings.straighten);
+      restoreModeRadio();
+      syncMode();
+      const sideSelect = dialog.querySelector('[data-side]');
+      if (sideSelect) sideSelect.value = String(activeSide);
+      refresh();
+      announce('보정 설정을 처음 상태로 되돌렸어요.');
     } else if (button.hasAttribute('data-spread-rotate')) {
       if (!cornersAreValid()) {
         guideToFixCorners();
