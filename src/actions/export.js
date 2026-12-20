@@ -189,13 +189,7 @@ export function formatPdfImageOnlyNotice(textReport) {
   return '이미지 전용 PDF로 만들었어요.';
 }
 
-export function resolveExportFilename(generatedFilename, customName = '') {
-  const trimmed = String(customName ?? '').trim();
-  if (!trimmed) return generatedFilename;
-  const dotIndex = generatedFilename.lastIndexOf('.');
-  const extension = dotIndex >= 0 ? generatedFilename.slice(dotIndex) : '';
-  return `${safeName(trimmed)}${extension}`;
-}
+export { resolveExportFilename } from '../filename.js';
 
 export function openExport(doc, currentPage = null) {
   const totalPages = doc.pages.length;
@@ -370,7 +364,7 @@ export function openExport(doc, currentPage = null) {
       radio.disabled = busy || (totalPages === 0 && radio.value !== 'all');
     }
     if (rangeInput) rangeInput.disabled = busy;
-    if (filenameInput) filenameInput.disabled = busy;
+    filenameInput.disabled = busy;
     for (const button of quickSelectButtons) button.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
@@ -610,16 +604,15 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf });
+      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf, customFilename: filenameInput.value });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
-      const finalFilename = resolveExportFilename(filename, filenameInput?.value ?? '');
       url = URL.createObjectURL(blob);
-      file = prepareShareFile(blob, finalFilename);
+      file = prepareShareFile(blob, filename);
       const canShare = Boolean(file && navigator.canShare?.({ files: [file] }));
       anchor.href = url;
-      anchor.download = finalFilename;
-      ready.querySelector('.filename').textContent = finalFilename;
+      anchor.download = filename;
+      ready.querySelector('.filename').textContent = filename;
       fileSize.textContent = `파일 크기: ${formatStorageBytes(blob.size)}`;
       share.hidden = !canShare;
       ready.hidden = false;

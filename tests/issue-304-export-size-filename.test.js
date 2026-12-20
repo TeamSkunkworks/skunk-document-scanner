@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { resolveExportFilename } from '../src/actions/export.js';
-import { safeName } from '../src/filename.js';
+import { unzipSync } from 'fflate';
+import { resolveExportBasename, resolveExportFilename, safeName } from '../src/filename.js';
 import { formatStorageBytes } from '../src/storage.js';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
@@ -97,12 +97,24 @@ test('resolveExportFilename sanitizes custom names and falls back on blank input
   assert.equal(resolveExportFilename('계약서.pdf', 'CON'), '_CON.pdf');
   assert.equal(resolveExportFilename('계약서.jpg', 'lpt1'), '_lpt1.jpg');
   assert.equal(resolveExportFilename('계약서.pdf', '   .   '), '스캔 문서.pdf');
+  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf'), '보고서.pdf');
+  assert.equal(resolveExportFilename('계약서.pdf', '보고서.PDF'), '보고서.pdf');
+  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf.pdf'), '보고서.pdf');
+  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf.'), '보고서.pdf');
+  assert.equal(resolveExportFilename('계약서.pdf', 'CON.pdf'), '_CON.pdf');
+  assert.equal(resolveExportFilename('계약서.txt', '보고서.pdf'), '보고서.pdf.txt');
+  assert.equal(resolveExportFilename(`${safeName('...')}.txt`, ''), '스캔 문서.txt');
+  assert.equal(resolveExportBasename('보고서.pdf', '.pdf'), '보고서');
+  assert.equal(resolveExportBasename('보고서.PDF', '.pdf'), '보고서');
+  assert.equal(resolveExportBasename('', '.pdf'), '');
+  assert.equal(resolveExportBasename('   ', '.pdf'), '');
 
   const longInput = '가'.repeat(120);
   const longResult = resolveExportFilename('계약서.pdf', longInput);
   assert.ok(longResult.endsWith('.pdf'));
   assert.ok(encoder.encode(longResult).length <= 255);
   assert.equal(longResult, `${safeName(longInput)}.pdf`);
+  assert.equal(resolveExportFilename('계약서.pdf', `${longInput}.pdf`), longResult);
 });
 
 test('export dialog shows file size and applies optional sanitized custom filename', { timeout: 60_000 }, async (t) => {
@@ -175,6 +187,59 @@ test('export dialog shows file size and applies optional sanitized custom filena
   await ready.waitFor({ state: 'visible' });
   assert.equal(await readyFilename.textContent(), '계약서.txt');
   assert.equal(await downloadLink.getAttribute('download'), '계약서.txt');
+
+  await filenameInput.fill('보고서.txt');
+  await ready.waitFor({ state: 'hidden' });
+  await dialog.locator('[data-format="txt"]').click();
+  await ready.waitFor({ state: 'visible' });
+  assert.equal(await readyFilename.textContent(), '보고서.txt');
+  assert.equal(await downloadLink.getAttribute('download'), '보고서.txt');
+
+  await filenameInput.fill('보고서.TXT');
+  await ready.waitFor({ state: 'hidden' });
+  await dialog.locator('[data-format="txt"]').click();
+  await ready.waitFor({ state: 'visible' });
+  assert.equal(await readyFilename.textContent(), '보고서.txt');
+  assert.equal(await downloadLink.getAttribute('download'), '보고서.txt');
+});
+
+test('export dialog applies custom filename to JPG ZIP entry names', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startBuiltApp(t);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(10_000);
+  await page.addInitScript(() => {
+    delete Navigator.prototype.serviceWorker;
+  });
+  await page.goto(origin);
+  await page.locator('.hero').waitFor();
+
+  await seedDocument(page, {
+    id: 'doc-304-zip',
+    title: '계약서',
+    texts: [null, null],
+  });
+  await page.reload();
+  await page.getByText('계약서', { exact: true }).click();
+  await page.getByRole('heading', { name: '계약서' }).waitFor();
+
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '내보내기' });
+  await dialog.waitFor();
+
+  await dialog.getByLabel('파일명 (선택 사항, 확장자 제외)').fill('서명페이지.zip');
+  await dialog.locator('[data-format="jpg"]').click();
+
+  const ready = dialog.locator('.export-ready');
+  await ready.waitFor({ state: 'visible' });
+  assert.equal(await ready.locator('.filename').textContent(), '서명페이지.zip');
+  const downloadLink = ready.locator('a[download]');
+  assert.equal(await downloadLink.getAttribute('download'), '서명페이지.zip');
+
+  const bytes = await downloadLink.evaluate(async (anchor) => {
+    const response = await fetch(anchor.href);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  });
+  assert.deepEqual(Object.keys(unzipSync(Uint8Array.from(bytes))), ['서명페이지-001.jpg', '서명페이지-002.jpg']);
 });
 
 test('backup dialog shows formatted file size alongside filename', { timeout: 60_000 }, async (t) => {
