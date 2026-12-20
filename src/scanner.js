@@ -5,6 +5,10 @@ export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안�
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
 
+const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
+const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
+const SHA256_YIELD_INTERVAL_MS = 16;
+
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
   return {
@@ -27,6 +31,10 @@ function rotr(value, bits) {
   return (value >>> bits) | (value << (32 - bits));
 }
 
+function sha256Clock() {
+  return typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now();
+}
+
 function createSha256Hasher() {
   const h = new Uint32Array([
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
@@ -36,7 +44,8 @@ function createSha256Hasher() {
   const leftover = new Uint8Array(64);
   let leftoverLength = 0;
   let totalLength = 0;
-  let sinceYield = 0;
+  let sinceYieldCheck = 0;
+  let lastYieldAt = sha256Clock();
 
   function processBlock(bytes, start) {
     const view = new DataView(bytes.buffer, bytes.byteOffset + start, 64);
@@ -90,10 +99,13 @@ function createSha256Hasher() {
     while (offset + 64 <= bytes.length) {
       processBlock(bytes, offset);
       offset += 64;
-      sinceYield += 64;
-      if (sinceYield >= 65536) {
-        sinceYield = 0;
-        await new Promise((resolve) => setTimeout(resolve, 0));
+      sinceYieldCheck += 64;
+      if (sinceYieldCheck >= SHA256_YIELD_CHECK_BYTES) {
+        sinceYieldCheck = 0;
+        if (sha256Clock() - lastYieldAt >= SHA256_YIELD_INTERVAL_MS) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          lastYieldAt = sha256Clock();
+        }
       }
     }
     if (offset < bytes.length) {
@@ -152,27 +164,51 @@ async function sha256StreamHex(file) {
   return hasher.digestHex();
 }
 
+async function sha256NativeHex(buffer) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function sha256Hex(buffer) {
   if (globalThis.crypto?.subtle?.digest) {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    return sha256NativeHex(buffer);
   }
   return sha256FallbackHex(buffer);
 }
 
+function canUseNativeSha256(file) {
+  return Boolean(
+    globalThis.crypto?.subtle?.digest
+    && Number.isFinite(file?.size)
+    && file.size >= 0
+    && file.size <= NATIVE_SHA256_MAX_BYTES
+    && typeof file.arrayBuffer === 'function'
+  );
+}
+
 export async function importFileFingerprint(file) {
+  let readError;
+  if (canUseNativeSha256(file)) {
+    let buffer;
+    try {
+      buffer = await file.arrayBuffer();
+      return `sha256:${file.name}:${await sha256NativeHex(buffer)}`;
+    } catch (error) {
+      if (buffer !== undefined) {
+        return `sha256:${file.name}:${await sha256FallbackHex(buffer)}`;
+      }
+      readError = error;
+    }
+  }
   if (typeof file?.stream === 'function') {
     try {
       return `sha256:${file.name}:${await sha256StreamHex(file)}`;
     } catch {
     }
   }
-  let buffer = await file.arrayBuffer();
-  try {
-    return `sha256:${file.name}:${await sha256Hex(buffer)}`;
-  } finally {
-    buffer = null;
-  }
+  if (readError) throw readError;
+  const buffer = await file.arrayBuffer();
+  return `sha256:${file.name}:${await sha256Hex(buffer)}`;
 }
 
 export async function importFileHeaderOversized(file) {

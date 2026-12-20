@@ -156,15 +156,22 @@ test('unparseable and truncated headers fall through to the existing path', asyn
   assert.equal(await importFileFingerprint(noSlice), expectedFingerprint(noSlice, Uint8Array.from([1, 2, 3])));
 });
 
-test('streamed fingerprint keeps the stored format without a full read', async () => {
+test('fingerprint uses native SHA-256 for normal files and streams without a full read past the limit', async () => {
   const bytes = new Uint8Array(70000);
   for (let i = 0; i < bytes.length; i += 1) bytes[i] = (i * 31 + 7) & 0xff;
-  const streamed = trackedFile('same.png', bytes, 'application/octet-stream');
+  const normal = trackedFile('same.png', bytes, 'application/octet-stream');
+  const oversized = {
+    ...trackedFile('same.png', bytes, 'application/octet-stream'),
+    size: 32 * 1024 * 1024 + 1,
+  };
   const buffered = { name: 'same.png', size: bytes.length, lastModified: 2000, arrayBuffer: async () => bytes.buffer.slice(0) };
-  const expected = expectedFingerprint(streamed, bytes);
-  assert.equal(await importFileFingerprint(streamed), expected);
-  assert.equal(streamed.fullReads, 0);
-  assert.ok(streamed.streamCalls >= 1);
+  const expected = expectedFingerprint(normal, bytes);
+  assert.equal(await importFileFingerprint(normal), expected);
+  assert.equal(normal.fullReads, 1);
+  assert.equal(normal.streamCalls, 0);
+  assert.equal(await importFileFingerprint(oversized), expected);
+  assert.equal(oversized.fullReads, 0);
+  assert.ok(oversized.streamCalls >= 1);
   assert.equal(await importFileFingerprint(buffered), expected);
 });
 
