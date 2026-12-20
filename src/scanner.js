@@ -342,6 +342,20 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let discardConfirmed = false;
   let focusBeforeDiscard = null;
 
+  function warnBeforeUnload(event) {
+    if (!dialog.open || ended) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function syncBeforeUnload() {
+    if (dialog.open && !ended && (pendingRetry.length > 0 || importInProgress)) {
+      window.addEventListener('beforeunload', warnBeforeUnload);
+    } else {
+      window.removeEventListener('beforeunload', warnBeforeUnload);
+    }
+  }
+
   const dialog = openDialog('scanner-dialog', `
     ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
     <div class="scanner-body">
@@ -388,6 +402,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    window.removeEventListener('beforeunload', warnBeforeUnload);
     window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
     for (const selected of pendingFileSelections) {
@@ -453,6 +468,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (pendingRetry.length) retryButton.textContent = `실패한 사진 다시 저장 (${pendingRetry.length}장)`;
     if (confirmingDiscard && !pendingRetry.length) setDiscardPrompt(false);
     else if (confirmingDiscard) discardText.textContent = describeUnsavedCaptures(pendingRetry.length);
+    syncBeforeUnload();
   };
   const updateCancelledButton = () => {
     resumeCancelled.hidden = !cancelledFiles.length;
@@ -852,6 +868,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     const previousFocus = dialog.contains(document.activeElement) ? document.activeElement : null;
     lock(true);
     importInProgress = true;
+    syncBeforeUnload();
     importCancelRequested = false;
     cancelImport.hidden = false;
     cancelImport.disabled = false;
@@ -970,6 +987,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       const cancelWasFocused = document.activeElement === cancelImport;
       const cancelRequested = importCancelRequested;
       importInProgress = false;
+      syncBeforeUnload();
       cancelImport.hidden = true;
       cancelImport.disabled = false;
       cancelImport.textContent = '남은 파일 중단';
@@ -1153,6 +1171,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     discardConfirmed = true;
     confirmingDiscard = false;
     focusBeforeDiscard = null;
+    window.removeEventListener('beforeunload', warnBeforeUnload);
     requestDialogClose(dialog);
   });
   done.addEventListener('click', () => requestDialogClose(dialog));
