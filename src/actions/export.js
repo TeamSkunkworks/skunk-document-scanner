@@ -192,6 +192,11 @@ export function openExport(doc, currentPage = null) {
   const rawCurrentIndex = currentPage ? doc.pages.findIndex((item) => item.id === currentPage.id) : 0;
   const currentIndex = rawCurrentIndex >= 0 ? rawCurrentIndex : 0;
   let selectedIndices = doc.pages.map((_, index) => index);
+  const ocrIndices = doc.pages.reduce((list, page, index) => {
+    if (page?.ocr?.text?.trim()) list.push(index);
+    return list;
+  }, []);
+  const hasPartialOcr = ocrIndices.length > 0 && ocrIndices.length < totalPages;
   const summary = describeExportFormats(doc, selectedIndices);
   const selectionSummary = summarizeExportSelection(doc, selectedIndices);
   const pageCheckboxes = doc.pages.map((_, index) => `
@@ -220,6 +225,11 @@ export function openExport(doc, currentPage = null) {
           </label>
         </div>
         <div class="export-custom-panel" hidden>
+          <div class="actions-row" role="group" aria-label="빠른 페이지 선택">
+            <button type="button" class="button secondary" data-export-select="all">전체 선택</button>
+            <button type="button" class="button secondary" data-export-select="none">선택 해제</button>
+            ${hasPartialOcr ? '<button type="button" class="button secondary" data-export-select="ocr">텍스트 있는 페이지만</button>' : ''}
+          </div>
           <label class="export-range-field">
             <span>페이지 번호 또는 범위</span>
             <input type="text" data-export-range value="${totalPages ? `1-${totalPages}` : ''}" placeholder="예: 1, 3-5" aria-label="내보낼 페이지 번호 또는 범위">
@@ -267,6 +277,7 @@ export function openExport(doc, currentPage = null) {
   const customPanel = dialog.querySelector('.export-custom-panel');
   const rangeInput = dialog.querySelector('[data-export-range]');
   const rangeError = dialog.querySelector('.export-range-error');
+  const quickSelectButtons = [...dialog.querySelectorAll('[data-export-select]')];
   const pageInputs = [...dialog.querySelectorAll('[data-export-page]')];
   const summaryOrder = dialog.querySelector('[data-summary-order] span');
   const summaryOcr = dialog.querySelector('[data-summary-ocr] span');
@@ -341,6 +352,7 @@ export function openExport(doc, currentPage = null) {
       radio.disabled = busy || (totalPages === 0 && radio.value !== 'all');
     }
     if (rangeInput) rangeInput.disabled = busy;
+    for (const button of quickSelectButtons) button.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
       const format = button.dataset.format;
@@ -390,6 +402,29 @@ export function openExport(doc, currentPage = null) {
     syncCheckboxesFromIndices();
     syncSelectionUi(parsed.error);
   });
+
+  for (const button of quickSelectButtons) {
+    button.addEventListener('click', () => {
+      clearReady();
+      const action = button.dataset.exportSelect;
+      let nextError = '';
+      if (action === 'all') {
+        selectedIndices = doc.pages.map((_, index) => index);
+        if (rangeInput) rangeInput.value = totalPages ? `1-${totalPages}` : '';
+        if (!selectedIndices.length) nextError = '내보낼 페이지를 1장 이상 선택해 주세요.';
+      } else if (action === 'none') {
+        selectedIndices = [];
+        if (rangeInput) rangeInput.value = '';
+        nextError = '내보낼 페이지를 1장 이상 선택해 주세요.';
+      } else if (action === 'ocr') {
+        selectedIndices = [...ocrIndices];
+        if (rangeInput) rangeInput.value = selectedIndices.map((index) => index + 1).join(', ');
+        if (!selectedIndices.length) nextError = '내보낼 페이지를 1장 이상 선택해 주세요.';
+      }
+      syncCheckboxesFromIndices();
+      syncSelectionUi(nextError);
+    });
+  }
 
   for (const input of pageInputs) {
     input.addEventListener('change', () => {
