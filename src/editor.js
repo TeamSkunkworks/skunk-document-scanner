@@ -107,6 +107,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const keepEditingButton = dialog.querySelector('[data-keep-editing]');
   const discardChangesButton = dialog.querySelector('[data-discard-changes]');
   const saveButton = dialog.querySelector('[data-save]');
+  const resetButton = dialog.querySelector('[data-reset]');
+  const filterSelect = dialog.querySelector('#scan-filter');
+  const sideSelect = dialog.querySelector('[data-side]');
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
@@ -179,6 +182,21 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   function restoreSettingsSnapshot(snapshot) {
     for (const key of Object.keys(settings)) delete settings[key];
     Object.assign(settings, snapshot);
+  }
+
+  function syncControlsFromSettings() {
+    filterSelect.value = settings.filter;
+    straightenInput.checked = Boolean(settings.straighten);
+    restoreModeRadio();
+    syncMode();
+    sideSelect.value = String(activeSide);
+    if (isBook() && settings.split != null) splitInput.valueAsNumber = settings.split * 100;
+  }
+
+  function rotateBy(delta) {
+    upgradeLegacyErasures();
+    settings.turns = (((settings.turns ?? 0) + delta) % 4 + 4) % 4;
+    showTab('result');
   }
 
   function guideToFixCorners(guidance = INVALID_CORNERS_GUIDANCE) {
@@ -381,8 +399,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       } catch {
       }
     }
-    if (hasChanges()) window.addEventListener('beforeunload', warnBeforeUnload);
+    const dirty = hasChanges();
+    if (dirty) window.addEventListener('beforeunload', warnBeforeUnload);
     else window.removeEventListener('beforeunload', warnBeforeUnload);
+    resetButton.disabled = !dirty;
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
@@ -390,7 +410,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     frame = requestAnimationFrame(() => {
       if (working || generation !== previewGeneration) return;
       try {
-        if (splitInput && isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
+        if (isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previews = renderEditedPages(650, activeSide);
           const oldCanvas = resultSheet.querySelector('canvas');
@@ -491,10 +511,21 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
         return;
       }
       applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);
+    } else if (button.hasAttribute('data-rotate-left')) {
+      rotateBy(-1);
     } else if (button.hasAttribute('data-rotate')) {
-      upgradeLegacyErasures();
-      settings.turns = (settings.turns + 1) % 4;
-      showTab('result');
+      rotateBy(1);
+    } else if (button === resetButton) {
+      if (!hasChanges()) return;
+      restoreSettingsSnapshot(structuredClone(initialSettings));
+      activeSide = side;
+      autoSplit = undefined;
+      bookDraft = undefined;
+      legacyChecked = false;
+      syncControlsFromSettings();
+      refresh();
+      announce('보정 설정을 처음 상태로 되돌렸어요.');
+      dialog.querySelector(`[data-tab="${tab}"]`).focus({ preventScroll: true });
     } else if (button.hasAttribute('data-spread-rotate')) {
       if (!cornersAreValid()) {
         guideToFixCorners();
