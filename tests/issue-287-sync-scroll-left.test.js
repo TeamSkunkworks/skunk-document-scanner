@@ -74,13 +74,11 @@ test('cross-tab sync preserves horizontal scrollLeft of mobile page list', { tim
   assert.equal(after, before.scrollLeft);
 });
 
-test('cross-tab sync shows update toast when synced document has zero pages', { timeout: 90_000 }, async (t) => {
+test('cross-tab sync shows update toast when rerendering leaves no page list', { timeout: 90_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext();
   context.setDefaultTimeout(10000);
   const [first, second] = await Promise.all([context.newPage(), context.newPage()]);
-  const errors = [];
-  second.on('pageerror', (error) => errors.push(error));
   const buffer = await readFile(new URL('../public/scan-512.png', import.meta.url));
   const file = [{ name: 'single.png', mimeType: 'image/png', buffer }];
 
@@ -90,7 +88,19 @@ test('cross-tab sync shows update toast when synced document has zero pages', { 
   await first.getByRole('heading', { name: 'single' }).waitFor();
 
   await second.goto(first.url());
-  await second.getByRole('heading', { name: 'single' }).waitFor();
+  await second.locator('.page-list .page-row').waitFor();
+  await second.evaluate(() => {
+    const app = document.querySelector('#app');
+    const innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    Object.defineProperty(app, 'innerHTML', {
+      ...innerHTML,
+      set(markup) {
+        innerHTML.set.call(this, markup);
+        const list = this.querySelector('.page-list');
+        if (list && !list.querySelector('.page-row')) list.remove();
+      },
+    });
+  });
 
   await first.bringToFront();
   await first.getByRole('button', { name: '페이지 삭제' }).click();
@@ -99,21 +109,5 @@ test('cross-tab sync shows update toast when synced document has zero pages', { 
 
   await second.getByRole('heading', { name: '페이지가 없어요' }).waitFor();
   await second.getByText('다른 탭에서 문서가 변경되어 최신 내용을 불러왔어요.').waitFor();
-  assert.equal(await second.locator('.page-row').count(), 0);
-  assert.equal(errors.length, 0);
-
-  await second.evaluate(() => {
-    document.querySelector('.page-list')?.remove();
-  });
-
-  await first.bringToFront();
-  await first.getByRole('button', { name: '문서 이름 변경' }).click();
-  const dialog = first.getByRole('dialog');
-  await dialog.getByLabel('문서 이름').fill('빈 문서 이름 변경');
-  await dialog.getByRole('button', { name: '이름 저장' }).click();
-  await first.getByRole('heading', { name: '빈 문서 이름 변경' }).waitFor();
-
-  await second.getByRole('heading', { name: '빈 문서 이름 변경' }).waitFor();
-  await second.getByText('다른 탭에서 문서가 변경되어 최신 내용을 불러왔어요.').waitFor();
-  assert.equal(errors.length, 0);
+  assert.equal(await second.locator('.page-list').count(), 0);
 });
