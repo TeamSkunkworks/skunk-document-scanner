@@ -858,16 +858,22 @@ async function editPage(doc, page, isCurrent) {
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-  const modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, originalMode === 'book' ? 'document' : 'book');
+  const targetMode = originalMode === 'book' ? 'document' : 'book';
+  let modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, targetMode);
   let preservedCount = 0;
   let modeChangeSaved = false;
   let preservedAsNew = false;
   let editorBase = doc;
+  function refreshModeChangePlan(baseDoc = editorBase) {
+    modeChangePlan = describeModeChange(baseDoc.pages, original.id, originalMode, targetMode);
+    return modeChangePlan;
+  }
   async function buildEdited(baseDoc, settings, renderSide) {
     if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {
       throw new Error('페이지가 삭제되어 적용할 수 없어요.');
     }
     if (settings.mode !== originalMode) {
+      const nextPlan = describeModeChange(baseDoc.pages, original.id, originalMode, settings.mode);
       const renders = [renderSide(0)];
       if (settings.mode === 'book') renders.push(renderSide(1));
       const rendered = await Promise.all(renders.map(async (canvas) => {
@@ -888,7 +894,12 @@ async function editPage(doc, page, isCurrent) {
         savedAt: Date.now(),
       });
       const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
-      return { nextDoc: { ...baseDoc, pages }, replacements };
+      return {
+        nextDoc: { ...baseDoc, pages },
+        replacements,
+        modeChangePlan: nextPlan,
+        nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
+      };
     }
     const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
     const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
@@ -920,8 +931,9 @@ async function editPage(doc, page, isCurrent) {
   }
   function noteBuilt(built) {
     if (built.replacements) {
+      modeChangePlan = built.modeChangePlan;
       pageId = built.replacements[0]?.id;
-      preservedCount = modeChangePlan.editedPageNumbers.length + (modeChangePlan.hasPreserved ? 1 : 0);
+      preservedCount = built.nextPreservedCount;
       modeChangeSaved = true;
     } else {
       preservedCount = built.nextPreservedCount;
@@ -929,6 +941,7 @@ async function editPage(doc, page, isCurrent) {
     }
   }
   await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
+    getModeChangePlan: () => modeChangePlan,
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
@@ -936,6 +949,7 @@ async function editPage(doc, page, isCurrent) {
     },
     async reload() {
       editorBase = await reloadDocument(doc.id);
+      refreshModeChangePlan(editorBase);
       return editorBase;
     },
     async saveAsNew(settings, renderSide) {
