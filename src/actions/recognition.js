@@ -458,6 +458,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     return busyOperation || Boolean(activeController);
   }
 
+  function syncBeforeUnload() {
+    const shouldWarnUnload = hasDraft() || Boolean(activeController) || hasUnappliedOcrResults(pendingSession);
+    if (dialog.open && shouldWarnUnload) window.addEventListener('beforeunload', warnBeforeUnload);
+    else window.removeEventListener('beforeunload', warnBeforeUnload);
+  }
+
   function sync() {
     const busy = operationBusy();
     setBusy(dialog, busy);
@@ -466,8 +472,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     cancelOcrButton.hidden = !running;
     cancelOcrButton.disabled = !running || activeController.signal.aborted;
     const dirty = hasDraft();
-    if (dialog.open && dirty) window.addEventListener('beforeunload', warnBeforeUnload);
-    else window.removeEventListener('beforeunload', warnBeforeUnload);
+    syncBeforeUnload();
     saveButton.disabled = busy || !dirty;
     discard.hidden = !dirty;
     copy.disabled = busy || !textarea.value.trim();
@@ -644,6 +649,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   function clearRecovery() {
     pendingSession = null;
     syncRecoveryPanel();
+    syncBeforeUnload();
   }
 
   function clearDiscardConfirm() {
