@@ -709,12 +709,19 @@ function newTitle(blob) {
   return filename || `스캔 ${dateFormat.format(Date.now())}`;
 }
 
-async function loadBackupEntry(docId) {
+function throwIfBackupAborted(signal) {
+  if (signal.aborted) throw new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
+}
+
+async function loadBackupEntry(docId, signal) {
+  throwIfBackupAborted(signal);
   const doc = await library.get(docId);
+  throwIfBackupAborted(signal);
   if (!doc) throw new Error('백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
   const sources = [];
   for (const sourceId of new Set(doc.pages.map((page) => page.sourceId))) {
     const source = await library.source(sourceId);
+    throwIfBackupAborted(signal);
     if (!source) throw new Error(`‘${doc.title}’의 원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.`);
     sources.push(source);
   }
@@ -725,8 +732,8 @@ function openDocumentBackup(doc) {
   openBackupDialog({
     heading: '문서 백업',
     description: `‘${doc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
-    async createBackup(onProgress) {
-      return createBackupBlob([await loadBackupEntry(doc.id)], { onProgress });
+    async createBackup(onProgress, { signal }) {
+      return createBackupBlob([await loadBackupEntry(doc.id, signal)], { onProgress, signal });
     },
   });
 }
@@ -735,10 +742,10 @@ function openLibraryBackup() {
   openBackupDialog({
     heading: '전체 백업',
     description: `보관함의 문서 ${summaries.size}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
-    async createBackup(onProgress) {
+    async createBackup(onProgress, { signal }) {
       const entries = [];
-      for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId));
-      return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress });
+      for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId, signal));
+      return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress, signal });
     },
   });
 }

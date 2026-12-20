@@ -264,6 +264,72 @@ test('parseBackupBlob stays compatible with legacy v1 backups that store manifes
   assert.deepEqual(new Uint8Array(await parsed.documents[0].doc.pages[0].image.arrayBuffer()), pageBytes);
 });
 
+test('app document and library backups stop reading after cancellation', { timeout: 60_000 }, async (t) => {
+  const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
+  await server.listen();
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await server.close();
+  });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await launchChromium();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  t.after(async () => { await context.close(); });
+  const page = await context.newPage();
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  const entry = makeEntry(null, null);
+  await page.evaluate(async (entry) => {
+    const { openLibrary } = await import('/src/store.js');
+    const library = await openLibrary();
+    entry.sources[0].blob = new Blob([new Uint8Array(2 * 1024 * 1024)], { type: 'image/png' });
+    entry.doc.pages[0].image = new Blob([new Uint8Array([1])], { type: 'image/jpeg' });
+    await library.restore([entry]);
+  }, entry);
+  await page.reload();
+  await page.getByRole('button', { name: /테스트 문서/ }).first().click();
+  await page.getByRole('heading', { name: '테스트 문서' }).waitFor();
+
+  for (const kind of ['document', 'library']) {
+    if (kind === 'library') {
+      await page.locator('.back-link').click();
+      await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+    }
+    await page.evaluate(() => {
+      const originalSlice = Blob.prototype.slice;
+      window.__backupReads = 0;
+      window.__restoreSlice = () => { Blob.prototype.slice = originalSlice; };
+      Blob.prototype.slice = function (...args) {
+        const part = originalSlice.apply(this, args);
+        if (part.size === 1024 * 1024) {
+          const read = part.arrayBuffer.bind(part);
+          part.arrayBuffer = async () => {
+            window.__backupReads += 1;
+            if (window.__backupReads === 1) {
+              await new Promise((resolve) => { window.__releaseBackupRead = resolve; });
+            }
+            return read();
+          };
+        }
+        return part;
+      };
+    });
+    await page.getByRole('button', { name: kind === 'document' ? '백업' : '전체 백업 만들기', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '백업 파일 만들기' }).click();
+    await page.waitForFunction(() => window.__backupReads === 1);
+    await dialog.getByRole('button', { name: '백업 만들기 중단' }).click();
+    await page.evaluate(() => window.__releaseBackupRead());
+    await dialog.locator('.inline-message').filter({ hasText: '중단했어요' }).waitFor();
+    assert.equal(await page.evaluate(() => window.__backupReads), 1);
+    assert.equal(await dialog.getByRole('button', { name: '백업 파일 만들기' }).isEnabled(), true);
+    await page.evaluate(() => window.__restoreSlice());
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+});
+
 test('openBackupDialog supports cancel button and Escape cancellation and retry', { timeout: 60_000 }, async (t) => {
   const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
   await server.listen();
