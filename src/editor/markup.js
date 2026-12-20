@@ -45,7 +45,7 @@ export function editorMarkup({ book, settings, side }) {
         <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
         <div class="edit-pair">
-          <button type="button" class="button secondary" data-rotate-left>왼쪽으로 회전</button>
+          <button type="button" class="button secondary" data-rotate-left>${icon('rotate-left')}왼쪽으로 회전</button>
           <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
         </div>
         <div class="edit-pair">

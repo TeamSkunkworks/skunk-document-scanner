@@ -170,6 +170,12 @@ test('issue #302: left rotation rotates counter-clockwise, cancels right rotatio
   const rotateRightButton = dialog.getByRole('button', { name: '오른쪽으로 회전' });
 
   assert.equal(await resetButton.isDisabled(), true);
+  assert.equal(await rotateLeftButton.locator('svg').count(), 1);
+  assert.equal(await rotateRightButton.locator('svg').count(), 1);
+  assert.notEqual(
+    await rotateLeftButton.locator('svg path').getAttribute('d'),
+    await rotateRightButton.locator('svg path').getAttribute('d'),
+  );
 
   const initialCanvas = await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기' }).click());
   const initialInfo = await canvasInfo(initialCanvas);
@@ -255,6 +261,7 @@ test('issue #302: reset button restores initial settings, clears dirty state, an
   const restoredInfo = await canvasInfo(restoredCanvas);
 
   assert.equal(await resetButton.isDisabled(), true);
+  assert.equal(await dialog.locator('[data-tab="result"]').evaluate((el) => document.activeElement === el), true);
   assert.equal(await filterSelect.inputValue(), initialFilter);
   assert.equal(await dialog.locator('input[name="edit-mode"][value="document"]').isChecked(), true);
   assert.equal(await dialog.locator('[data-book-controls]').isHidden(), true);
@@ -264,6 +271,55 @@ test('issue #302: reset button restores initial settings, clears dirty state, an
   assert.equal(restoredInfo.height, initialInfo.height);
   assert.equal(restoredInfo.dataUrl, initialInfo.dataUrl);
   assert.equal(await statusRegion.textContent(), '보정 설정을 처음 상태로 되돌렸어요.');
+  await assertBeforeUnload(page, false);
+
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+});
+
+test('issue #302: reset restores book-mode split, straighten, and side controls', async (t) => {
+  const { browser, origin } = await startApp(t);
+  const { book } = await createFixtures(browser);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await importDocument(page, book, { book: true });
+  await page.getByRole('heading', { name: 'book' }).waitFor();
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor({ state: 'visible' });
+
+  const splitInput = dialog.locator('[data-split]');
+  const straightenInput = dialog.locator('[data-straighten]');
+  const sideSelect = dialog.locator('[data-side]');
+  const resetButton = dialog.getByRole('button', { name: '원래대로 되돌리기' });
+
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기' }).click());
+  const initialSplit = await splitInput.evaluate((el) => el.valueAsNumber);
+  const initialStraighten = await straightenInput.isChecked();
+  const initialSide = await sideSelect.inputValue();
+
+  await waitForPreviewRender(page, () => sideSelect.selectOption(initialSide === '0' ? '1' : '0'));
+  await waitForPreviewRender(page, () => straightenInput.click());
+  await waitForPreviewRender(page, () => splitInput.evaluate((el) => {
+    el.valueAsNumber = 35;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }));
+
+  assert.equal(await resetButton.isDisabled(), false);
+  await waitForPreviewRender(page, () => resetButton.click());
+
+  assert.equal(await resetButton.isDisabled(), true);
+  assert.equal(await dialog.locator('[data-tab="result"]').evaluate((el) => document.activeElement === el), true);
+  assert.equal(await sideSelect.inputValue(), initialSide);
+  assert.equal(await straightenInput.isChecked(), initialStraighten);
+  const restoredSplit = await splitInput.evaluate((el) => el.valueAsNumber);
+  assert.ok(Math.abs(restoredSplit - initialSplit) < 0.01, `expected split ${initialSplit}, got ${restoredSplit}`);
   await assertBeforeUnload(page, false);
 
   await dialog.getByRole('button', { name: '닫기' }).click();
