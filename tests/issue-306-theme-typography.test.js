@@ -92,10 +92,10 @@ test('index.html and src/style.css declare dark mode, reduced motion, forced-col
 });
 
 async function measurePairs(page) {
-  return page.evaluate(() => {
+  await page.evaluate(() => {
     const host = document.createElement('div');
-    host.style.position = 'fixed';
-    host.style.left = '-9999px';
+    host.id = 'contrast-samples';
+    host.style.cssText = 'position: fixed; inset: 0; overflow: auto; z-index: 10; background: var(--page);';
     host.innerHTML = [
       '<div id="p-body" style="color: var(--ink); background: var(--page);">t</div>',
       '<div id="p-muted" style="color: var(--muted); background: var(--page);">t</div>',
@@ -103,12 +103,14 @@ async function measurePairs(page) {
       '<div id="p-subtle-page" style="color: var(--subtle); background: var(--page);">t</div>',
       '<div id="p-primary" class="button primary">t</div>',
       '<div id="p-secondary" class="button secondary">t</div>',
-      '<div id="p-danger" class="button danger">t</div>',
+      '<button id="p-danger" class="button danger">삭제</button>',
       '<div id="p-danger-ink" style="color: var(--danger-ink); background: var(--white);">t</div>',
       '<div id="p-danger-soft" style="color: var(--danger-ink); background: var(--danger-soft);">t</div>',
       '<div id="p-error" style="color: var(--error-text); background: var(--soft);">t</div>',
       '<div id="p-active-rail" class="rail-button active">t</div>',
-      '<div id="p-selected" style="color: var(--selected-ink); background: var(--mint);">t</div>',
+      '<label id="p-export" class="export-mode-option"><input type="radio" checked>전체</label>',
+      '<div class="corner-picker"><button id="p-corner" class="button secondary" aria-pressed="true">왼쪽 위</button></div>',
+      '<button id="p-drop" class="drop-zone over"><span id="p-drop-icon" class="drop-icon">+</span><strong>사진 선택</strong><span>여러 장을 가져올 수 있어요.</span></button>',
       '<div id="p-warning" style="color: var(--warning-ink); background: var(--warning-bg);">t</div>',
       '<div id="p-badge" class="local-badge">t</div>',
       '<div id="p-count" class="count">t</div>',
@@ -121,13 +123,19 @@ async function measurePairs(page) {
       '<div id="p-hero-detail" style="color: var(--hero-detail); background: var(--hero-sec-bg);">t</div>',
     ].join('');
     document.body.appendChild(host);
-    const results = [...host.children].map((el) => {
-      const style = getComputedStyle(el);
-      return { id: el.id, color: style.color, background: style.backgroundColor };
-    });
-    host.remove();
-    return results;
   });
+  const samples = page.locator('#contrast-samples');
+  const pairs = await samples.locator('[id]').evaluateAll((elements) => elements.map((el) => {
+    const style = getComputedStyle(el);
+    return { id: el.id, color: style.color, background: style.backgroundColor };
+  }));
+  const danger = page.locator('#p-danger');
+  await danger.hover();
+  pairs.push(await danger.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { id: 'p-danger-hover', color: style.color, background: style.backgroundColor };
+  }));
+  return pairs;
 }
 
 test('light and dark modes meet WCAG AA contrast ratios in Chromium', { timeout: 60_000 }, async (t) => {
@@ -150,6 +158,9 @@ test('light and dark modes meet WCAG AA contrast ratios in Chromium', { timeout:
         const fg = parseRgb(pair.color);
         const bg = parseRgb(pair.background);
         assert.ok(fg && bg, `${scheme} ${pair.id}: invalid rgb values ${pair.color} / ${pair.background}`);
+        if (scheme === 'dark' && ['p-drop', 'p-drop-icon', 'p-export', 'p-corner'].includes(pair.id)) {
+          assert.ok(relativeLuminance(bg) < 0.15, `${pair.id}: unexpectedly bright dark-mode background ${pair.background}`);
+        }
         const ratio = contrastRatio(fg, bg);
         assert.ok(
           ratio >= 4.5,
@@ -157,6 +168,13 @@ test('light and dark modes meet WCAG AA contrast ratios in Chromium', { timeout:
         );
       }
 
+      assert.notEqual(pairs.find(({ id }) => id === 'p-danger-hover').background, pairs.find(({ id }) => id === 'p-danger').background);
+      for (const [width, opacity] of [[500, 0.63], [390, 0.42]]) {
+        await page.setViewportSize({ width, height: 844 });
+        const actual = await page.locator('.hero-art').evaluate((el) => Number(getComputedStyle(el).opacity));
+        const expected = opacity * (scheme === 'dark' ? 0.35 : 1);
+        assert.ok(Math.abs(actual - expected) < 0.001, `${scheme} at ${width}px: expected opacity ${expected}, got ${actual}`);
+      }
       const themeMetaCount = await page.locator('meta[name="theme-color"][media]').count();
       assert.equal(themeMetaCount, 2, 'should include light and dark theme-color meta tags');
     } finally {
@@ -243,8 +261,19 @@ test('forced-colors mode renders app without breaking layout or interactive elem
     await page.goto(origin, { waitUntil: 'networkidle' });
     const isForced = await page.evaluate(() => matchMedia('(forced-colors: active)').matches);
     assert.equal(isForced, true);
-    const activeRailVisible = await page.locator('.rail-button.active').isVisible();
-    assert.equal(activeRailVisible, true);
+    const activeRail = page.locator('.rail-button.active');
+    assert.equal(await activeRail.isVisible(), true);
+    const outline = await activeRail.evaluate((el) => {
+      const probe = document.createElement('span');
+      probe.style.cssText = 'color: Highlight; forced-color-adjust: none;';
+      document.body.appendChild(probe);
+      const style = getComputedStyle(el);
+      const result = { color: style.outlineColor, width: style.outlineWidth, highlight: getComputedStyle(probe).color };
+      probe.remove();
+      return result;
+    });
+    assert.equal(outline.width, '2px');
+    assert.equal(outline.color, outline.highlight);
   } finally {
     await context.close();
   }
