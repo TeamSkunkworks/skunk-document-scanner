@@ -873,7 +873,6 @@ async function editPage(doc, page, isCurrent) {
       throw new Error('페이지가 삭제되어 적용할 수 없어요.');
     }
     if (settings.mode !== originalMode) {
-      const nextPlan = describeModeChange(baseDoc.pages, original.id, originalMode, settings.mode);
       const renders = [renderSide(0)];
       if (settings.mode === 'book') renders.push(renderSide(1));
       const rendered = await Promise.all(renders.map(async (canvas) => {
@@ -897,7 +896,6 @@ async function editPage(doc, page, isCurrent) {
       return {
         nextDoc: { ...baseDoc, pages },
         replacements,
-        modeChangePlan: nextPlan,
         nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
       };
     }
@@ -931,7 +929,6 @@ async function editPage(doc, page, isCurrent) {
   }
   function noteBuilt(built) {
     if (built.replacements) {
-      modeChangePlan = built.modeChangePlan;
       pageId = built.replacements[0]?.id;
       preservedCount = built.nextPreservedCount;
       modeChangeSaved = true;
@@ -940,7 +937,7 @@ async function editPage(doc, page, isCurrent) {
       modeChangeSaved = false;
     }
   }
-  await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
+  await openEditor({ source: original, side: page.side, isCurrent,
     getModeChangePlan: () => modeChangePlan,
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);

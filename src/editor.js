@@ -34,8 +34,8 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan, getModeChangePlan, reload, saveAsNew }) {
-  let activeModeChangePlan = modeChangePlan;
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, reload, saveAsNew }) {
+  const modeChangePlan = () => getModeChangePlan?.() ?? null;
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
     pixels.close?.();
@@ -163,7 +163,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function syncMode() {
-    syncModeUi({ dialog, settings, originalMode, modeChangePlan: activeModeChangePlan, bookControls, modeNote, modeConfirm, saveButton });
+    syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
   }
 
   const INVALID_CORNERS_GUIDANCE = '먼저 테두리 네 모서리가 서로 교차하지 않게 맞춰 주세요. 테두리를 고친 뒤 다시 시도해 주세요.';
@@ -261,7 +261,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     const modeMessage = nextMode === 'book'
       ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.'
       : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.';
-    const plan = planForMode(activeModeChangePlan, settings);
+    const plan = planForMode(modeChangePlan(), settings);
     announce(plan ? `${modeMessage} ${plan.summaryText}` : modeMessage);
   }
 
@@ -698,9 +698,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       controls.inert = false;
       setBusy(dialog, false);
     }
-    if (typeof getModeChangePlan === 'function') {
-      activeModeChangePlan = getModeChangePlan();
-    }
     clearConflict(false);
     syncMode();
     await performSave();
@@ -714,7 +711,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   saveButton.addEventListener('click', async () => {
     if (!hasChanges()) { dialog.close(); return; }
     if (modeChanged()) {
-      showModeConfirm({ modeConfirm, modeConfirmText, saveButton, modeCancelButton, plan: planForMode(activeModeChangePlan, settings) });
+      showModeConfirm({ modeConfirm, modeConfirmText, saveButton, modeCancelButton, plan: planForMode(modeChangePlan(), settings) });
       return;
     }
     await performSave();
