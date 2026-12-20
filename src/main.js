@@ -669,10 +669,16 @@ async function syncLibrary(change) {
           return;
         }
         dropLegacyOcrPages(latest.id);
-        const top = app.querySelector('.page-list')?.scrollTop;
+        const oldList = app.querySelector('.page-list');
+        const oldTop = oldList?.scrollTop ?? 0;
+        const oldLeft = oldList?.scrollLeft ?? 0;
         activeDoc = latest;
         render();
-        if (top != null) app.querySelector('.page-list').scrollTop = top;
+        const nextList = app.querySelector('.page-list');
+        if (nextList) {
+          nextList.scrollTop = oldTop;
+          nextList.scrollLeft = oldLeft;
+        }
         toast('다른 탭에서 문서가 변경되어 최신 내용을 불러왔어요.');
         return;
       }
