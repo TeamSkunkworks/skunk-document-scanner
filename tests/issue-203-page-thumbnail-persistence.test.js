@@ -235,6 +235,78 @@ async function startApp(t) {
   return { browser, origin };
 }
 
+test('thumbnail backfill pauses for documents and dialogs and resumes afterward', async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage();
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 32;
+    const image = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('skunk-scan', 3);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const tx = db.transaction(['documents', 'summaries'], 'readwrite');
+    tx.objectStore('documents').put({
+      id: 'pause-test', title: '일시 중지 테스트', createdAt: 1, updatedAt: 1, revision: 1,
+      pages: [
+        { id: 'p1', sourceId: 's1', width: 32, height: 32, image },
+        { id: 'p2', sourceId: 's2', width: 32, height: 32, image },
+      ],
+    });
+    tx.objectStore('summaries').put({
+      id: 'pause-test', title: '일시 중지 테스트', updatedAt: 1, pageCount: 2, cover: image, revision: 1,
+    });
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  });
+  await page.addInitScript(() => {
+    window.idleTasks = [];
+    window.requestIdleCallback = (callback, options) => {
+      window.idleTasks.push({ callback, timeout: options.timeout });
+    };
+    window.decodeCount = 0;
+    const decode = window.createImageBitmap;
+    window.createImageBitmap = (...args) => {
+      window.decodeCount += 1;
+      return decode(...args);
+    };
+  });
+  await page.reload();
+  await page.locator('.document-card[data-doc-id="pause-test"]').click();
+  await page.waitForSelector('.page-row[data-id="p1"]');
+  await page.evaluate(() => {
+    for (const task of window.idleTasks.filter((item) => item.timeout === 2000)) task.callback();
+    window.idleTasks = window.idleTasks.filter((item) => item.timeout !== 2000);
+  });
+  assert.equal(await page.evaluate(() => window.decodeCount), 0);
+
+  await page.getByRole('button', { name: '내보내기' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('heading', { name: '내보내기' }).waitFor();
+  await page.evaluate(() => {
+    for (const task of window.idleTasks.filter((item) => item.timeout === 1500)) task.callback();
+    window.idleTasks = window.idleTasks.filter((item) => item.timeout !== 1500);
+  });
+  assert.equal(await page.evaluate(() => window.decodeCount), 0);
+
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => window.idleTasks.some((item) => item.timeout === 1500));
+  await page.evaluate(() => {
+    for (const task of window.idleTasks.filter((item) => item.timeout === 1500)) task.callback();
+    window.idleTasks = window.idleTasks.filter((item) => item.timeout !== 1500);
+  });
+  await page.waitForFunction(() => window.decodeCount === 2);
+});
+
 test('opening a legacy document persists page thumbnails without bumping revision', async (t) => {
   const { browser, origin } = await startApp(t);
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

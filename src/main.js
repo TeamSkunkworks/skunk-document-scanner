@@ -43,8 +43,10 @@ const libraryUrls = new Map();
 const libraryCards = new Map();
 let libraryEmptyKey = '';
 let coverBackfillScheduled = false;
+let coverBackfillResume = false;
 let searchWarmupScheduled = false;
 let pageBackfillDoc = null;
+let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
 const legacyOcrPages = new Map();
@@ -192,11 +194,16 @@ function updateLibraryCardHits(card, doc) {
 }
 
 function scheduleCoverThumbnailBackfill() {
-  if (coverBackfillScheduled || !summaries) return;
+  if (!summaries || activeDoc || hasOpenDialog()) return;
+  if (coverBackfillScheduled) {
+    coverBackfillResume = true;
+    return;
+  }
   coverBackfillScheduled = true;
   scheduleIdle(async () => {
     try {
       for (const summary of [...summaries.values()]) {
+        if (activeDoc || hasOpenDialog()) break;
         if (summaries.get(summary.id) !== summary) continue;
         if (summary.coverThumbnail || !(summary.cover instanceof Blob)) continue;
         try {
@@ -224,20 +231,29 @@ function scheduleCoverThumbnailBackfill() {
       }
     } finally {
       coverBackfillScheduled = false;
+      if (coverBackfillResume) {
+        coverBackfillResume = false;
+        scheduleCoverThumbnailBackfill();
+      }
     }
   });
 }
 
 function schedulePageThumbnailBackfill(doc) {
-  if (!doc || pageBackfillDoc === doc) return;
+  if (!doc || activeDoc !== doc || hasOpenDialog()) return;
+  if (pageBackfillDoc === doc) {
+    pageBackfillResume = true;
+    return;
+  }
   if (!doc.pages?.some((page) => !page.thumbnail && page.image instanceof Blob)) return;
   pageBackfillDoc = doc;
+  pageBackfillResume = false;
   const revision = doc.revision ?? 0;
   scheduleIdle(async () => {
     const generated = new Map();
     try {
       for (const page of doc.pages) {
-        if (activeDoc !== doc) break;
+        if (activeDoc !== doc || hasOpenDialog()) break;
         if (page.thumbnail || !(page.image instanceof Blob)) continue;
         try {
           const thumbnail = await thumbnailFromBlob(page.image);
@@ -258,7 +274,13 @@ function schedulePageThumbnailBackfill(doc) {
         }
       }
     } finally {
-      if (pageBackfillDoc === doc) pageBackfillDoc = null;
+      if (pageBackfillDoc === doc) {
+        pageBackfillDoc = null;
+        if (pageBackfillResume) {
+          pageBackfillResume = false;
+          schedulePageThumbnailBackfill(doc);
+        }
+      }
     }
   }, 1500);
 }
@@ -435,6 +457,7 @@ function render(focusTarget) {
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
+    scheduleCoverThumbnailBackfill();
   }
   showLocal();
   if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
@@ -1229,7 +1252,10 @@ app.addEventListener('change', (event) => {
   }
 });
 new MutationObserver(() => {
-  if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+  if (hasOpenDialog()) return;
+  if (syncDeferred) void syncLibrary();
+  if (activeDoc) schedulePageThumbnailBackfill(activeDoc);
+  else scheduleCoverThumbnailBackfill();
 }).observe(document.body, { childList: true });
 window.addEventListener('focus', () => { void syncLibrary(); });
 document.addEventListener('visibilitychange', () => {
