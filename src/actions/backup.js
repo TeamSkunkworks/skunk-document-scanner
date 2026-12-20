@@ -5,6 +5,7 @@ const backupDateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium',
 
 export function openBackupDialog({ heading, description, createBackup }) {
   let url;
+  let activeBackupController = null;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader(heading)}
     <div class="action-body">
@@ -13,17 +14,46 @@ export function openBackupDialog({ heading, description, createBackup }) {
       <div class="actions-row"><button type="button" class="button primary" data-create-backup>${icon('download')}백업 파일 만들기</button></div>
       <p class="inline-message" role="status"></p>
       <p class="export-progress" aria-live="off"></p>
+      <button type="button" class="button secondary export-cancel" data-backup-cancel hidden>백업 만들기 중단</button>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a></div></div>
-    </div>`, () => { if (url) URL.revokeObjectURL(url); });
+    </div>`, () => {
+    if (activeBackupController && !activeBackupController.signal.aborted) {
+      activeBackupController.abort();
+    }
+    if (url) URL.revokeObjectURL(url);
+  });
   const createButton = dialog.querySelector('[data-create-backup]');
+  const cancelButton = dialog.querySelector('[data-backup-cancel]');
   const status = dialog.querySelector('.inline-message');
   const progress = dialog.querySelector('.export-progress');
   const ready = dialog.querySelector('.export-ready');
   const anchor = ready.querySelector('a');
+
+  function syncBackupCancelButton() {
+    const running = Boolean(activeBackupController);
+    cancelButton.hidden = !running;
+    cancelButton.disabled = !running || activeBackupController.signal.aborted;
+  }
+
+  function abortActiveBackup() {
+    if (!activeBackupController || activeBackupController.signal.aborted) return;
+    activeBackupController.abort();
+    cancelButton.disabled = true;
+    status.textContent = '백업 파일 만들기를 중단하는 중…';
+  }
+
+  cancelButton.addEventListener('click', abortActiveBackup);
+  dialog.addEventListener('cancel', (event) => {
+    if (!activeBackupController) return;
+    event.preventDefault();
+    abortActiveBackup();
+  });
+
   createButton.addEventListener('click', async () => {
     if (isBusy(dialog)) return;
-    const finishFocus = handoffDialogFocus(dialog, createButton);
     let focusTarget = createButton;
+    const controller = new AbortController();
+    activeBackupController = controller;
     if (url) {
       URL.revokeObjectURL(url);
       url = undefined;
@@ -33,13 +63,17 @@ export function openBackupDialog({ heading, description, createBackup }) {
     ready.hidden = true;
     setBusy(dialog, true);
     createButton.disabled = true;
+    syncBackupCancelButton();
+    cancelButton.focus({ preventScroll: true });
+    const finishFocus = handoffDialogFocus(dialog, cancelButton);
     status.textContent = '이 기기에서 백업 파일을 만드는 중…';
     progress.textContent = '';
     try {
       const result = await createBackup(({ completed, total }) => {
         if (dialog.open) progress.textContent = `${completed}/${total}개 파일`;
-      });
+      }, { signal: controller.signal });
       if (!dialog.open) return;
+      if (controller.signal.aborted) throw new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(result.blob);
       anchor.href = url;
       anchor.download = result.filename;
@@ -49,12 +83,18 @@ export function openBackupDialog({ heading, description, createBackup }) {
       focusTarget = anchor;
     } catch (error) {
       if (!dialog.open) return;
-      status.textContent = message(error, '백업 파일을 만들지 못했어요. 기존 문서는 그대로 있어요.');
+      if (error?.name === 'AbortError' || controller.signal.aborted) {
+        status.textContent = '백업 파일 만들기를 중단했어요. 다시 시도할 수 있어요.';
+      } else {
+        status.textContent = message(error, '백업 파일을 만들지 못했어요. 기존 문서는 그대로 있어요.');
+      }
     } finally {
+      activeBackupController = null;
       progress.textContent = '';
       setBusy(dialog, false);
       createButton.disabled = false;
       finishFocus?.(focusTarget);
+      syncBackupCancelButton();
     }
   });
 }

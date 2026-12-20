@@ -2,6 +2,7 @@ import { safeName } from './filename.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
 export const BACKUP_VERSION = 1;
+export const MAX_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 const CHUNK_BYTES = 1024 * 1024;
 const MAX_ZIP_ENTRIES = 0xffff;
@@ -41,6 +42,21 @@ function unsupportedVersionError() {
 
 function tooLargeError() {
   return backupError('too-large', '백업 파일이 너무 커요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.');
+}
+
+function manifestTooLargeError(creating = false) {
+  const text = creating
+    ? '백업 정보 파일(manifest.json)이 너무 커서 백업을 만들 수 없어요. 문서를 나누어 백업해 주세요. 기존 문서는 그대로 있어요.'
+    : '백업 정보 파일(manifest.json)이 너무 커서 복원할 수 없어요. 문서를 나누어 백업한 뒤 문서별로 복원해 주세요. 기존 문서는 그대로 있어요.';
+  return backupError('too-large', text);
+}
+
+function createAbortError() {
+  return new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw createAbortError();
 }
 
 function creationError() {
@@ -175,13 +191,14 @@ async function blobChecksum(blob) {
   return { size, crc32: formatCrc32(crc) };
 }
 
-async function prepareCreationDocuments(documents) {
+function prepareCreationDocuments(documents, signal) {
   if (!Array.isArray(documents) || documents.length === 0) {
     throw new Error('백업할 문서가 없어요. 먼저 사진을 추가해 주세요.');
   }
   const documentIds = new Set();
   const prepared = [];
   for (const [docIndex, entry] of documents.entries()) {
+    throwIfAborted(signal);
     const doc = entry?.doc;
     const sourcesInput = entry?.sources;
     if (!isPlainObject(doc) || !Array.isArray(sourcesInput)) throw creationError();
@@ -194,18 +211,18 @@ async function prepareCreationDocuments(documents) {
     const sourceById = new Map();
     const preparedSources = [];
     for (const [sourceIndex, source] of sourcesInput.entries()) {
+      throwIfAborted(signal);
       if (!isPlainObject(source) || !isSafeId(source.id)) throw creationError();
       if (sourceById.has(source.id)) throw creationError();
       if (!isBlobLike(source.blob)) throw missingOriginalError();
       const settings = validateSettings(cloneJsonValue(source.settings, creationError), creationError);
       const type = normalizeBlobType(source.blob);
-      const checksum = await blobChecksum(source.blob);
       const meta = {
         id: source.id,
         file: `documents/${docIndex}/sources/${sourceIndex}${extensionForType(type)}`,
         type,
-        size: checksum.size,
-        crc32: checksum.crc32,
+        size: source.blob.size,
+        crc32: '',
         settings,
       };
       const record = { meta, blob: source.blob };
@@ -215,6 +232,7 @@ async function prepareCreationDocuments(documents) {
     const pageIds = new Set();
     const preparedPages = [];
     for (const [pageIndex, page] of doc.pages.entries()) {
+      throwIfAborted(signal);
       if (!isPlainObject(page) || !isSafeId(page.id) || !isSafeId(page.sourceId)) throw creationError();
       if (pageIds.has(page.id)) throw creationError();
       pageIds.add(page.id);
@@ -226,7 +244,6 @@ async function prepareCreationDocuments(documents) {
       const ocr = normalizeOcr(page.ocr == null ? null : cloneJsonValue(page.ocr, creationError), creationError);
       const preservedOcr = normalizePreservedOcr(page.preservedOcr == null ? null : cloneJsonValue(page.preservedOcr, creationError), creationError);
       const type = normalizeBlobType(page.image);
-      const checksum = await blobChecksum(page.image);
       const meta = {
         id: page.id,
         sourceId: page.sourceId,
@@ -235,8 +252,8 @@ async function prepareCreationDocuments(documents) {
         height: page.height,
         file: `documents/${docIndex}/pages/${pageIndex}${extensionForType(type)}`,
         type,
-        size: checksum.size,
-        crc32: checksum.crc32,
+        size: page.image.size,
+        crc32: '',
         ocr,
         preservedOcr,
         ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
@@ -254,8 +271,8 @@ async function prepareCreationDocuments(documents) {
         pages: preparedPages.map((page) => page.meta),
       },
       files: [
-        ...preparedSources.map((source) => ({ name: source.meta.file, blob: source.blob })),
-        ...preparedPages.map((page) => ({ name: page.meta.file, blob: page.blob })),
+        ...preparedSources.map((source) => ({ name: source.meta.file, blob: source.blob, meta: source.meta })),
+        ...preparedPages.map((page) => ({ name: page.meta.file, blob: page.blob, meta: page.meta })),
       ],
     });
   }
@@ -265,20 +282,30 @@ async function prepareCreationDocuments(documents) {
   return prepared;
 }
 
-async function addEntry(archive, entryConstructor, name, blob) {
+async function addEntryWithChecksum(archive, entryConstructor, name, blob, signal) {
+  throwIfAborted(signal);
   const entry = new entryConstructor(name);
   archive.add(entry);
   if (blob.size === 0) {
     entry.push(new Uint8Array(0), true);
-    return;
+    return { size: 0, crc32: formatCrc32(0xffffffff) };
   }
+  let crc = 0xffffffff;
+  let size = 0;
   for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
+    throwIfAborted(signal);
     const end = Math.min(blob.size, offset + CHUNK_BYTES);
-    entry.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
+    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+    throwIfAborted(signal);
+    crc = crc32Update(crc, bytes);
+    size += bytes.length;
+    entry.push(bytes, end >= blob.size);
   }
+  return { size, crc32: formatCrc32(crc) };
 }
 
-async function addBytesEntry(archive, entryConstructor, name, bytes) {
+async function addBytesEntry(archive, entryConstructor, name, bytes, signal) {
+  throwIfAborted(signal);
   const entry = new entryConstructor(name);
   archive.add(entry);
   if (bytes.length === 0) {
@@ -286,26 +313,21 @@ async function addBytesEntry(archive, entryConstructor, name, bytes) {
     return;
   }
   for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+    throwIfAborted(signal);
     const end = Math.min(bytes.length, offset + CHUNK_BYTES);
     entry.push(bytes.subarray(offset, end), end >= bytes.length);
   }
 }
 
-export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress } = {}) {
+export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress, signal } = {}) {
+  throwIfAborted(signal);
   if (!isValidTimestamp(exportedAt)) throw creationError();
   if (filename !== undefined && !isNonEmptyString(filename)) throw creationError();
-  const prepared = await prepareCreationDocuments(documents);
-  const manifest = {
-    format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
-    exportedAt,
-    includesOriginals: true,
-    documents: prepared.map((doc) => doc.meta),
-  };
-  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const prepared = prepareCreationDocuments(documents, signal);
   const files = prepared.flatMap((doc) => doc.files);
   const total = files.length + 1;
   const { Zip, ZipPassThrough } = await import('fflate');
+  throwIfAborted(signal);
   const chunks = [];
   let zipError;
   const archive = new Zip((error, data) => {
@@ -315,18 +337,37 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
     }
     if (data) chunks.push(new Blob([data]));
   });
-  await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes);
-  let completed = 1;
-  onProgress?.({ completed, total });
+  let completed = 0;
+  let actualTotalBytes = 0;
   for (const file of files) {
-    await addEntry(archive, ZipPassThrough, file.name, file.blob);
+    throwIfAborted(signal);
+    const checksum = await addEntryWithChecksum(archive, ZipPassThrough, file.name, file.blob, signal);
     if (zipError) throw zipError;
+    actualTotalBytes += checksum.size;
+    if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
+    file.meta.size = checksum.size;
+    file.meta.crc32 = checksum.crc32;
     completed += 1;
     onProgress?.({ completed, total });
     if (completed < total) await new Promise((resolve) => setTimeout(resolve, 0));
   }
+  throwIfAborted(signal);
+  const manifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt,
+    includesOriginals: true,
+    documents: prepared.map((doc) => doc.meta),
+  };
+  const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  if (manifestBytes.length > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError(true);
+  await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes, signal);
+  if (zipError) throw zipError;
+  throwIfAborted(signal);
   archive.end();
   if (zipError) throw zipError;
+  completed += 1;
+  onProgress?.({ completed, total });
   const resolvedFilename = filename ?? (prepared.length === 1
     ? `${safeName(prepared[0].meta.title)}-백업.zip`
     : '스컹크 스캔 전체 백업.zip');
@@ -369,6 +410,10 @@ async function readZipEntries(blob) {
       if (chunk?.length) {
         totalSize += chunk.length;
         record.size += chunk.length;
+        if (stream.name === MANIFEST_NAME && record.size > MAX_BACKUP_MANIFEST_BYTES) {
+          fail(manifestTooLargeError());
+          return;
+        }
         if (totalSize > MAX_BACKUP_TOTAL_BYTES) {
           fail(tooLargeError());
           return;
@@ -499,6 +544,7 @@ export async function parseBackupBlob(blob) {
   }
   const manifestRecord = entries.get(MANIFEST_NAME);
   if (!manifestRecord) throw corruptError();
+  if (manifestRecord.size > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError();
   let manifest;
   try {
     manifest = JSON.parse(await new Blob(manifestRecord.parts).text());
