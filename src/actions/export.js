@@ -1,4 +1,6 @@
 import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
+import { safeName } from '../filename.js';
+import { formatStorageBytes } from '../storage.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 import {
   describePdfEngineResourceStatus,
@@ -187,6 +189,8 @@ export function formatPdfImageOnlyNotice(textReport) {
   return '이미지 전용 PDF로 만들었어요.';
 }
 
+export { resolveExportFilename } from '../filename.js';
+
 export function openExport(doc, currentPage = null) {
   const totalPages = doc.pages.length;
   const rawCurrentIndex = currentPage ? doc.pages.findIndex((item) => item.id === currentPage.id) : 0;
@@ -199,6 +203,7 @@ export function openExport(doc, currentPage = null) {
   const hasPartialOcr = ocrIndices.length > 0 && ocrIndices.length < totalPages;
   const summary = describeExportFormats(doc, selectedIndices);
   const selectionSummary = summarizeExportSelection(doc, selectedIndices);
+  const defaultBaseName = safeName(doc.title);
   const pageCheckboxes = doc.pages.map((_, index) => `
     <label class="export-page-chip">
       <input type="checkbox" data-export-page="${index}" checked>
@@ -243,6 +248,10 @@ export function openExport(doc, currentPage = null) {
           <p data-summary-files><strong>내보내기 요약</strong><span>${escape(selectionSummary.fileSummary)}</span></p>
         </div>
       </section>
+      <label class="field">파일명 (선택 사항, 확장자 제외)
+        <input type="text" data-export-filename value="" placeholder="${escape(defaultBaseName)}" aria-describedby="export-filename-hint" autocomplete="off">
+      </label>
+      <p id="export-filename-hint" class="confirmation">비워 두면 문서 제목 기반 기본 파일명으로 저장해요. 금지 문자와 길이 제한은 자동으로 정리해요. 파일명을 바꾼 뒤에는 내보낼 형식을 다시 선택해 주세요.</p>
       <div class="export-formats">
         <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>${summary.pdfA4}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>${summary.pdfOriginal}</small></span>${icon('chevron')}</button>
@@ -260,13 +269,15 @@ export function openExport(doc, currentPage = null) {
       <button type="button" class="button secondary" data-export-diagnostics hidden>로컬 진단 정보</button>
       <p class="export-progress" aria-live="off"></p>
       <button type="button" class="button secondary export-cancel" data-export-cancel hidden>파일 만들기 중단</button>
-      <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
+      <div class="export-ready" hidden><p class="filename"></p><p class="confirmation" data-file-size></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
       <p class="share-status" role="status" aria-busy="false"></p>
     </div>`, () => { if (url) URL.revokeObjectURL(url); });
   const ready = dialog.querySelector('.export-ready');
+  const fileSize = ready.querySelector('[data-file-size]');
   const anchor = ready.querySelector('a');
   const share = ready.querySelector('[data-share]');
+  const filenameInput = dialog.querySelector('[data-export-filename]');
   const status = dialog.querySelector('.inline-message');
   const diagnosticsButton = dialog.querySelector('[data-export-diagnostics]');
   diagnosticsButton.addEventListener('click', openDiagnostics);
@@ -322,6 +333,7 @@ export function openExport(doc, currentPage = null) {
     }
     file = undefined;
     ready.hidden = true;
+    fileSize.textContent = '';
     anchor.removeAttribute('href');
     anchor.removeAttribute('download');
     share.hidden = true;
@@ -352,6 +364,7 @@ export function openExport(doc, currentPage = null) {
       radio.disabled = busy || (totalPages === 0 && radio.value !== 'all');
     }
     if (rangeInput) rangeInput.disabled = busy;
+    filenameInput.disabled = busy;
     for (const button of quickSelectButtons) button.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
@@ -401,6 +414,12 @@ export function openExport(doc, currentPage = null) {
     selectedIndices = parsed.indices;
     syncCheckboxesFromIndices();
     syncSelectionUi(parsed.error);
+  });
+
+  filenameInput.addEventListener('input', () => {
+    if (ready.hidden) return;
+    clearReady();
+    status.textContent = '파일명이 바뀌었어요. 내보낼 형식을 다시 선택해 주세요.';
   });
 
   for (const button of quickSelectButtons) {
@@ -585,7 +604,7 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf });
+      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf, customFilename: filenameInput.value });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(blob);
@@ -594,6 +613,7 @@ export function openExport(doc, currentPage = null) {
       anchor.href = url;
       anchor.download = filename;
       ready.querySelector('.filename').textContent = filename;
+      fileSize.textContent = `파일 크기: ${formatStorageBytes(blob.size)}`;
       share.hidden = !canShare;
       ready.hidden = false;
       const fontWarning = formatPdfFontWarning(textReport, selectedIndices.length);

@@ -1,4 +1,5 @@
 import { parseBackupBlob, summarizeBackup } from '../backup.js';
+import { formatStorageBytes } from '../storage.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 
 const backupDateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
@@ -15,7 +16,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
       <p class="inline-message" role="status"></p>
       <p class="export-progress" aria-live="off"></p>
       <button type="button" class="button secondary export-cancel" data-backup-cancel hidden>백업 만들기 중단</button>
-      <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a></div></div>
+      <div class="export-ready" hidden><p class="filename"></p><p class="confirmation" data-file-size></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a></div></div>
     </div>`, () => {
     if (activeBackupController && !activeBackupController.signal.aborted) {
       activeBackupController.abort();
@@ -27,6 +28,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
   const status = dialog.querySelector('.inline-message');
   const progress = dialog.querySelector('.export-progress');
   const ready = dialog.querySelector('.export-ready');
+  const fileSize = ready.querySelector('[data-file-size]');
   const anchor = ready.querySelector('a');
 
   function syncBackupCancelButton() {
@@ -60,6 +62,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
     }
     anchor.removeAttribute('href');
     anchor.removeAttribute('download');
+    fileSize.textContent = '';
     ready.hidden = true;
     setBusy(dialog, true);
     createButton.disabled = true;
@@ -78,6 +81,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
       anchor.href = url;
       anchor.download = result.filename;
       ready.querySelector('.filename').textContent = result.filename;
+      fileSize.textContent = `파일 크기: ${formatStorageBytes(result.blob.size)}`;
       ready.hidden = false;
       status.textContent = '백업 파일을 준비했어요. 편집 전 원본 사진이 포함돼 있으므로 안전한 곳에 보관하세요.';
       focusTarget = anchor;

@@ -1,4 +1,4 @@
-import { safeName } from './filename.js';
+import { resolveExportBasename, safeName } from './filename.js';
 import { makePdf, throwIfAborted, yieldToPaint } from './output/pdf-export.js';
 import { prepareJpgZip } from './output/zip-limits.js';
 
@@ -46,7 +46,8 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
   throwIfAborted(signal);
   const { pages, pageNumbers } = selectExportPages(doc, options);
   const targetDoc = pages === doc.pages ? doc : { ...doc, pages };
-  const basename = safeName(targetDoc.title);
+  const extension = format === 'txt' ? '.txt' : format === 'pdf' || format === 'pdf-original' ? '.pdf' : format === 'jpg' ? (targetDoc.pages.length === 1 ? '.jpg' : '.zip') : '';
+  const basename = resolveExportBasename(options.customFilename, extension) || safeName(targetDoc.title);
   if (format === 'txt') {
     const text = formatTxtExport(targetDoc.pages, pageNumbers);
     if (!text) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
