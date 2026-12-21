@@ -26,8 +26,9 @@ export function publishRelease({ repo, tag, archive, sha, pageUrl }, gh = runGh)
 
   let release = findRelease();
   if (!release) {
+    const notes = pageUrl ? `GitHub Pages: ${pageUrl}` : 'GitHub Pages 배포 없음 — 릴리스 ZIP만 발행됐습니다.';
     gh('release', 'create', tag, '--repo', repo, '--target', sha, '--title', tag,
-      '--generate-notes', '--notes', `GitHub Pages: ${pageUrl}`, '--draft');
+      '--generate-notes', '--notes', notes, '--draft');
     release = findRelease();
     if (!release) throw new Error(`Created release ${tag} was not found.`);
   }

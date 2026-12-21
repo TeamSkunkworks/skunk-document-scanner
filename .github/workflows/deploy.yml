@@ -13,11 +13,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  pages-check:
+    runs-on: [self-hosted, windows]
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check GitHub Pages availability
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-pages.js
+
   build:
+    needs: pages-check
     runs-on: [self-hosted, windows]
     permissions:
       actions: read
       contents: read
+    outputs:
+      pages_enabled: ${{ needs.pages-check.outputs.enabled }}
     steps:
       - name: Wait for PR Verification for this commit
         timeout-minutes: 35
@@ -73,6 +101,7 @@ jobs:
         run: npm run build
 
       - name: Upload artifact
+        if: needs.pages-check.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: dist
@@ -84,6 +113,7 @@ jobs:
           path: dist
 
   deploy:
+    if: needs.build.outputs.pages_enabled == 'true'
     permissions:
       pages: write
       id-token: write
@@ -131,9 +161,9 @@ jobs:
         run: node scripts/verify-pages.js
 
   release:
-    if: github.ref == 'refs/heads/master'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.build.result == 'success' && ((needs.build.outputs.pages_enabled == 'true' && needs.deploy.result == 'success' && needs.verify.result == 'success') || (needs.build.outputs.pages_enabled == 'false' && needs.deploy.result == 'skipped' && needs.verify.result == 'skipped')) }}
     runs-on: [self-hosted, windows]
-    needs: [deploy, verify]
+    needs: [build, deploy, verify]
     permissions:
       contents: write
     steps:
