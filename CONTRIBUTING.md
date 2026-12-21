@@ -23,6 +23,14 @@ npm run test:compat  # 빌드된 dist/로 Firefox·WebKit 호환성 테스트만
 
 개별 파일을 실행하려면 `node --test tests/scanner.test.js`처럼 파일 경로를 지정하세요. E2E/서비스 워커 테스트는 빌드된 `dist/`를 사용하므로, 이러한 테스트를 개별 실행할 때는 먼저 `npm run build`를 실행하세요.
 
+### 배포 워크플로와 GitHub Pages 정책 (#279)
+
+`Deploy to GitHub Pages` 워크플로는 게이트 빌드보다 먼저 `scripts/check-pages.js`로 GitHub Pages 사이트가 GitHub Actions 배포에 맞게 활성화되어 있는지 확인합니다.
+
+- Pages 사이트가 없거나(HTTP 404) 배포 원본이 GitHub Actions가 아니면 Pages 배포와 검증 잡을 건너뛰고 경고만 남깁니다. 이 경우에도 `master` 빌드와 릴리스 ZIP 발행은 계속 진행합니다. 비공개 저장소에서 Pages를 쓰지 않는 배포 정책도 이 경로로 동작합니다.
+- Pages 조회가 HTTP 404가 아닌 오류로 실패하면 빌드 전에 워크플로를 중단하고 토큰 권한과 저장소 설정 확인 안내를 남깁니다.
+- Pages 사이트를 다시 쓰려면 저장소 공개 정책과 함께 **Settings > Pages**에서 빌드 및 배포 원본을 **GitHub Actions**로 설정해야 합니다. 다음 배포 실행부터 배포와 검증 잡이 자동으로 다시 실행됩니다.
+
 ### 상태 알림 화면 읽기 도구 검증
 
 빌드한 앱을 데스크톱 또는 모바일 화면 읽기 도구로 열고, 다음 세 동작을 실행합니다. 상태 문구로 초점을 직접 옮기지 않고 실제 낭독을 확인합니다.
