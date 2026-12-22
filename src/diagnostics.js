@@ -54,6 +54,10 @@ export function recordStorageBlocked() {
   addFailure('storage', 'open', 'blocked');
 }
 
+export function recordStorageVersionChange() {
+  addFailure('storage', 'versionchange', 'version');
+}
+
 export function recordStorageOpenFailure(error) {
   const code = error?.name === 'SecurityError' || error?.name === 'NotAllowedError' ? 'permission'
     : error?.name === 'VersionError' ? 'version' : classifyError(error);

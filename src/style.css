@@ -335,6 +335,7 @@ dialog::backdrop { background: var(--backdrop); }
 .dialog-footer { justify-content: flex-end; align-items: center; border-top: 1px solid var(--line); }
 .dialog-footer .inline-message { margin-right: auto; }
 .inline-message, .export-progress, .share-status { color: var(--muted); font-size: 13px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }
+.library-closed-notice { flex-shrink: 0; display: grid; gap: 4px; margin: 12px 14px 0; padding: 12px 14px; border: 1px solid var(--warning-border); border-radius: 11px; background: var(--warning-bg); color: var(--warning-ink); font-size: 13px; line-height: 1.55; word-break: keep-all; overflow-wrap: break-word; }
 
 .scanner-dialog { width: 670px; }
 .scanner-body { padding: 14px 17px 17px; }
@@ -515,7 +516,7 @@ dialog::backdrop { background: var(--backdrop); }
   .export-mode-option:has(input:checked), .export-page-chip:has(input:checked) { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .corner-picker .button[aria-pressed="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
   .rail-button.active, .mobile-nav button[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
-  .storage-panel.warning { border-color: Highlight; }
+  .storage-panel.warning, .library-closed-notice { border-color: Highlight; }
   .shutter { outline-color: ButtonText; }
   .hero-kicker span { background: Highlight; forced-color-adjust: none; }
 }

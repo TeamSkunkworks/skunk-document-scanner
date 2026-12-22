@@ -1,7 +1,7 @@
 import './style.css';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
 import { createBackupBlob } from './backup.js';
-import { openDiagnostics, recordStorageBlocked, recordStorageOpenFailure, setDiagnosticRevision } from './diagnostics.js';
+import { openDiagnostics, recordStorageBlocked, recordStorageOpenFailure, recordStorageVersionChange, setDiagnosticRevision } from './diagnostics.js';
 import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
@@ -53,6 +53,9 @@ const legacyOcrPages = new Map();
 const legacyLoads = new Map();
 const expandedSearchDocs = new Set();
 let reordering = false;
+let libraryClosed = false;
+let versionChangeHandled = false;
+let versionChangeScreenShown = false;
 let syncDeferred = false;
 let syncRunning = null;
 let pendingEditor;
@@ -1276,6 +1279,15 @@ app.addEventListener('change', (event) => {
   }
 });
 new MutationObserver(() => {
+  if (libraryClosed && !versionChangeScreenShown) {
+    const dialogs = document.querySelectorAll('dialog[open]');
+    if (dialogs.length) {
+      dialogs.forEach(insertLibraryClosedNotice);
+      return;
+    }
+    showLibraryVersionChangedScreen();
+    return;
+  }
   if (hasOpenDialog()) return;
   if (syncDeferred) void syncLibrary();
   if (activeDoc) schedulePageThumbnailBackfill(activeDoc);
@@ -1319,6 +1331,48 @@ function showBlocked() {
   announce('보관함 업그레이드를 기다리는 중이에요. 다른 탭이나 창에서 스컹크 스캔이 열려 있어 보관함을 업그레이드하지 못하고 있어요. 열려 있는 다른 탭을 닫으면 자동으로 열립니다.');
 }
 
+function showLibraryVersionChangedScreen() {
+  versionChangeScreenShown = true;
+  app.innerHTML = `<main class="startup" role="alert">
+    <h1>보관함이 다른 탭에서 업그레이드됐어요</h1>
+    <p>다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.</p>
+    <div class="startup-actions">
+      <button type="button" class="startup-button" data-library-reload>새로고침</button>
+      <button type="button" class="button secondary" data-action="diagnostics">로컬 진단 정보</button>
+    </div>
+  </main>`;
+  app.querySelector('[data-library-reload]')?.addEventListener('click', () => {
+    location.reload();
+  });
+  announce('보관함이 다른 탭에서 업그레이드됐어요. 다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.', { assertive: true });
+}
+
+function insertLibraryClosedNotice(dialog) {
+  if (dialog.querySelector('[data-library-closed-notice]')) return;
+  const notice = document.createElement('div');
+  notice.className = 'library-closed-notice';
+  notice.dataset.libraryClosedNotice = '';
+  notice.setAttribute('role', 'alert');
+  notice.innerHTML = '<strong>보관함이 다른 탭에서 업그레이드됐어요</strong><p>지금 입력하거나 편집 중인 내용은 이 창에 그대로 있어요. 작업을 마친 뒤 새로고침하면 새 보관함을 열 수 있어요. 새로고침하면 입력한 내용은 사라질 수 있어요.</p>';
+  const header = dialog.querySelector('.dialog-header');
+  if (header) header.after(notice);
+  else dialog.prepend(notice);
+}
+
+function handleLibraryVersionChange() {
+  libraryClosed = true;
+  if (versionChangeHandled) return;
+  versionChangeHandled = true;
+  recordStorageVersionChange();
+  const dialogs = document.querySelectorAll('dialog[open]');
+  if (dialogs.length) {
+    dialogs.forEach(insertLibraryClosedNotice);
+    announce('보관함이 다른 탭에서 업그레이드됐어요. 지금 입력하거나 편집 중인 내용은 이 창에 그대로 있어요. 작업을 마친 뒤 새로고침하면 새 보관함을 열 수 있어요.', { assertive: true });
+    return;
+  }
+  showLibraryVersionChangedScreen();
+}
+
 function showStartupError() {
   app.innerHTML = `<main class="startup">
     <h1>보관함을 열 수 없어요</h1>
@@ -1337,7 +1391,7 @@ function showStartupError() {
 async function boot() {
   app.innerHTML = '<main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>';
   try {
-    library = await openLibrary({ onBlocked: showBlocked, onChange: (change) => { void syncLibrary(change); } }).catch((error) => {
+    library = await openLibrary({ onBlocked: showBlocked, onVersionChange: handleLibraryVersionChange, onChange: (change) => { void syncLibrary(change); } }).catch((error) => {
       recordStorageOpenFailure(error);
       throw error;
     });
@@ -1350,7 +1404,7 @@ async function boot() {
     scheduleCoverThumbnailBackfill();
     scheduleSearchWarmup();
   } catch {
-    showStartupError();
+    if (!libraryClosed) showStartupError();
   }
 }
 
