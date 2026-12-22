@@ -62,14 +62,17 @@ export function readSource(source, geometry, maxSide) {
   const { roi } = geometry;
   const [width, height] = fit(roi.width, roi.height, maxSide, MAX_PIXELS);
   const canvas = makeCanvas(width, height);
-  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
-  ctx.fillStyle = WHITE;
-  ctx.fillRect(0, 0, width, height);
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(source, roi.x, roi.y, roi.width, roi.height, 0, 0, width, height);
-  const pixels = ctx.getImageData(0, 0, width, height);
-  canvas.width = 0;
-  return pixels;
+  try {
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    ctx.fillStyle = WHITE;
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, roi.x, roi.y, roi.width, roi.height, 0, 0, width, height);
+    return ctx.getImageData(0, 0, width, height);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export function putSample(source, output, index, x, y) {

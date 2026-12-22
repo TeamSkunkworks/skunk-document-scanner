@@ -800,12 +800,19 @@ function scan(doc, importOnly) {
       };
       const importedFileKey = pixels ? undefined : fileKey;
       const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => {
-        const thumbnail = await thumbnailOrNull(canvas);
-        return {
-          id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
-          ...(thumbnail ? { thumbnail } : {}),
-          ...(importedFileKey ? { importedFileKey } : {}),
-        };
+        try {
+          const thumbnail = await thumbnailOrNull(canvas);
+          return {
+            id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+            ...(thumbnail ? { thumbnail } : {}),
+            ...(importedFileKey ? { importedFileKey } : {}),
+          };
+        } finally {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+        }
       }));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
       try {
@@ -886,31 +893,48 @@ async function editPage(doc, page, isCurrent) {
       throw new Error('페이지가 삭제되어 적용할 수 없어요.');
     }
     if (settings.mode !== originalMode) {
-      const renders = [renderSide(0)];
-      if (settings.mode === 'book') renders.push(renderSide(1));
-      const rendered = await Promise.all(renders.map(async (canvas) => {
-        const thumbnail = await thumbnailOrNull(canvas);
+      const canvases = [];
+      try {
+        canvases.push(renderSide(0));
+        if (settings.mode === 'book') canvases.push(renderSide(1));
+        const rendered = await Promise.all(canvases.map(async (canvas) => {
+          try {
+            const thumbnail = await thumbnailOrNull(canvas);
+            return {
+              image: await canvasBlob(canvas),
+              ...(thumbnail ? { thumbnail } : {}),
+              width: canvas.width,
+              height: canvas.height,
+            };
+          } finally {
+            if (canvas) {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+          }
+        }));
+        const replacements = buildModeChangePages({
+          pages: baseDoc.pages,
+          sourceId: original.id,
+          mode: settings.mode,
+          renders: rendered,
+          makeId: id,
+          savedAt: Date.now(),
+        });
+        const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
         return {
-          image: await canvasBlob(canvas),
-          ...(thumbnail ? { thumbnail } : {}),
-          width: canvas.width,
-          height: canvas.height,
+          nextDoc: { ...baseDoc, pages },
+          replacements,
+          nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
         };
-      }));
-      const replacements = buildModeChangePages({
-        pages: baseDoc.pages,
-        sourceId: original.id,
-        mode: settings.mode,
-        renders: rendered,
-        makeId: id,
-        savedAt: Date.now(),
-      });
-      const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
-      return {
-        nextDoc: { ...baseDoc, pages },
-        replacements,
-        nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
-      };
+      } finally {
+        for (const canvas of canvases) {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+        }
+      }
     }
     const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
     const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
@@ -923,20 +947,27 @@ async function editPage(doc, page, isCurrent) {
       const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
       if (!filterChanged && !spatialChanged && !spotsChanged) return item;
       const canvas = renderSide(item.side);
-      const thumbnail = await thumbnailOrNull(canvas);
-      const rendered = { ...item, image: await canvasBlob(canvas), width: canvas.width, height: canvas.height };
-      if (thumbnail) rendered.thumbnail = thumbnail;
-      else delete rendered.thumbnail;
-      if (!spatialChanged && !spotsChanged) {
-        return rendered;
+      try {
+        const thumbnail = await thumbnailOrNull(canvas);
+        const rendered = { ...item, image: await canvasBlob(canvas), width: canvas.width, height: canvas.height };
+        if (thumbnail) rendered.thumbnail = thumbnail;
+        else delete rendered.thumbnail;
+        if (!spatialChanged && !spotsChanged) {
+          return rendered;
+        }
+        const edited = isEditedOcr(item.ocr);
+        if (edited) nextPreservedCount += 1;
+        return {
+          ...rendered,
+          ocr: null,
+          preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (spatialChanged ? preservedOcrWithoutLines(item.preservedOcr) : (item.preservedOcr ?? null)),
+        };
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
-      const edited = isEditedOcr(item.ocr);
-      if (edited) nextPreservedCount += 1;
-      return {
-        ...rendered,
-        ocr: null,
-        preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (spatialChanged ? preservedOcrWithoutLines(item.preservedOcr) : (item.preservedOcr ?? null)),
-      };
     }));
     return { nextDoc: { ...baseDoc, pages: changed }, nextPreservedCount };
   }
