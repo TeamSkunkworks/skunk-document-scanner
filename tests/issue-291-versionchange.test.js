@@ -253,6 +253,7 @@ test('preserves a rename draft and defers the refresh screen until the dialog cl
 
   const notice = dialog.locator('[data-library-closed-notice]');
   await notice.waitFor();
+  assert.equal(await notice.getAttribute('role'), 'alert');
   assert.match(await notice.textContent(), /보관함이 다른 탭에서 업그레이드됐어요/);
   assert.match(await notice.textContent(), /새로고침하면 새 보관함을 열 수 있어요/);
   assert.equal(await draft.inputValue(), '초안 이름');
@@ -267,6 +268,51 @@ test('preserves a rename draft and defers the refresh screen until the dialog cl
 
   await dialog.getByRole('button', { name: '닫기' }).click();
   await page.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '새로고침' }).isVisible(), true);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('keeps the version-change recovery screen when boot fails after the library closes', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(10000);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.addInitScript(() => {
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    let held = false;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (!held && args[0] === 'summaries') {
+        held = true;
+        const fakeRequest = { result: undefined, error: null, onsuccess: null, onerror: null };
+        window.__releaseHeldList = () => {
+          fakeRequest.error = new DOMException('보관함 연결이 닫혔어요.', 'AbortError');
+          fakeRequest.onerror?.();
+        };
+        return { objectStore: () => ({ getAll: () => fakeRequest }) };
+      }
+      return originalTransaction.apply(this, args);
+    };
+  });
+
+  await page.goto(origin);
+  await page.waitForFunction(() => typeof window.__releaseHeldList === 'function');
+
+  const other = await context.newPage();
+  await other.goto(origin);
+  await other.getByRole('heading', { name: '내 보관함' }).waitFor();
+  const upgradeResult = await upgradeLibrary(other);
+  assert.equal(upgradeResult.blocked, false);
+
+  await page.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).waitFor();
+  await page.evaluate(() => window.__releaseHeldList());
+  await page.waitForTimeout(300);
+
+  assert.equal(await page.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).count(), 1);
+  assert.equal(await page.getByRole('heading', { name: '보관함을 열 수 없어요' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: '새로고침' }).isVisible(), true);
   assert.deepEqual(errors, []);
   await context.close();

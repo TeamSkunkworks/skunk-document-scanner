@@ -1352,6 +1352,7 @@ function insertLibraryClosedNotice(dialog) {
   const notice = document.createElement('div');
   notice.className = 'library-closed-notice';
   notice.dataset.libraryClosedNotice = '';
+  notice.setAttribute('role', 'alert');
   notice.innerHTML = '<strong>보관함이 다른 탭에서 업그레이드됐어요</strong><p>지금 입력하거나 편집 중인 내용은 이 창에 그대로 있어요. 작업을 마친 뒤 새로고침하면 새 보관함을 열 수 있어요. 새로고침하면 입력한 내용은 사라질 수 있어요.</p>';
   const header = dialog.querySelector('.dialog-header');
   if (header) header.after(notice);
@@ -1403,7 +1404,7 @@ async function boot() {
     scheduleCoverThumbnailBackfill();
     scheduleSearchWarmup();
   } catch {
-    showStartupError();
+    if (!libraryClosed) showStartupError();
   }
 }
 
