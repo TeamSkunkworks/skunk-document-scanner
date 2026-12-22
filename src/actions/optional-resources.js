@@ -1,3 +1,4 @@
+import { recordOfflineFailure } from '../diagnostics.js';
 import { isBusy } from '../ui.js';
 
 export const OCR_RESOURCE_LABELS = { kor: '한국어', eng: '영어', 'kor+eng': '한국어 + 영어' };
@@ -146,6 +147,8 @@ export function queryOptionalResources(groups) {
   return requestOptionalResources('skunk:optional-resources-status', groups);
 }
 
-export function prepareOptionalResources(groups, onProgress) {
-  return requestOptionalResources('skunk:prepare-optional-resources', groups, onProgress);
+export async function prepareOptionalResources(groups, onProgress) {
+  const result = await requestOptionalResources('skunk:prepare-optional-resources', groups, onProgress);
+  if (result?.state === 'error') recordOfflineFailure(result.code, result.revision);
+  return result;
 }

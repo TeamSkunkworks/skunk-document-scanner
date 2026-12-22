@@ -201,8 +201,10 @@ class PrecacheError extends Error {
 
 function precacheErrorCode(error) {
   if (error instanceof PrecacheError) return error.code;
-  if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error?.code === 22) return 'quota';
+  if (error?.name === 'QuotaExceededError' || error?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || error?.code === 22 || /quota/i.test(error?.message ?? '')) return 'quota';
   if (error?.name === 'SecurityError' || error?.name === 'NotSupportedError' || error?.name === 'InvalidStateError') return 'unavailable';
+  if (/integrity/i.test(error?.message ?? '')) return 'integrity';
+  if (error?.name === 'NetworkError' || /failed to fetch/i.test(error?.message ?? '') || (error?.name === 'TypeError' && /fetch/i.test(error?.message ?? ''))) return 'connection';
   return 'unknown';
 }
 
@@ -427,7 +429,7 @@ self.addEventListener('message', (event) => {
     const optionalUrlsForRequest = optionalUrlsForGroups(data.groups);
     const relativeFor = (url) => optionalFiles.find((file) => new URL(file, scope).href === url) ?? url;
     if (!optionalUrlsForRequest.length) {
-      reply({ type: 'skunk:optional-resources-status', state: 'error', completed: 0, total: 0, missing: [] });
+      reply({ type: 'skunk:optional-resources-status', state: 'error', code: 'unknown', revision: REVISION, completed: 0, total: 0, missing: [] });
       return;
     }
     if (data.type === 'skunk:optional-resources-status') {
@@ -453,11 +455,13 @@ self.addEventListener('message', (event) => {
       total: optionalUrlsForRequest.length,
     });
     let completed = 0;
+    let failureCode;
     const missing = [];
     for (const url of optionalUrlsForRequest) {
       try {
         await ensureOptional(url);
-      } catch {
+      } catch (error) {
+        failureCode ??= precacheErrorCode(error);
         missing.push(relativeFor(url));
         continue;
       }
@@ -472,12 +476,14 @@ self.addEventListener('message', (event) => {
     reply({
       type: 'skunk:optional-resources-status',
       state: missing.length ? 'error' : 'ready',
+      ...(missing.length ? { code: failureCode ?? 'unknown' } : {}),
+      revision: REVISION,
       completed,
       total: optionalUrlsForRequest.length,
       missing,
     });
-  })().catch(() => {
-    reply({ type: 'skunk:optional-resources-status', state: 'error', completed: 0, total: optionalUrlsForGroups(data.groups).length, missing: [] });
+  })().catch((error) => {
+    reply({ type: 'skunk:optional-resources-status', state: 'error', code: precacheErrorCode(error), revision: REVISION, completed: 0, total: optionalUrlsForGroups(data.groups).length, missing: [] });
   });
   if (typeof event.waitUntil === 'function') event.waitUntil(task);
 });

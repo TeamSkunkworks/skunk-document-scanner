@@ -1,7 +1,7 @@
 import './style.css';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
 import { createBackupBlob } from './backup.js';
-import { openDiagnostics, recordStorageBlocked, recordStorageOpenFailure, setDiagnosticRevision } from './diagnostics.js';
+import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
@@ -524,6 +524,7 @@ async function saveDoc(doc, options, rebase) {
     pruneLibraryUrls();
     return next;
   } catch (error) {
+    recordStorageWriteFailure('save', error);
     if (!rebase || !isLibraryConflict(error) || error.code !== 'changed') throw error;
     const latest = await library.get(doc.id);
     if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
@@ -534,7 +535,14 @@ async function saveDoc(doc, options, rebase) {
 }
 
 async function appendDoc(doc, pages, options) {
-  const { doc: appended, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
+  let appendResult;
+  try {
+    appendResult = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
+  } catch (error) {
+    recordStorageWriteFailure('append', error);
+    throw error;
+  }
+  const { doc: appended, summary } = appendResult;
   summaries.set(appended.id, summary);
   dropLegacyOcrPages(appended.id);
   let next = appended;
@@ -549,7 +557,14 @@ async function appendDoc(doc, pages, options) {
 }
 
 async function renameDoc(doc, title) {
-  const { doc: next, summary } = await library.renameDocument(doc, title, Date.now());
+  let renameResult;
+  try {
+    renameResult = await library.renameDocument(doc, title, Date.now());
+  } catch (error) {
+    recordStorageWriteFailure('rename', error);
+    throw error;
+  }
+  const { doc: next, summary } = renameResult;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -559,7 +574,14 @@ async function renameDoc(doc, title) {
 
 async function savePageTexts(doc, pages) {
   if (!pages.length) return doc;
-  const { doc: next, summary } = await library.updatePageTexts(doc, pages, Date.now());
+  let updateResult;
+  try {
+    updateResult = await library.updatePageTexts(doc, pages, Date.now());
+  } catch (error) {
+    recordStorageWriteFailure('update-texts', error);
+    throw error;
+  }
+  const { doc: next, summary } = updateResult;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -568,7 +590,14 @@ async function savePageTexts(doc, pages) {
 }
 
 async function reorderDoc(doc, pageIds) {
-  const { doc: next, summary } = await library.reorderPages(doc, pageIds);
+  let reorderResult;
+  try {
+    reorderResult = await library.reorderPages(doc, pageIds);
+  } catch (error) {
+    recordStorageWriteFailure('reorder', error);
+    throw error;
+  }
+  const { doc: next, summary } = reorderResult;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -577,7 +606,12 @@ async function reorderDoc(doc, pageIds) {
 }
 
 async function refreshSummaries() {
-  summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+  try {
+    summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+  } catch (error) {
+    recordStorageListFailure(error);
+    throw error;
+  }
   return summaries;
 }
 
@@ -615,7 +649,14 @@ async function saveAsNewDocument(doc, options = {}) {
     return nextSourceId ? { ...page, sourceId: nextSourceId } : page;
   });
   const preserved = { ...doc, pages, id: id(), revision: undefined, createdAt: doc.createdAt ?? Date.now(), updatedAt: Date.now() };
-  const { doc: next, summary } = await library.save(preserved, { ...options, sources: [...(options.sources ?? []), ...copiedSources] });
+  let saved;
+  try {
+    saved = await library.save(preserved, { ...options, sources: [...(options.sources ?? []), ...copiedSources] });
+  } catch (error) {
+    recordStorageWriteFailure('save', error);
+    throw error;
+  }
+  const { doc: next, summary } = saved;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   pruneLibraryUrls();
@@ -761,7 +802,13 @@ function openBackupRestore() {
   openRestoreDialog({
     async restore(parsed) {
       restoredCount = parsed.documents.length;
-      const restoredSummaries = await library.restore(parsed.documents);
+      let restoredSummaries;
+      try {
+        restoredSummaries = await library.restore(parsed.documents);
+      } catch (error) {
+        recordStorageWriteFailure('restore', error);
+        throw error;
+      }
       for (const summary of restoredSummaries) {
         summaries.set(summary.id, summary);
         dropLegacyOcrPages(summary.id);
@@ -1341,7 +1388,7 @@ async function boot() {
       recordStorageOpenFailure(error);
       throw error;
     });
-    summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+    await refreshSummaries();
     storageUI.getStatus().loading = true;
     void storageUI.initStatus()
       .catch(() => { storageUI.getStatus().loading = false; })
