@@ -131,7 +131,9 @@ export function createStorageUI({ app, getNavigation }) {
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
     const copy = storageStatusCopy(storageStatus);
-    if (copy.offlineLabel !== lastOfflineAnnouncement) {
+    // The startup screen replaces the library, so an offline-install status would
+    // talk over the assertive startup error and name the wrong problem.
+    if (!app.querySelector('.startup') && copy.offlineLabel !== lastOfflineAnnouncement) {
       lastOfflineAnnouncement = copy.offlineLabel;
       announce(copy.offlineLabel);
     }
