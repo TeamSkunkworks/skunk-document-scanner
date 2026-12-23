@@ -212,6 +212,13 @@ test('shows refresh recovery guidance when another tab upgrades the library', { 
   assert.equal(upgradeResult.version, 4);
 
   await page.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).waitFor();
+  assert.equal(await page.getByRole('main').count(), 1);
+  assert.equal(await page.locator('main.startup').getAttribute('role'), null);
+  assert.equal(await page.locator('main.startup [role="alert"]').count(), 0);
+  assert.equal(
+    await page.locator('#live-assertive').textContent(),
+    '보관함이 다른 탭에서 업그레이드됐어요. 다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.',
+  );
   const bodyText = await page.locator('#app').textContent();
   assert.match(bodyText, /저장된 문서는 그대로 있어요/);
   assert.match(bodyText, /새로고침하면 새 보관함을 열 수 있어요/);
@@ -254,6 +261,7 @@ test('preserves a rename draft and defers the refresh screen until the dialog cl
   const notice = dialog.locator('[data-library-closed-notice]');
   await notice.waitFor();
   assert.equal(await notice.getAttribute('role'), 'alert');
+  assert.equal(await page.locator('#live-assertive').textContent(), '');
   assert.match(await notice.textContent(), /보관함이 다른 탭에서 업그레이드됐어요/);
   assert.match(await notice.textContent(), /새로고침하면 새 보관함을 열 수 있어요/);
   assert.equal(await draft.inputValue(), '초안 이름');
