@@ -117,7 +117,7 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
   const signal = options.signal;
   const pageTimeoutMs = options.pageTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
   const startupTimeoutMs = options.startupTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
-  const downloadTimeoutMs = options.downloadTimeoutMs ?? options.startupTimeoutMs ?? OCR_DOWNLOAD_TIMEOUT_MS;
+  const downloadTimeoutMs = options.downloadTimeoutMs ?? OCR_DOWNLOAD_TIMEOUT_MS;
   if (signal?.aborted) throw ocrAbortError();
   if (images.length === 0) {
     onProgress?.(1);
@@ -143,9 +143,13 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
   } else {
     releaseOcrWorker();
     const startupController = new AbortController();
-    const onAbort = () => startupController.abort();
+    const downloadController = new AbortController();
+    const onAbort = () => {
+      startupController.abort();
+      downloadController.abort();
+    };
     if (signal) {
-      if (signal.aborted) startupController.abort();
+      if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
     let downloadTimedOut = false;
@@ -161,14 +165,14 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       if (downloadTimeoutMs > 0) {
         downloadTimer = setTimeout(() => {
           downloadTimedOut = true;
-          startupController.abort();
+          downloadController.abort();
         }, downloadTimeoutMs);
         downloadTimer.unref?.();
       }
       const [langs] = await Promise.all([
         Promise.all(language.split('+').map(async (code) => ({
           code,
-          data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', startupController.signal)),
+          data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', downloadController.signal)),
         }))),
         worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, startupController.signal),
       ]);
@@ -179,6 +183,7 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], startupTimeoutMs, signal);
     } catch (error) {
       clearTimeout(downloadTimer);
+      downloadController.abort();
       startupController.abort();
       worker?.terminate();
       if (downloadTimedOut && !signal?.aborted) {

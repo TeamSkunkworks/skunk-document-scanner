@@ -503,9 +503,17 @@ test('unit: 모델 다운로드와 워커 코어 로드가 서로의 완료를 �
   let fetchStartedBeforeLoadResolved = false;
   const pendingResolvers = [];
   const workers = [];
+  const barrierController = new AbortController();
+  let barrierTimedOut = false;
+  const watchdog = setTimeout(() => {
+    barrierTimedOut = true;
+    barrierController.abort();
+  }, 1000);
+  watchdog.unref?.();
 
   function releaseWhenBothStarted() {
     if (fetchCalls === 2 && loadStarted) {
+      clearTimeout(watchdog);
       while (pendingResolvers.length > 0) {
         pendingResolvers.shift()();
       }
@@ -564,13 +572,27 @@ test('unit: 모델 다운로드와 워커 코어 로드가 서로의 완료를 �
   };
 
   try {
-    const results = await recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng');
+    let results;
+    try {
+      results = await recognizePages(
+        [{ arrayBuffer: async () => new ArrayBuffer(4) }],
+        'kor+eng',
+        undefined,
+        { signal: barrierController.signal },
+      );
+    } catch (error) {
+      if (barrierTimedOut) {
+        assert.fail('모델 다운로드와 워커 로드가 병렬로 시작되지 않아 배리어 대기 시간이 초과되었습니다.');
+      }
+      throw error;
+    }
     assert.equal(results[0].text, 'parallel-ok');
     assert.equal(loadStartedBeforeFetchResolved, true);
     assert.equal(fetchStartedBeforeLoadResolved, true);
     assert.equal(workers.length, 1);
     assert.deepEqual(workers[0].actions, ['load', 'loadLanguage', 'initialize', 'recognize']);
   } finally {
+    clearTimeout(watchdog);
     globalThis.fetch = originalFetch;
     globalThis.Worker = originalWorker;
     releaseOcrWorker?.();
@@ -650,7 +672,7 @@ test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임�
     loadMode = 'timeout';
     await assert.rejects(
       () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { startupTimeoutMs: 30 }),
-      /문자 인식 엔진 초기화 시간이 초과되었습니다/,
+      { message: '문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.' },
     );
     assert.equal(signals.size, 2);
     for (const signal of signals.values()) {
@@ -663,8 +685,8 @@ test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임�
     workers.length = 0;
     loadMode = 'resolve';
     await assert.rejects(
-      () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { startupTimeoutMs: 30 }),
-      /문자 인식 엔진 초기화 시간이 초과되었습니다.*네트워크 연결과 모델 다운로드/,
+      () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { downloadTimeoutMs: 30 }),
+      /문자 인식 엔진 초기화 시간이 초과되었습니다\. 네트워크 연결과 모델 다운로드를 확인한 뒤 다시 시도해 주세요\./,
     );
     assert.equal(signals.size, 2);
     for (const signal of signals.values()) {
