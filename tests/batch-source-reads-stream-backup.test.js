@@ -50,6 +50,9 @@ function createIndexedDbMock() {
           const map = stores.get(name);
           return {
             get(key) {
+              if (typeof key !== 'string') {
+                throw new DOMException('Invalid IndexedDB key', 'DataError');
+              }
               getCalls.push({ store: name, key });
               const req = { result: undefined, error: null, onsuccess: null, onerror: null };
               queueMicrotask(() => {
@@ -187,6 +190,18 @@ test('library.sources batches N unique IDs into one readonly IndexedDB transacti
   assert.equal(mock.transactions.length - emptyStart, 0);
   assert.equal(emptyFound.size, 0);
 
+  const invalidOnlyStart = mock.transactions.length;
+  const invalidOnlyFound = await library.sources([undefined, null, '', {}]);
+  assert.equal(mock.transactions.length - invalidOnlyStart, 0);
+  assert.equal(invalidOnlyFound.size, 0);
+
+  const mixedStart = mock.transactions.length;
+  const mixedGetsStart = mock.getCalls.length;
+  const mixedFound = await library.sources(['src-1', undefined, null, '', {}, 'src-4', 'src-1']);
+  assert.equal(mock.transactions.length - mixedStart, 1);
+  assert.deepEqual(mock.getCalls.slice(mixedGetsStart).map((call) => call.key), ['src-1', 'src-4']);
+  assert.deepEqual([...mixedFound.keys()], ['src-1', 'src-4']);
+
   mock.db.onversionchange();
   await assert.rejects(
     library.sources(['src-0']),
@@ -285,7 +300,7 @@ test('createBackupBlob streams one document at a time without preloading later d
     { completed: 4, total: null, completedDocuments: 2, totalDocuments: 3 },
     { completed: 5, total: null, completedDocuments: 2, totalDocuments: 3 },
     { completed: 6, total: null, completedDocuments: 3, totalDocuments: 3 },
-    { completed: 7, total: 7, completedDocuments: 3, totalDocuments: 3 },
+    { completed: 7, total: null, completedDocuments: 3, totalDocuments: 3 },
   ]);
 
   const parsed = await parseBackupBlob(blob);
@@ -311,7 +326,7 @@ test('createBackupBlob streams one document at a time without preloading later d
     { completed: 4, total: null, completedDocuments: 2, totalDocuments: 2 },
     { completed: 5, total: null, completedDocuments: 2, totalDocuments: 2 },
     { completed: 6, total: null, completedDocuments: 2, totalDocuments: 2 },
-    { completed: 7, total: 7, completedDocuments: 2, totalDocuments: 2 },
+    { completed: 7, total: null, completedDocuments: 2, totalDocuments: 2 },
   ]);
 });
 
@@ -348,6 +363,51 @@ test('createBackupBlob async iterable enforces empty, duplicate ID, limits, and 
   }
   await assert.rejects(
     createBackupBlob(oversizedBytesStream()),
+    (error) => error?.backupKind === 'too-large',
+  );
+
+  async function* tooManyEntriesStream() {
+    yield makeDocEntry(0, 1);
+    const unreadBlob = {
+      size: 0,
+      type: 'image/jpeg',
+      slice() {
+        throw new Error('should not read blob when entry limit is exceeded');
+      },
+    };
+    const pages = [];
+    for (let i = 0; i < 65533; i += 1) {
+      pages.push({
+        id: `doc-1-page-${i}`,
+        sourceId: 'doc-1-src-0',
+        side: 0,
+        width: 400,
+        height: 600,
+        image: unreadBlob,
+        ocr: null,
+        preservedOcr: null,
+      });
+    }
+    yield {
+      doc: {
+        id: 'doc-1',
+        title: '엔트리 초과 문서',
+        createdAt: 1700000001000,
+        updatedAt: 1700000001500,
+        revision: 1,
+        pages,
+      },
+      sources: [
+        {
+          id: 'doc-1-src-0',
+          blob: unreadBlob,
+          settings: defaultSettings(),
+        },
+      ],
+    };
+  }
+  await assert.rejects(
+    createBackupBlob(tooManyEntriesStream()),
     (error) => error?.backupKind === 'too-large',
   );
 

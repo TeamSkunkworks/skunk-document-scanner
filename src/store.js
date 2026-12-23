@@ -515,7 +515,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
     source: (id) => read('sources', id),
     async sources(ids) {
       ensureOpen();
-      const uniqueIds = [...new Set(ids)];
+      const uniqueIds = [...new Set(ids)].filter((id) => typeof id === 'string' && id.length > 0);
       const records = new Map();
       if (uniqueIds.length === 0) return records;
       const store = db.transaction('sources').objectStore('sources');

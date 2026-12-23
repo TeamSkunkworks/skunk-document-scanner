@@ -386,18 +386,17 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   writer.addBytes(MANIFEST_NAME, manifestBytes);
   const blob = writer.finish();
   completed += 1;
-  const finalTotal = knownTotal ?? completed;
   if (knownTotal !== null) {
-    onProgress?.({ completed, total: finalTotal });
+    onProgress?.({ completed, total: knownTotal });
   } else if (knownTotalDocuments !== null) {
     onProgress?.({
       completed,
-      total: finalTotal,
+      total: null,
       completedDocuments: Math.min(manifestDocuments.length, knownTotalDocuments),
       totalDocuments: knownTotalDocuments,
     });
   } else {
-    onProgress?.({ completed, total: finalTotal });
+    onProgress?.({ completed, total: null });
   }
   const resolvedFilename = filename ?? (manifestDocuments.length === 1
     ? `${safeName(manifestDocuments[0].title)}-백업.zip`
