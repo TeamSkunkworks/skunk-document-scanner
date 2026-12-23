@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -58,7 +58,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const originalMode = settings.mode;
   const isBook = () => settings.mode === 'book';
   const modeChanged = () => settings.mode !== originalMode;
-  let activeSide = side;
+  const initialSide = book ? normalizeSide(side) : 0;
+  let activeSide = initialSide;
   let tab = 'crop';
   let erase = false;
   let selectedCorner = 0;
@@ -76,7 +77,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const renderCache = createRenderCache();
   let previewGeneration = 0;
 
-  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side }), () => {
+  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
     cancelAnimationFrame(frame);
     pixels.close?.();
@@ -89,7 +90,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
-  sourceSheet.prepend(imageCanvas(pixels, 900));
+  const sourceCanvas = imageCanvas(pixels, 900);
+  sourceCanvas.setAttribute('role', 'img');
+  sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
+  sourceSheet.prepend(sourceCanvas);
   const polygon = sourceSheet.querySelector('polygon');
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
   const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
@@ -174,6 +178,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function syncMode() {
     syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
+    sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   }
 
   const INVALID_CORNERS_GUIDANCE = '먼저 테두리 네 모서리가 서로 교차하지 않게 맞춰 주세요. 테두리를 고친 뒤 다시 시도해 주세요.';
@@ -420,10 +425,14 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       try {
         if (isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
-          const previews = renderEditedPages(650, activeSide);
+          const previewSide = isBook() ? normalizeSide(activeSide) : 0;
+          const previews = renderEditedPages(650, previewSide);
+          const previewCanvas = previews[previewSide];
+          previewCanvas.setAttribute('role', 'img');
+          previewCanvas.setAttribute('aria-label', resultCanvasLabel({ book: isBook(), side: previewSide }));
           const oldCanvas = resultSheet.querySelector('canvas');
-          if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
-          else resultSheet.prepend(previews[activeSide]);
+          if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
+          else resultSheet.prepend(previewCanvas);
           previewReady = true;
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
@@ -526,7 +535,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === resetButton) {
       if (!hasChanges()) return;
       restoreSettingsSnapshot(structuredClone(initialSettings));
-      activeSide = side;
+      activeSide = initialSide;
       autoSplit = undefined;
       bookDraft = undefined;
       legacyChecked = false;
@@ -618,8 +627,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     else if (target.hasAttribute('data-straighten')) {
       upgradeLegacyErasures();
       settings.straighten = target.checked;
-    } else if (target.hasAttribute('data-side')) activeSide = Number(target.value);
-    else return;
+    } else if (target.hasAttribute('data-side')) {
+      activeSide = isBook() ? normalizeSide(Number(target.value)) : 0;
+      announce(`${activeSide === 1 ? '오른쪽' : '왼쪽'} 페이지 미리보기로 전환했습니다.`);
+    } else return;
     showTab('result');
   });
   for (const input of [eraseXInput, eraseYInput]) {

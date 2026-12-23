@@ -246,7 +246,10 @@ test('OCR correction photo view keeps draft, focus and cursor while zooming on a
     await page.setViewportSize({ width: 390, height: 844 });
     await dialog.locator('[data-photo-viewport]').scrollIntoViewIfNeeded();
     assert.equal(await level.textContent(), '150%');
-    assert.equal(await textarea.isVisible(), false);
+    assert.equal(await textarea.isVisible(), true);
+    const narrowPhotoBox = await rectOf(panel);
+    const narrowTextBox = await rectOf(textarea);
+    assert.ok(narrowPhotoBox.y + narrowPhotoBox.height <= narrowTextBox.y + 2, `expected photo stacked above text, got ${JSON.stringify({ narrowPhotoBox, narrowTextBox })}`);
     assert.equal((await textareaState(dialog)).value, correctionText);
     await page.setViewportSize({ width: 1280, height: 800 });
     await dialog.locator('[data-photo-viewport]').scrollIntoViewIfNeeded();
@@ -296,7 +299,10 @@ test('OCR correction photo view keeps draft, focus and cursor while zooming on a
       return Boolean(image?.complete && image.naturalWidth > 0);
     });
     assert.equal((await photoImageState(dialog)).protocol, 'blob:');
-    assert.equal(await textarea.isVisible(), false);
+    assert.equal(await textarea.isVisible(), true);
+    const stackedPhotoBox = await rectOf(panel);
+    const stackedTextBox = await rectOf(textarea);
+    assert.ok(stackedPhotoBox.y + stackedPhotoBox.height <= stackedTextBox.y + 2, `expected photo stacked above text, got ${JSON.stringify({ stackedPhotoBox, stackedTextBox })}`);
     assert.equal((await textareaState(dialog)).value, correctionText);
 
     const viewportBox = await dialog.locator('[data-photo-viewport]').boundingBox();

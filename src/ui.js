@@ -43,6 +43,14 @@ export function escape(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 }
 
+export function contextualLabel(visibleLabel, context = '', separator = ', ') {
+  const label = String(visibleLabel ?? '').trim();
+  const suffix = String(context ?? '').trim();
+  if (!suffix) return label;
+  if (!label) return suffix;
+  return `${label}${separator}${suffix}`;
+}
+
 export function dialogHeader(title, subtitle = '') {
   return `<header class="dialog-header"><div><h2 id="dialog-title">${escape(title)}</h2>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div>
     <button type="button" class="icon-button" data-close aria-label="닫기">${icon('x')}</button></header>`;
