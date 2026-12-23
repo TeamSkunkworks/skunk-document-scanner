@@ -94,7 +94,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
               <button type="button" class="icon-button" data-photo-zoom-in aria-label="사진 확대">${icon('zoom-in')}</button>
               <button type="button" class="button secondary zoom-fit-button" data-photo-zoom-fit aria-label="사진 화면 맞춤" disabled>${icon('fit')}화면 맞춤</button>
             </div>
-            <div class="zoom-tools" role="group" aria-label="확대한 사진 이동">
+            <div class="zoom-tools" role="group" aria-label="확대한 사진 이동" data-pan-tools hidden>
               <button type="button" class="icon-button" data-photo-pan="up" aria-label="사진 위로 이동" disabled>${icon('up')}</button>
               <button type="button" class="icon-button" data-photo-pan="down" aria-label="사진 아래로 이동" disabled>${icon('down')}</button>
               <button type="button" class="icon-button" data-photo-pan="left" aria-label="사진 왼쪽으로 이동" disabled>${icon('left')}</button>
@@ -172,6 +172,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const photoZoomInButton = dialog.querySelector('[data-photo-zoom-in]');
   const photoZoomFitButton = dialog.querySelector('[data-photo-zoom-fit]');
   const photoPanButtons = [...dialog.querySelectorAll('[data-photo-pan]')];
+  const photoPanTools = dialog.querySelector('[data-pan-tools]');
   let savedText = loadSavedText();
   const hasDraft = () => normalizeCorrection(textarea.value) !== savedText;
   const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
@@ -245,11 +246,19 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     photoViewport.classList.toggle('zoomed', photoZoom.scale > 1);
     photoZoomLevel.textContent = formatZoom(photoZoom.scale);
     const busy = operationBusy();
+    const activeElement = document.activeElement;
+    const shouldRelocateFocus = !busy && photoZoom.scale <= 1 && activeElement
+      && (photoPanTools?.contains(activeElement) || activeElement === photoZoomOutButton || activeElement === photoZoomFitButton);
+    if (photoPanTools && !photoPinch.active()) photoPanTools.hidden = photoZoom.scale <= 1;
     photoToggle.disabled = busy || !photoBlob;
     photoZoomOutButton.disabled = busy || photoZoom.scale <= 1;
     photoZoomInButton.disabled = busy || photoZoom.scale >= maxZoom;
     photoZoomFitButton.disabled = busy || photoZoom.scale <= 1;
     for (const button of photoPanButtons) button.disabled = busy || photoZoom.scale <= 1;
+    if (shouldRelocateFocus) {
+      const target = !photoZoomInButton.disabled ? photoZoomInButton : photoViewport;
+      target.focus?.({ preventScroll: true });
+    }
   }
 
   function syncPhotoImage() {
@@ -402,6 +411,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   function endPhotoPan(event) {
     photoPinch.up(event);
+    if (!photoPinch.pointerCount()) applyPhotoZoom();
     if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
     photoViewport.classList.remove('dragging');
     photoPanDrag = null;
