@@ -75,7 +75,7 @@ function splitPreserved(sourcePage, savedAt) {
   return mergePreservedEntries(entries, savedAt);
 }
 
-export function describeModeChange(pages, sourceId, fromMode, toMode) {
+export function describeModeChange(pages, sourceId, toMode) {
   const to = toMode === 'book' ? 'book' : 'document';
   const entries = pages
     .map((page, index) => ({ page, number: index + 1 }))

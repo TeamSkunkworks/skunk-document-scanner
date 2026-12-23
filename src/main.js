@@ -929,13 +929,13 @@ async function editPage(doc, page, isCurrent) {
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const targetMode = originalMode === 'book' ? 'document' : 'book';
-  let modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, targetMode);
+  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode);
   let preservedCount = 0;
   let modeChangeSaved = false;
   let preservedAsNew = false;
   let editorBase = doc;
   function refreshModeChangePlan(baseDoc = editorBase) {
-    modeChangePlan = describeModeChange(baseDoc.pages, original.id, originalMode, targetMode);
+    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode);
     return modeChangePlan;
   }
   async function buildEdited(baseDoc, settings, renderSide) {
