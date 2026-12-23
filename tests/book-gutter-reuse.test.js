@@ -327,8 +327,9 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
   assert.equal(modeSwitchReadbacks.length, 1, `expected only 1 preview readback on unchanged mode switch, got ${JSON.stringify(modeSwitchReadbacks)}`);
 
   await dialog.getByRole('button', { name: '테두리', exact: true }).click();
-  await dialog.locator('[data-nudge="1,0"]').click();
   await page.evaluate(() => { window.__readbacks = []; });
+  await dialog.locator('[data-nudge="1,0"]').click();
+  await page.waitForFunction(() => window.__readbacks.some(([width, height]) => Math.max(width, height) <= 800));
   await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
   const cornerMoveReadbacks = await page.evaluate(() => window.__readbacks.slice());
   const cornerMoveGutterReadbacks = cornerMoveReadbacks.filter(([w, h]) => Math.max(w, h) <= 800);
