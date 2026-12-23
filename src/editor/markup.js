@@ -20,7 +20,7 @@ export function editorMarkup({ book, settings, side }) {
           <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
           <button type="button" class="icon-button" data-zoom-in aria-label="확대">${icon('zoom-in')}</button>
           <button type="button" class="button secondary zoom-fit-button" data-zoom-fit disabled>${icon('fit')}화면 맞춤</button>
-          <span class="zoom-tools" role="group" aria-label="확대한 화면 이동">
+          <span class="zoom-tools" role="group" aria-label="확대한 화면 이동" data-pan-tools hidden>
             <button type="button" class="icon-button" data-pan="0,-1" aria-label="위로 이동" disabled>${icon('up')}</button>
             <button type="button" class="icon-button" data-pan="0,1" aria-label="아래로 이동" disabled>${icon('down')}</button>
             <button type="button" class="icon-button" data-pan="-1,0" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>

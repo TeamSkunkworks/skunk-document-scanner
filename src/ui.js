@@ -12,6 +12,8 @@ const icons = {
   file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8m-8 3h6"/>',
   up: '<path d="m6 11 6-6 6 6m-6-6v14"/>',
   down: '<path d="m6 13 6 6 6-6m-6 6V5"/>',
+  'page-before': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="m9 10 3-3 3 3M12 7v7"/>',
+  'page-after': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="m9 14 3 3 3-3M12 10v7"/>',
   left: '<path d="M19 12H5m6 6-6-6 6-6"/>',
   right: '<path d="M5 12h14m-6 6 6-6-6-6"/>',
   'zoom-in': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M10.5 8v5M8 10.5h5"/>',
