@@ -54,6 +54,17 @@ function checkBeforeUnload(page) {
   });
 }
 
+async function dismissBeforeUnload(page, action) {
+  const prompt = page.waitForEvent('dialog', { timeout: 7000 });
+  await Promise.all([
+    prompt.then(async (dialog) => {
+      assert.equal(dialog.type(), 'beforeunload');
+      await dialog.dismiss();
+    }),
+    action(),
+  ]);
+}
+
 async function createPageFixtures(browser) {
   const page = await browser.newPage();
   try {
@@ -112,6 +123,7 @@ test('scanner pending retry warns on beforeunload until retried or discarded', {
   const retrySave = dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' });
   await retrySave.waitFor();
   assert.equal(await checkBeforeUnload(page), true);
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
 
   await page.evaluate(() => { window.__quotaFail = false; });
   await retrySave.click();
@@ -164,6 +176,7 @@ test('scanner import in progress warns on beforeunload until finished', { timeou
   await dialog.locator('#scan-files').setInputFiles({ name: 'page-1.png', mimeType: 'image/png', buffer: photo });
   await page.waitForFunction(() => window.__blobStarted === true);
   assert.equal(await checkBeforeUnload(page), true);
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
 
   await page.evaluate(() => { window.__finishBlob?.(); });
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
@@ -245,6 +258,7 @@ test('recognition warns on beforeunload during active OCR and unapplied results 
   await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
   await page.waitForFunction(() => Boolean(window.__ocrMock.pendingJob));
   assert.equal(await checkBeforeUnload(page), true);
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
 
   await dialog.getByRole('button', { name: '인식 중단' }).click();
   await dialog.locator('[data-ocr-recovery]').waitFor({ state: 'visible' });
