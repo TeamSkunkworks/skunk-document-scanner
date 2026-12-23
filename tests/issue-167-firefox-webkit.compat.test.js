@@ -110,19 +110,20 @@ async function runCompat(t, engineName, engine) {
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await page.evaluate(() => {
-    const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+    const originalArrayBuffer = File.prototype.arrayBuffer;
     window.__finishBlob = null;
     window.__blobStarted = false;
-    HTMLCanvasElement.prototype.toBlob = function (callback, ...rest) {
+    File.prototype.arrayBuffer = function (...args) {
       if (!window.__blobStarted) {
         window.__blobStarted = true;
-        window.__finishBlob = () => {
-          HTMLCanvasElement.prototype.toBlob = originalToBlob;
-          originalToBlob.call(this, callback, ...rest);
-        };
-        return;
+        return new Promise((resolve, reject) => {
+          window.__finishBlob = () => {
+            File.prototype.arrayBuffer = originalArrayBuffer;
+            originalArrayBuffer.apply(this, args).then(resolve, reject);
+          };
+        });
       }
-      return originalToBlob.call(this, callback, ...rest);
+      return originalArrayBuffer.apply(this, args);
     };
   });
   await dialog.locator('input[type=file]').setInputFiles(photo);
