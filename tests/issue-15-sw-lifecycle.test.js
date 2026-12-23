@@ -589,7 +589,7 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
 
   await tab2.evaluate(() => { window.__tab2Alive = true; });
   await Promise.all([
-    tab1.waitForNavigation(),
+    tab1.waitForEvent('load'),
     tab1.getByRole('button', { name: '새 버전 적용하기' }).click(),
   ]);
 
