@@ -160,6 +160,33 @@ test('renderPages with split null performs one readback and splits across all sp
       ctx.fillRect(240, 80, 40, 40);
     });
 
+    function paintTextPage(ctx, x0, x1, y0, y1) {
+      ctx.fillStyle = '#1f1c18';
+      ctx.font = 'bold 16px sans-serif';
+      const line = 'The quick brown fox jumps over the lazy dog 0123456789';
+      for (let y = y0; y < y1; y += 26) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x0, y - 16, x1 - x0, 22);
+        ctx.clip();
+        ctx.fillText(line + ' ' + line, x0, y);
+        ctx.restore();
+      }
+    }
+
+    const textUpright = makeSheet(1600, 1000, (ctx) => {
+      paintTextPage(ctx, 90, 650, 110, 910);
+      paintTextPage(ctx, 730, 1510, 110, 910);
+    });
+
+    const textHorizontal = makeSheet(1000, 1600, (ctx) => {
+      ctx.save();
+      ctx.translate(0, 1600);
+      ctx.rotate(-Math.PI / 2);
+      ctx.drawImage(textUpright, 0, 0);
+      ctx.restore();
+    });
+
     function runBook(source, spreadTurns, maxSide, option) {
       return withReadbackCount(() => renderPages(source, {
         mode: 'book',
@@ -199,10 +226,20 @@ test('renderPages with split null performs one readback and splits across all sp
     const smallPages = smallSource.value.map(tally);
     smallSource.value.forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
 
+    const textValley = {};
+    for (const [turns, source] of [[0, textUpright], [1, textHorizontal]]) {
+      const expectedSplit = detectSpreadGutter(source, corners, turns);
+      const rendered = runBook(source, turns, 1200);
+      const pages = rendered.value.map((canvas) => ({ width: canvas.width, height: canvas.height }));
+      rendered.value.forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
+      textValley[turns] = { readbacks: rendered.readbacks, expectedSplit, pages };
+    }
+
     return {
       byTurns,
       tinyLimit: { readbacks: tinyLimit.readbacks, expectedSplit: byTurns[0].expectedSplit, pages: tinyPages },
       smallSource: { readbacks: smallSource.readbacks, expectedSplit: smallExpectedSplit, pages: smallPages },
+      textValley,
     };
   });
 
@@ -246,6 +283,20 @@ test('renderPages with split null performs one readback and splits across all sp
   );
   assert.ok(result.smallSource.pages[0].red > 100 && result.smallSource.pages[0].blue === 0);
   assert.ok(result.smallSource.pages[1].blue > 100 && result.smallSource.pages[1].red === 0);
+
+  for (const turns of [0, 1]) {
+    const entry = result.textValley[turns];
+    assert.equal(entry.readbacks, 1, `text-valley spreadTurns ${turns} should read source once`);
+    assert.ok(
+      Math.abs(entry.expectedSplit - 0.5) >= 0.04,
+      `text-valley spreadTurns ${turns} expected off-center split, got ${entry.expectedSplit}`,
+    );
+    const renderedSplit = entry.pages[0].width / (entry.pages[0].width + entry.pages[1].width);
+    assert.ok(
+      Math.abs(renderedSplit - entry.expectedSplit) <= splitTolerance,
+      `text-valley spreadTurns ${turns} rendered split ${renderedSplit} should match detectSpreadGutter ${entry.expectedSplit}`,
+    );
+  }
 
   assert.deepEqual(errors, []);
 });
@@ -297,6 +348,8 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
 
   await page.getByRole('button', { name: '자르기 · 보정' }).first().click();
   await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '가림 지우기' }).click());
+  await dialog.locator('[data-erase-x]').fill('85');
+  await dialog.locator('[data-erase-y]').fill('50');
   await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '선택 위치 지우기' }).click());
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
@@ -326,9 +379,26 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
   assert.equal(modeSwitchGutterReadbacks.length, 0, `expected 0 gutter readbacks when returning to book mode with unchanged corners and spreadTurns, got ${JSON.stringify(modeSwitchReadbacks)}`);
   assert.equal(modeSwitchReadbacks.length, 1, `expected only 1 preview readback on unchanged mode switch, got ${JSON.stringify(modeSwitchReadbacks)}`);
 
-  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  assert.equal(await dialog.locator('[data-undo]').isDisabled(), false);
+  await waitForPreviewRender(page, () => dialog.locator('[data-split]').evaluate((input) => {
+    input.value = '35';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }));
+  assert.equal(await dialog.locator('[data-undo]').isDisabled(), true, 'manual split moving seam left of erasure should rebind erasure to right side');
+
   await page.evaluate(() => { window.__readbacks = []; });
-  await dialog.locator('[data-nudge="1,0"]').click();
+  await waitForPreviewRender(page, () => dialog.locator('[data-auto-split]').click());
+  assert.equal(await dialog.locator('[data-undo]').isDisabled(), false, 'returning to auto split should rebind erasure back to left side');
+  const autoSplitReadbacks = await page.evaluate(() => window.__readbacks.slice());
+  assert.equal(autoSplitReadbacks.length, 0, `expected 0 readbacks on cached auto split with warm renderCache, got ${JSON.stringify(autoSplitReadbacks)}`);
+
+  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  const syncNudgeReadbacks = await page.evaluate(() => {
+    window.__readbacks = [];
+    document.querySelector('[data-nudge="1,0"]').click();
+    return window.__readbacks.length;
+  });
+  assert.equal(syncNudgeReadbacks, 0, 'corner change should defer gutter detection until rAF');
   await page.waitForFunction(() => window.__readbacks.some(([width, height]) => Math.max(width, height) <= 800));
   await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
   const cornerMoveReadbacks = await page.evaluate(() => window.__readbacks.slice());

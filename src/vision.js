@@ -20,6 +20,7 @@ export {
 export {
   detectGutter,
   detectSpreadGutter,
+  quarterTurns,
 } from './vision/geometry.js';
 
 export {

@@ -230,7 +230,7 @@ export function gutterFromSpread(spreadImage) {
 export function spreadGutter(source, geometry, spreadTurns = 0) {
   const input = readSource(source, geometry, GUTTER_SIDE * 2);
   const [width, height] = fit(geometry.width, geometry.height, GUTTER_SIDE);
-  const spread = rectify(input, geometry.matrix, width, height, quarterTurns(spreadTurns));
+  const spread = rectify(input, geometry.matrix, width, height, spreadTurns);
   return gutterFromSpread(spread);
 }
 
@@ -239,7 +239,7 @@ export function detectGutter(source, corners) {
 }
 
 export function detectSpreadGutter(source, corners, spreadTurns = 0) {
-  return spreadGutter(source, cropGeometry(source, corners), spreadTurns);
+  return spreadGutter(source, cropGeometry(source, corners), quarterTurns(spreadTurns));
 }
 
 export function invertMatrix(matrix) {

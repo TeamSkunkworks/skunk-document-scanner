@@ -1,4 +1,4 @@
-import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
+import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
@@ -49,13 +49,13 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let autoSplitCache;
   const autoSplitKey = () => JSON.stringify({
     corners: canonicalValue(settings.corners),
-    spreadTurns: ((settings.spreadTurns ?? 0) % 4 + 4) % 4,
+    spreadTurns: quarterTurns(settings.spreadTurns),
   });
   const hasAutoSplit = () => autoSplitCache?.key === autoSplitKey();
   const automaticSplit = () => {
     const key = autoSplitKey();
     if (autoSplitCache?.key !== key) {
-      autoSplitCache = { key, value: detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0) };
+      autoSplitCache = { key, value: detectSpreadGutter(pixels, settings.corners, quarterTurns(settings.spreadTurns)) };
     }
     return autoSplitCache.value;
   };
@@ -419,7 +419,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
     drawOutline({ polygons, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
-    if (settings.erasures.length && !(isBook() && settings.split == null && !hasAutoSplit())) {
+    if (isBook() && settings.erasures.length && (settings.split != null || hasAutoSplit())) {
       try {
         settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
       } catch {
