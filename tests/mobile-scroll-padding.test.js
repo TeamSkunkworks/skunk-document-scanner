@@ -114,21 +114,31 @@ async function traverseWorkspaceWithKeyboard(page, label) {
 
   await page.locator('.mobile-header .brand').focus();
   let visitedForward = 0;
+  let reachedNav = false;
   for (let step = 0; step < 120; step += 1) {
     await page.keyboard.press('Tab');
     const inNav = await page.evaluate(() => Boolean(document.activeElement?.closest('.mobile-nav')));
-    if (inNav) break;
+    if (inNav) {
+      reachedNav = true;
+      break;
+    }
     if (await assertFocusedControlNotObscured(page, `${label} forward step ${step + 1}`)) visitedForward += 1;
   }
+  assert.equal(reachedNav, true, `${label}: expected forward Tab traversal to reach .mobile-nav within 120 steps`);
   assert.ok(visitedForward >= firstFocusable, `${label}: expected to visit at least ${firstFocusable} controls forward, visited ${visitedForward}`);
 
   let visitedBackward = 0;
+  let reachedHeader = false;
   for (let step = 0; step < 120; step += 1) {
     await page.keyboard.press('Shift+Tab');
     const inHeader = await page.evaluate(() => Boolean(document.activeElement?.closest('.mobile-header')));
-    if (inHeader) break;
+    if (inHeader) {
+      reachedHeader = true;
+      break;
+    }
     if (await assertFocusedControlNotObscured(page, `${label} backward step ${step + 1}`)) visitedBackward += 1;
   }
+  assert.equal(reachedHeader, true, `${label}: expected backward Shift+Tab traversal to reach .mobile-header within 120 steps`);
   assert.ok(visitedBackward >= firstFocusable, `${label}: expected to visit at least ${firstFocusable} controls backward, visited ${visitedBackward}`);
 }
 
