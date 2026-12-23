@@ -247,8 +247,8 @@ test('editor crop zoom keeps handle ratios and saved corner coordinates unchange
 
   await dialog.getByRole('button', { name: '오른쪽 아래', exact: true }).click();
   for (let i = 0; i < 20; i++) {
-    await dialog.getByRole('button', { name: '선택한 모서리 왼쪽으로 이동' }).click();
-    await dialog.getByRole('button', { name: '선택한 모서리 위로 이동' }).click();
+    await dialog.getByRole('button', { name: '왼쪽, 선택한 모서리 이동' }).click();
+    await dialog.getByRole('button', { name: '위, 선택한 모서리 이동' }).click();
   }
   assert.match(await dialog.locator('[data-editor-status]').textContent(), /오른쪽 아래 모서리 위치 가로 60%, 세로 60%/);
   assert.equal(await level.textContent(), '200%');

@@ -1,11 +1,11 @@
 import { SEARCH_EXCERPT_LIMIT, pageThumbnail, summaryThumbnail } from './store.js';
-import { escape, icon } from './ui.js';
+import { contextualLabel, escape, icon } from './ui.js';
 import { storageStatusCopy } from './storage.js';
 
 const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
 const date = (value) => day.format(new Date(value));
-const brand = `<button type="button" class="brand" data-action="home" aria-label="스컹크 스캔 보관함">
-  <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small>SKUNK SCAN</small></span></button>`;
+const brand = `<button type="button" class="brand" data-action="home" aria-label="${escape(contextualLabel('스컹크 스캔', '보관함', ' '))}">
+  <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small aria-hidden="true">SKUNK SCAN</small></span></button>`;
 const originNote = '앱은 스캔과 OCR을 올리지 않습니다. 데이터는 이 브라우저 출처에 있으며 같은 출처와 격리되지 않습니다. 신뢰하는 HTTPS 전용 주소가 안전하고, 브라우저 데이터 삭제는 막지 않습니다.';
 const footerNote = '스캔과 OCR은 올리지 않습니다. 저장은 이 브라우저 출처이며 전용 금고가 아닙니다. 신뢰하는 HTTPS 전용 주소가 안전합니다.';
 const local = `<span class="local-badge">${icon('lock')}<span data-local>이 브라우저에 저장</span></span>`;
@@ -143,10 +143,12 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const expanded = expandedIds?.has?.(doc.id) ?? false;
   const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
   if (!shownHits.length) return '';
-  const toggleLabel = expanded
-    ? `${doc.title} 나머지 ${omitted}페이지 검색 결과 접기`
-    : `${doc.title} 나머지 ${omitted}페이지 검색 결과 더 보기`;
-  return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`}</button></li>` : ''}</ul>`;
+  const toggleText = expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`;
+  const toggleLabel = contextualLabel(
+    toggleText,
+    expanded ? `${doc.title} 검색 결과` : `${doc.title} 검색 결과 더 보기`,
+  );
+  return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${toggleText}</button></li>` : ''}</ul>`;
 }
 
 export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
