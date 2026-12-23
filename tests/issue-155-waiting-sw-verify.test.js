@@ -313,6 +313,7 @@ test('E2E: apply button re-verifies waiting worker and refuses to apply if cache
   await context.addInitScript(() => {
     let waitingComplete = true;
     window.__skipWaitingCalls = 0;
+    window.__waitingVerifyCalls = 0;
     window.__breakWaitingCache = () => {
       waitingComplete = false;
     };
@@ -329,6 +330,7 @@ test('E2E: apply button re-verifies waiting worker and refuses to apply if cache
       state: 'installed',
       postMessage: (msg, ports) => {
         if (msg?.type === 'skunk:precache-status') {
+          window.__waitingVerifyCalls += 1;
           ports?.[0]?.postMessage({
             type: 'skunk:precache-status',
             complete: waitingComplete,
@@ -336,6 +338,11 @@ test('E2E: apply button re-verifies waiting worker and refuses to apply if cache
           });
         } else if (msg?.type === 'SKIP_WAITING') {
           window.__skipWaitingCalls += 1;
+          ports?.[0]?.postMessage({
+            type: 'SKIP_WAITING',
+            applied: waitingComplete,
+            missing: waitingComplete ? [] : ['scan.svg'],
+          });
         }
       },
     };
@@ -359,12 +366,14 @@ test('E2E: apply button re-verifies waiting worker and refuses to apply if cache
   await page.goto(`http://127.0.0.1:${port}/`);
   await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();
 
+  const verifyCallsBeforeClick = await page.evaluate(() => window.__waitingVerifyCalls);
   await page.evaluate(() => window.__breakWaitingCache());
   await page.getByRole('button', { name: '새 버전 적용하기' }).click();
 
   await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).waitFor();
   assert.equal(await page.getByRole('button', { name: '새 버전 적용하기' }).count(), 0);
-  assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 0);
+  assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 1);
+  assert.equal(await page.evaluate(() => window.__waitingVerifyCalls), verifyCallsBeforeClick);
   assert.equal(
     await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('완전하지 않아 적용하지 않았어요')),
     true,
@@ -476,7 +485,7 @@ test('E2E: unresponsive waiting worker keeps apply entry point and distinguishes
   await page.getByRole('button', { name: '새 버전 적용하기' }).click();
   await page.getByRole('button', { name: '오프라인 설치 다시 시도' }).waitFor();
   assert.equal(
-    await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('상태를 확인하지 못해 적용하지 않았어요')),
+    await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent.includes('응답이 시간 내에 오지 않아 적용하지 않았어요')),
     true,
   );
 });
