@@ -293,17 +293,24 @@ export function createViewportZoomController({
     return true;
   }
 
+  function handleLostPointerCapture(event, viewport = getViewport?.()) {
+    if (!viewport || event.target !== viewport) return false;
+    return handlePointerUp(event);
+  }
+
   function bind(viewport = getViewport?.()) {
     if (!viewport) return () => {};
     const onKeyDown = (event) => handleKeyDown(event, viewport);
     const onWheel = (event) => handleWheel(event, viewport);
     const onPointerDown = (event) => handlePointerDown(event, viewport);
+    const onLostPointerCapture = (event) => handleLostPointerCapture(event, viewport);
     viewport.addEventListener('keydown', onKeyDown);
     viewport.addEventListener('wheel', onWheel, { passive: false });
     viewport.addEventListener('pointerdown', onPointerDown);
     viewport.addEventListener('pointermove', handlePointerMove);
     viewport.addEventListener('pointerup', handlePointerUp);
     viewport.addEventListener('pointercancel', handlePointerUp);
+    viewport.addEventListener('lostpointercapture', onLostPointerCapture);
     return () => {
       viewport.removeEventListener('keydown', onKeyDown);
       viewport.removeEventListener('wheel', onWheel);
@@ -311,6 +318,7 @@ export function createViewportZoomController({
       viewport.removeEventListener('pointermove', handlePointerMove);
       viewport.removeEventListener('pointerup', handlePointerUp);
       viewport.removeEventListener('pointercancel', handlePointerUp);
+      viewport.removeEventListener('lostpointercapture', onLostPointerCapture);
     };
   }
 
@@ -330,6 +338,7 @@ export function createViewportZoomController({
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,
+    handleLostPointerCapture,
     bind,
   };
 }

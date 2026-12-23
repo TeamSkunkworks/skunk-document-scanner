@@ -320,6 +320,7 @@ test('createViewportZoomController supports pointer drag, pinch handoff, custom 
   assert.equal(viewport.listenerCount('pointermove'), 0);
   assert.equal(viewport.listenerCount('pointerup'), 0);
   assert.equal(viewport.listenerCount('pointercancel'), 0);
+  assert.equal(viewport.listenerCount('lostpointercapture'), 0);
 });
 
 test('createViewportZoomController enforces canPan and canInteract on pointerdown and dispatches bound keydown and wheel events', (t) => {
@@ -405,4 +406,62 @@ test('createViewportZoomController enforces canPan and canInteract on pointerdow
   viewport.dispatch('keydown', afterUnbindKey);
   assert.equal(afterUnbindKey.defaultPrevented, false);
   assert.equal(controller.getState().scale, 2);
+});
+
+test('createViewportZoomController cleans up drag and pinch on pointercancel and viewport lostpointercapture', (t) => {
+  withMockBrowserGlobals(t);
+  const viewport = createFakeViewport({
+    clientWidth: 200,
+    clientHeight: 200,
+    rect: { left: 0, top: 0, width: 200, height: 200 },
+    padding: { paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' },
+  });
+  const content = createFakeContent({ offsetWidth: 200, offsetHeight: 200 });
+  let pinchEnds = 0;
+
+  const controller = createViewportZoomController({
+    getViewport: () => viewport,
+    getContent: () => content,
+    onPinchEnd: () => {
+      pinchEnds += 1;
+    },
+  });
+
+  const unbind = controller.bind(viewport);
+  const stageTarget = { closest: () => null };
+  const childHandle = { closest: () => null };
+
+  controller.setScale(2);
+  viewport.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, target: stageTarget });
+  assert.equal(viewport.classList.contains('dragging'), true);
+  assert.equal(controller.pointerCount(), 1);
+
+  viewport.dispatch('lostpointercapture', { pointerId: 1, target: childHandle });
+  assert.equal(viewport.classList.contains('dragging'), true);
+  assert.equal(controller.pointerCount(), 1);
+
+  viewport.dispatch('lostpointercapture', { pointerId: 1, target: viewport });
+  assert.equal(viewport.classList.contains('dragging'), false);
+  assert.equal(controller.pointerCount(), 0);
+
+  viewport.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 80, clientY: 100, target: stageTarget });
+  viewport.dispatch('pointerdown', { pointerId: 3, button: 0, clientX: 120, clientY: 100, target: stageTarget });
+  assert.equal(controller.pinchActive(), true);
+  assert.equal(controller.pointerCount(), 2);
+
+  viewport.dispatch('lostpointercapture', { pointerId: 2, target: childHandle });
+  assert.equal(controller.pinchActive(), true);
+  assert.equal(controller.pointerCount(), 2);
+  assert.equal(pinchEnds, 0);
+
+  viewport.dispatch('lostpointercapture', { pointerId: 2, target: viewport });
+  assert.equal(controller.pinchActive(), false);
+  assert.equal(controller.pointerCount(), 1);
+  assert.equal(pinchEnds, 0);
+
+  viewport.dispatch('pointercancel', { pointerId: 3 });
+  assert.equal(controller.pointerCount(), 0);
+  assert.equal(pinchEnds, 1);
+
+  unbind();
 });

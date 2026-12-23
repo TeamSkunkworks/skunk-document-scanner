@@ -66,6 +66,10 @@ export function createPageZoomController({ app, getCurrentPage }) {
   app.addEventListener('pointermove', controller.handlePointerMove);
   app.addEventListener('pointerup', controller.handlePointerUp);
   app.addEventListener('pointercancel', controller.handlePointerUp);
+  app.addEventListener('lostpointercapture', (event) => {
+    const viewport = event.target.closest?.('[data-page-viewport]');
+    if (viewport) controller.handleLostPointerCapture(event, viewport);
+  });
 
   window.addEventListener('resize', () => {
     if (app.querySelector('[data-page-viewport]')) applyPageZoom();
