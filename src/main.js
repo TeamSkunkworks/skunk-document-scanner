@@ -1,10 +1,7 @@
 import './style.css';
-import { applyOcrPatch, isEditedOcr, mergePreservedOcr, openBackupDialog, openConfirm, openExport, openRecognition, openRename, openRestoreDialog, preservedOcrWithoutLines } from './actions.js';
-import { createBackupBlob } from './backup.js';
+import { openConfirm, openRename } from './actions/dialogs.js';
+import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
-import { canonicalSettingsKey, openEditor } from './editor.js';
-import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
-import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
@@ -13,7 +10,7 @@ import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
-import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
+import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
 
@@ -62,6 +59,9 @@ let versionChangeScreenShown = false;
 let syncDeferred = false;
 let syncRunning = null;
 let pendingEditor;
+let pendingWorkflow;
+let pendingWorkflowAction;
+let pendingWorkflowTrigger;
 let historyPop = false;
 let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
@@ -850,155 +850,226 @@ async function loadBackupEntry(docId, signal) {
   return { doc, sources };
 }
 
-function openDocumentBackup(doc) {
-  openBackupDialog({
-    heading: '문서 백업',
-    description: `‘${doc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
-    async createBackup(onProgress, { signal }) {
-      return createBackupBlob([await loadBackupEntry(doc.id, signal)], { onProgress, signal });
-    },
-  });
+const VIEWPORT_ACTIONS = new Set(['zoom-in', 'zoom-out', 'zoom-fit', 'pan-up', 'pan-down', 'pan-left', 'pan-right']);
+
+function clearPendingWorkflow() {
+  pendingWorkflowTrigger?.removeAttribute('aria-busy');
+  pendingWorkflow = undefined;
+  pendingWorkflowAction = undefined;
+  pendingWorkflowTrigger = undefined;
 }
 
-function openLibraryBackup() {
-  openBackupDialog({
-    heading: '전체 백업',
-    description: `보관함의 문서 ${summaries.size}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
-    async createBackup(onProgress, { signal }) {
-      const entries = [];
-      for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId, signal));
-      return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress, signal });
-    },
-  });
-}
-
-function openBackupRestore() {
-  let restoredCount = 0;
-  openRestoreDialog({
-    async restore(parsed) {
-      restoredCount = parsed.documents.length;
-      let restoredSummaries;
-      try {
-        restoredSummaries = await library.restore(parsed.documents);
-      } catch (error) {
-        recordStorageWriteFailure('restore', error);
-        throw error;
-      }
-      for (const summary of restoredSummaries) {
-        summaries.set(summary.id, summary);
-        dropLegacyOcrPages(summary.id);
-      }
-    },
-    onRestored() {
-      go(null, undefined, true);
-      toast(restoredCount === 1 ? '백업을 복원했어요. 1개 문서를 보관함에 추가했어요.' : `백업을 복원했어요. ${restoredCount}개 문서를 보관함에 추가했어요.`);
-      void storageUI.refreshStatus();
-    },
-  });
-}
-
-function scan(doc, importOnly) {
-  let target = doc;
-  let newest;
-  let preservedAsNew = false;
-  const added = [];
-  const noteExplicit = (event) => {
-    const scanner = document.querySelector('dialog.scanner-dialog[open]');
-    if (!scanner) return;
-    const explicit = event.type === 'keydown'
-      ? event.key === 'Escape'
-      : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close], [data-discard-captures]'));
-    if (explicit) explicitClose = true;
-  };
-  document.addEventListener('click', noteExplicit, true);
-  document.addEventListener('keydown', noteExplicit, true);
-  openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (doc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
-    const raw = pixels ?? await decodeImage(blob);
+async function runLazyWorkflow(actionName, checkCurrent, loadAndOpen, trigger) {
+  if (pendingWorkflow?.() || hasOpenDialog()) return;
+  const generation = navigation;
+  const isCurrent = () => pendingWorkflow === isCurrent && generation === navigation && !hasOpenDialog() && checkCurrent();
+  pendingWorkflow = isCurrent;
+  pendingWorkflowAction = actionName;
+  pendingWorkflowTrigger = trigger;
+  trigger?.setAttribute('aria-busy', 'true');
+  try {
+    let open;
     try {
-      const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
-      const source = {
-        id: id(), blob,
-        settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
-      };
-      const importedFileKey = pixels ? undefined : fileKey;
-      const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
-        try {
-          const thumbnail = await thumbnailOrNull(canvas);
-          return {
-            id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
-            ...(thumbnail ? { thumbnail } : {}),
-            ...(importedFileKey ? { importedFileKey } : {}),
-          };
-        } finally {
-          if (canvas) {
-            canvas.width = 0;
-            canvas.height = 0;
+      open = await loadAndOpen(isCurrent);
+    } catch (error) {
+      if (isCurrent()) throw error;
+      return;
+    }
+    if (!isCurrent()) return;
+    if (typeof open === 'function') open();
+  } finally {
+    if (pendingWorkflow === isCurrent) {
+      clearPendingWorkflow();
+    } else {
+      trigger?.removeAttribute('aria-busy');
+    }
+  }
+}
+
+async function openDocumentBackup(doc, trigger) {
+  await runLazyWorkflow('backup-doc', () => activeDoc?.id === doc.id, async () => {
+    const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
+      import('./actions/backup.js'),
+      import('./backup.js'),
+    ]);
+    return () => {
+      const currentDoc = activeDoc;
+      openBackupDialog({
+        heading: '문서 백업',
+        description: `‘${currentDoc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
+        async createBackup(onProgress, { signal }) {
+          return createBackupBlob([await loadBackupEntry(currentDoc.id, signal)], { onProgress, signal });
+        },
+      });
+    };
+  }, trigger);
+}
+
+async function openLibraryBackup(trigger) {
+  await runLazyWorkflow('backup-library', () => activeDoc === null, async () => {
+    const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
+      import('./actions/backup.js'),
+      import('./backup.js'),
+    ]);
+    return () => openBackupDialog({
+      heading: '전체 백업',
+      description: `보관함의 문서 ${summaries.size}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
+      async createBackup(onProgress, { signal }) {
+        const entries = [];
+        for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId, signal));
+        return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress, signal });
+      },
+    });
+  }, trigger);
+}
+
+async function openBackupRestore(trigger) {
+  await runLazyWorkflow('restore-backup', () => activeDoc === null, async () => {
+    const { openRestoreDialog } = await import('./actions/backup.js');
+    return () => {
+      let restoredCount = 0;
+      openRestoreDialog({
+        async restore(parsed) {
+          restoredCount = parsed.documents.length;
+          let restoredSummaries;
+          try {
+            restoredSummaries = await library.restore(parsed.documents);
+          } catch (error) {
+            recordStorageWriteFailure('restore', error);
+            throw error;
           }
+          for (const summary of restoredSummaries) {
+            summaries.set(summary.id, summary);
+            dropLegacyOcrPages(summary.id);
+          }
+        },
+        onRestored() {
+          go(null, undefined, true);
+          toast(restoredCount === 1 ? '백업을 복원했어요. 1개 문서를 보관함에 추가했어요.' : `백업을 복원했어요. ${restoredCount}개 문서를 보관함에 추가했어요.`);
+          void storageUI.refreshStatus();
+        },
+      });
+    };
+  }, trigger);
+}
+
+async function scan(doc, importOnly, trigger) {
+  await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
+    const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
+      import('./scanner.js'),
+      import('./vision/detect.js'),
+      import('./vision/render.js'),
+    ]);
+    return () => {
+      const currentDoc = doc ? activeDoc : null;
+      let target = currentDoc;
+      let newest;
+      let preservedAsNew = false;
+      const added = [];
+      const noteExplicit = (event) => {
+        const scanner = document.querySelector('dialog.scanner-dialog[open]');
+        if (!scanner) return;
+        const explicit = event.type === 'keydown'
+          ? event.key === 'Escape'
+          : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close], [data-discard-captures]'));
+        if (explicit) explicitClose = true;
+      };
+      document.addEventListener('click', noteExplicit, true);
+      document.addEventListener('keydown', noteExplicit, true);
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
+        const raw = pixels ?? await decodeImage(blob);
+        try {
+          const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
+          const source = {
+            id: id(), blob,
+            settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+          };
+          const importedFileKey = pixels ? undefined : fileKey;
+          const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              return {
+                id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+                ...(thumbnail ? { thumbnail } : {}),
+                ...(importedFileKey ? { importedFileKey } : {}),
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+          const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
+          try {
+            target = await appendDoc(receiving, pages, { source });
+          } catch (error) {
+            if (!isLibraryConflict(error)) throw error;
+            if (error.code === 'changed') {
+              const latest = await library.get(receiving.id);
+              if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
+              target = await appendDoc(latest, pages, { source });
+            } else {
+              target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+              preservedAsNew = true;
+            }
+          }
+          added.push(...pages);
+          newest = pages[0].id;
+          return pages.length;
+        } finally {
+          if (!pixels) raw.close?.();
         }
-      }));
-      const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-      try {
-        target = await appendDoc(receiving, pages, { source });
-      } catch (error) {
-        if (!isLibraryConflict(error)) throw error;
-        if (error.code === 'changed') {
-          const latest = await library.get(receiving.id);
-          if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
-          target = await appendDoc(latest, pages, { source });
-        } else {
-          target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
-          preservedAsNew = true;
+      }, onFinish(count, pending = 0, failureSummary) {
+        document.removeEventListener('click', noteExplicit, true);
+        document.removeEventListener('keydown', noteExplicit, true);
+        const closedExplicitly = explicitClose;
+        explicitClose = false;
+        const { quota, other, cancelled = 0 } = failureSummary;
+        const failurePending = quota + other;
+        const failureReason = quota > 0 && other > 0
+          ? ` 저장 공간 부족 ${quota}장, 그 외 원인 ${other}장이에요.`
+          : '';
+        const failed = !failurePending ? '' : count
+          ? quota && !other
+            ? `실패한 사진 ${failurePending}장은 저장 공간이 부족해 보관함에 없어요.`
+            : `실패한 사진 ${failurePending}장은 보관함에 저장되지 않았어요.${failureReason}`
+          : quota && !other
+            ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.`
+            : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.${failureReason}`;
+        const cancelledText = !cancelled ? '' : count
+          ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
+          : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
+        const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
+        if (count) {
+          storageUI.clearMessage();
+          const next = target;
+          if (activeDoc?.id === next.id) activeDoc = next;
+          if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
+          else if (!historyPop && !routeId()) render();
+          const success = preservedAsNew
+            ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
+            : `${count}장을 보관함에 저장했어요.`;
+          toast(notSaved ? `${success} ${notSaved}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
+        } else if (pending) {
+          if (!historyPop && !routeId()) render();
+          toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
         }
-      }
-      added.push(...pages);
-      newest = pages[0].id;
-      return pages.length;
-    } finally {
-      if (!pixels) raw.close?.();
-    }
-  }, onFinish(count, pending = 0, failureSummary) {
-    document.removeEventListener('click', noteExplicit, true);
-    document.removeEventListener('keydown', noteExplicit, true);
-    const closedExplicitly = explicitClose;
-    explicitClose = false;
-    const { quota, other, cancelled = 0 } = failureSummary;
-    const failurePending = quota + other;
-    const failureReason = quota > 0 && other > 0
-      ? ` 저장 공간 부족 ${quota}장, 그 외 원인 ${other}장이에요.`
-      : '';
-    const failed = !failurePending ? '' : count
-      ? quota && !other
-        ? `실패한 사진 ${failurePending}장은 저장 공간이 부족해 보관함에 없어요.`
-        : `실패한 사진 ${failurePending}장은 보관함에 저장되지 않았어요.${failureReason}`
-      : quota && !other
-        ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.`
-        : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.${failureReason}`;
-    const cancelledText = !cancelled ? '' : count
-      ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
-      : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
-    const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-    if (count) {
-      storageUI.clearMessage();
-      const next = target;
-      if (activeDoc?.id === next.id) activeDoc = next;
-      if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
-      else if (!historyPop && !routeId()) render();
-      const success = preservedAsNew
-        ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
-        : `${count}장을 보관함에 저장했어요.`;
-      toast(notSaved ? `${success} ${notSaved}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
-    } else if (pending) {
-      if (!historyPop && !routeId()) render();
-      toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
-    }
-    if (count) void storageUI.refreshStatus();
-  } });
+        if (count) void storageUI.refreshStatus();
+      } });
+    };
+  }, trigger);
 }
 
 async function editPage(doc, page, isCurrent) {
   const original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+  const [{ canonicalSettingsKey, openEditor }, { buildModeChangePages, describeModeChange, restructurePagesForModeChange }] = await Promise.all([
+    import('./editor.js'),
+    import('./mode-change.js'),
+  ]);
+  if (!isCurrent()) return;
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const targetMode = originalMode === 'book' ? 'document' : 'book';
   let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode);
@@ -1169,6 +1240,9 @@ app.addEventListener('click', async (event) => {
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
   if (action !== 'edit') pendingEditor = undefined;
+  if (action !== pendingWorkflowAction && !VIEWPORT_ACTIONS.has(action)) {
+    clearPendingWorkflow();
+  }
   try {
     switch (action) {
       case 'home': go(null); break;
@@ -1190,8 +1264,8 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
-      case 'scan': scan(doc, false); break;
-      case 'import': scan(doc, true); break;
+      case 'scan': await scan(doc, false, button); break;
+      case 'import': await scan(doc, true, button); break;
       case 'help': help(); break;
       case 'refresh-storage': {
         await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
@@ -1253,38 +1327,51 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
-      case 'backup-doc': openDocumentBackup(doc); break;
-      case 'backup-library': openLibraryBackup(); break;
-      case 'restore-backup': openBackupRestore(); break;
-      case 'export': openExport(doc, page); break;
+      case 'backup-doc': await openDocumentBackup(doc, button); break;
+      case 'backup-library': await openLibraryBackup(button); break;
+      case 'restore-backup': await openBackupRestore(button); break;
+      case 'export': {
+        await runLazyWorkflow('export', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page?.id, async () => {
+          const { openExport } = await import('./actions/export.js');
+          return () => openExport(activeDoc, selectedPage(activeDoc));
+        }, button);
+        break;
+      }
       case 'ocr': {
-        let live = doc;
-        openRecognition({ doc, page, async save(updates) {
-          if ([...updates.keys()].some((pageId) => !live.pages.some((item) => item.id === pageId))) {
-            throw new Error('페이지가 삭제되어 적용할 수 없어요.');
-          }
-          const changedPages = live.pages
-            .filter((item) => updates.has(item.id))
-            .map((item) => applyOcrPatch(item, updates.get(item.id)));
-          live = await savePageTexts(live, changedPages);
-        }, async reload() {
-          live = await reloadDocument(doc.id);
-          return live;
-        }, async saveAsNew(updates) {
-          const pages = live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item);
-          for (const [pageId, patch] of updates) {
-            if (pages.some((item) => item.id === pageId)) continue;
-            const missing = doc.pages.find((item) => item.id === pageId);
-            if (missing) pages.push(applyOcrPatch(missing, patch));
-          }
-          const next = await saveAsNewDocument({ ...live, pages });
-          live = next;
-          if (activeDoc?.id === doc.id) {
-            activeDoc = next;
-            setRoute(next.id, true);
-          }
-          return next;
-        }, onSaved: () => render('[data-action="ocr"]') });
+        await runLazyWorkflow('ocr', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page?.id, async () => {
+          const { openRecognition } = await import('./actions/recognition.js');
+          return () => {
+            const currentDoc = activeDoc;
+            const currentPage = selectedPage(currentDoc);
+            let live = currentDoc;
+            openRecognition({ doc: currentDoc, page: currentPage, async save(updates) {
+              if ([...updates.keys()].some((pageId) => !live.pages.some((item) => item.id === pageId))) {
+                throw new Error('페이지가 삭제되어 적용할 수 없어요.');
+              }
+              const changedPages = live.pages
+                .filter((item) => updates.has(item.id))
+                .map((item) => applyOcrPatch(item, updates.get(item.id)));
+              live = await savePageTexts(live, changedPages);
+            }, async reload() {
+              live = await reloadDocument(currentDoc.id);
+              return live;
+            }, async saveAsNew(updates) {
+              const pages = live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item);
+              for (const [pageId, patch] of updates) {
+                if (pages.some((item) => item.id === pageId)) continue;
+                const missing = currentDoc.pages.find((item) => item.id === pageId);
+                if (missing) pages.push(applyOcrPatch(missing, patch));
+              }
+              const next = await saveAsNewDocument({ ...live, pages });
+              live = next;
+              if (activeDoc?.id === currentDoc.id) {
+                activeDoc = next;
+                setRoute(next.id, true);
+              }
+              return next;
+            }, onSaved: () => render('[data-action="ocr"]') });
+          };
+        }, button);
         break;
       }
       case 'rename': {
@@ -1421,6 +1508,7 @@ app.addEventListener('submit', async (event) => {
   }
   setFieldError(input, errorEl, '');
   pendingEditor = undefined;
+  clearPendingWorkflow();
   const position = input.valueAsNumber;
   try {
     await movePage(doc, page, () => position);
