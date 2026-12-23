@@ -113,7 +113,8 @@ test('keyboard page moves persist in one revision and preserve source and OCR da
 
   for (const invalid of ['0', '11', '2.5', '']) {
     await moveTo(invalid);
-    await page.locator('#toast').filter({ hasText: '1부터 10까지의 정수를 입력해 주세요.' }).waitFor();
+    await page.locator('[data-page-move-error]').filter({ hasText: '1부터 10까지의 정수를 입력해 주세요.' }).waitFor();
+    assert.equal(await input.getAttribute('aria-invalid'), 'true');
     assert.deepEqual(await storedFixture(page), secondSaved);
   }
   await moveTo('10');

@@ -87,9 +87,11 @@ export function editorMarkup({ book, settings, side }) {
           <div data-erase-tools hidden>
             <label class="field">지우개 크기 <input data-radius type="range" min="2" max="15" value="6"></label>
             <div class="erase-coords">
-              <label class="field">가로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-x disabled></label>
-              <label class="field">세로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-y disabled></label>
+              <label class="field">가로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-x aria-describedby="erase-coords-hint" disabled></label>
+              <label class="field">세로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-y aria-describedby="erase-coords-hint" disabled></label>
             </div>
+            <p id="erase-coords-hint" class="field-hint">가로·세로 위치는 0부터 100까지의 숫자로 입력하세요.</p>
+            <p id="erase-coords-error" class="field-error" data-erase-error role="alert"></p>
             <button type="button" class="button secondary" data-apply-erase disabled>선택 위치 지우기</button>
             <button type="button" class="button quiet" data-undo>이 페이지에서 한 번 되돌리기</button>
           </div>
