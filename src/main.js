@@ -117,6 +117,13 @@ async function thumbnailOrNull(source) {
   }
 }
 
+async function settleAll(promises) {
+  const results = await Promise.allSettled(promises);
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return results.map((result) => result.value);
+}
+
 function scheduleIdle(run, timeout = 2000) {
   if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => run(), { timeout });
   else setTimeout(run, 0);
@@ -998,7 +1005,7 @@ async function scan(doc, importOnly, trigger) {
             settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
           };
           const importedFileKey = pixels ? undefined : fileKey;
-          const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => {
+          const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
             try {
               const thumbnail = await thumbnailOrNull(canvas);
               return {
@@ -1103,7 +1110,7 @@ async function editPage(doc, page, isCurrent) {
       try {
         canvases.push(renderSide(0));
         if (settings.mode === 'book') canvases.push(renderSide(1));
-        const rendered = await Promise.all(canvases.map(async (canvas) => {
+        const rendered = await settleAll(canvases.map(async (canvas) => {
           try {
             const thumbnail = await thumbnailOrNull(canvas);
             return {
@@ -1147,7 +1154,7 @@ async function editPage(doc, page, isCurrent) {
     const filterChanged = oldFilter !== newFilter;
     const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
-    const changed = await Promise.all(baseDoc.pages.map(async (item) => {
+    const changed = await settleAll(baseDoc.pages.map(async (item) => {
       if (item.sourceId !== original.id) return item;
       const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
       const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));

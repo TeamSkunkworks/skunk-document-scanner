@@ -67,8 +67,14 @@ export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, eraseE
   if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
 }
 
-export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {} }) {
+export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {}, onDragEnd = () => {} }) {
   let activeDrag = null;
+  function finishDrag(event) {
+    if (activeDrag?.pointerId !== event.pointerId) return;
+    const drag = activeDrag;
+    activeDrag = null;
+    if (drag.moved) onDragEnd(drag.index);
+  }
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
       if (getWorking() || event.button !== 0 || isPinchActive()) return;
@@ -82,12 +88,8 @@ export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, 
         setPoint(event, index);
       }
     });
-    handle.addEventListener('pointerup', (event) => {
-      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
-    });
-    handle.addEventListener('pointercancel', (event) => {
-      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
-    });
+    handle.addEventListener('pointerup', finishDrag);
+    handle.addEventListener('pointercancel', finishDrag);
     handle.addEventListener('click', () => {
       if (!getWorking()) selectCorner(index, true);
     });
