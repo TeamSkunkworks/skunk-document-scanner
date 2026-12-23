@@ -76,7 +76,6 @@ function splitPreserved(sourcePage, savedAt) {
 }
 
 export function describeModeChange(pages, sourceId, fromMode, toMode) {
-  const from = fromMode === 'book' ? 'book' : 'document';
   const to = toMode === 'book' ? 'book' : 'document';
   const entries = pages
     .map((page, index) => ({ page, number: index + 1 }))
@@ -104,14 +103,12 @@ export function describeModeChange(pages, sourceId, fromMode, toMode) {
     : '';
   const summaryText = [orderText, preservedText, automaticText].filter(Boolean).join(' ');
   return {
-    fromMode: from,
     toMode: to,
     fromCount: entries.length,
     toCount: to === 'book' ? 2 : 1,
     firstPageNumber,
     pageNumbers,
     editedPageNumbers,
-    hasPreserved,
     orderText,
     preservedText,
     automaticText,

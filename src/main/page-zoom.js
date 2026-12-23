@@ -143,7 +143,6 @@ export function createPageZoomController({ app, getCurrentPage }) {
 
   return {
     applyPageZoom,
-    setPageZoom,
     panPageZoom,
     zoomIn: () => setPageZoom(nextZoom(pageZoom.scale, 1)),
     zoomOut: () => setPageZoom(nextZoom(pageZoom.scale, -1)),

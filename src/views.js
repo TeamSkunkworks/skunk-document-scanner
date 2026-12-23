@@ -157,7 +157,7 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
   }).join('')}</div>`;
 }
 
-const pageTool = (name, label, action, disabled = false) => `<button type="button" class="button secondary" data-action="${action}"${disabled ? ' disabled' : ''}>${icon(name)}${label}</button>`;
+const pageTool = (name, label, action) => `<button type="button" class="button secondary" data-action="${action}">${icon(name)}${label}</button>`;
 
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
