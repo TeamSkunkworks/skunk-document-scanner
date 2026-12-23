@@ -139,14 +139,19 @@ function eagerExtraHitsCount(allHits) {
   return descriptor && !descriptor.get && Array.isArray(descriptor.value) ? descriptor.value.length : 0;
 }
 
+function resolvedExtraHits(allHits) {
+  if (allHits.length > SEARCH_EXCERPT_LIMIT) return allHits.slice(SEARCH_EXCERPT_LIMIT);
+  const candidate = allHits.extraHits;
+  return Array.isArray(candidate) ? candidate : [];
+}
+
 export function searchHitsKey(doc, expandedIds = new Set()) {
   const hits = Array.isArray(doc.matches) ? doc.matches : [];
   const expanded = expandedIds?.has?.(doc.id) ?? false;
   if (!expanded) {
     return JSON.stringify([false, hits, hits.omittedCount ?? 0, eagerExtraHitsCount(hits)]);
   }
-  const extraHits = hits.extraHits;
-  return JSON.stringify([true, hits, Array.isArray(extraHits) ? extraHits : [], hits.omittedCount ?? 0]);
+  return JSON.stringify([true, hits, resolvedExtraHits(hits), hits.omittedCount ?? 0]);
 }
 
 export function searchHitsMarkup(doc, expandedIds = new Set()) {
@@ -154,15 +159,7 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
   const expanded = expandedIds?.has?.(doc.id) ?? false;
   const inlineExtraCount = Math.max(0, allHits.length - SEARCH_EXCERPT_LIMIT);
-  let extraHits = null;
-  if (expanded) {
-    if (inlineExtraCount > 0) {
-      extraHits = allHits.slice(SEARCH_EXCERPT_LIMIT);
-    } else {
-      const candidate = allHits.extraHits;
-      extraHits = Array.isArray(candidate) ? candidate : [];
-    }
-  }
+  const extraHits = expanded ? resolvedExtraHits(allHits) : null;
   const omitted = Math.max(
     0,
     allHits.omittedCount ?? 0,

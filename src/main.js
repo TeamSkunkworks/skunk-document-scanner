@@ -168,10 +168,11 @@ function libraryCardStaticKey(doc) {
   ]);
 }
 
-function cancelSearchDebounce() {
+function cancelSearchDebounce(clearExpanded = false) {
   if (searchDebounceTimer !== null) {
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
+    if (clearExpanded) expandedSearchDocs.clear();
   }
 }
 
@@ -313,7 +314,7 @@ function scheduleLegacyExcerpts(doc) {
 }
 
 function refreshResults() {
-  cancelSearchDebounce();
+  cancelSearchDebounce(true);
   const needle = normalize(query.trim());
   const visible = [];
   for (const doc of summaries.values()) {
@@ -502,7 +503,7 @@ function setRoute(next, replace = false, selectedPageId) {
 }
 
 function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
-  cancelSearchDebounce();
+  cancelSearchDebounce(true);
   ++navigation;
   readingPositionPersistSuppressed = !persistReadingPosition;
   const previousDocId = activeDoc?.id;
@@ -527,7 +528,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
 }
 
 async function openDocument(docId, replace = false, page) {
-  cancelSearchDebounce();
+  cancelSearchDebounce(true);
   const request = ++navigation;
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = doc
@@ -1180,6 +1181,7 @@ app.addEventListener('click', async (event) => {
       case 'toggle-search-hits': {
         const docId = button.dataset.id;
         if (!docId) break;
+        cancelSearchDebounce(false);
         if (expandedSearchDocs.has(docId)) expandedSearchDocs.delete(docId);
         else expandedSearchDocs.add(docId);
         refreshResults();
@@ -1404,8 +1406,7 @@ app.addEventListener('input', (event) => {
 });
 app.addEventListener('change', (event) => {
   if (event.target.id === 'document-sort') {
-    if (searchDebounceTimer !== null) expandedSearchDocs.clear();
-    cancelSearchDebounce();
+    cancelSearchDebounce(true);
     sort = event.target.value;
     refreshResults();
   }

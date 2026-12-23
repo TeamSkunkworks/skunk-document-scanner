@@ -126,6 +126,26 @@ test('searchHitsMarkup reads extraHits only when expanded', () => {
   const plainCollapsed = searchHitsMarkup(plainDoc, new Set());
   assert.match(plainCollapsed, /외 2페이지/);
   assert.notEqual(searchHitsKey(plainDoc, new Set()), searchHitsKey({ ...plainDoc, matches: plainMatches.slice() }, new Set()));
+
+  let inlineGetterReads = 0;
+  const inlineMatches = Array.from({ length: SEARCH_EXCERPT_LIMIT + 2 }, (_, index) => ({
+    pageId: `r-${index + 1}`,
+    pageNumber: index + 1,
+    excerpt: `인라인 ${index + 1}`,
+  }));
+  Object.defineProperty(inlineMatches, 'extraHits', {
+    get() {
+      inlineGetterReads += 1;
+      return [{ pageId: 'r-99', pageNumber: 99, excerpt: '미사용' }];
+    },
+  });
+  const inlineDoc = { id: 'doc-inline', title: '인라인 문서', matches: inlineMatches };
+  const inlineExpandedKey = searchHitsKey(inlineDoc, new Set(['doc-inline']));
+  const inlineExpandedMarkup = searchHitsMarkup(inlineDoc, new Set(['doc-inline']));
+  assert.equal(inlineGetterReads, 0);
+  assert.notEqual(inlineExpandedKey, searchHitsKey(inlineDoc, new Set()));
+  assert.match(inlineExpandedMarkup, /data-page="r-7"/);
+  assert.doesNotMatch(inlineExpandedMarkup, /data-page="r-99"/);
 });
 
 async function startApp(t) {
@@ -334,6 +354,23 @@ test('search input debounces rapid typing, cancels on clear/sort, and skips redu
     await page.locator('.document-card').evaluateAll((nodes) => nodes.map((node) => node.dataset.docId)),
     ['doc-5', 'doc-4', 'doc-3', 'doc-2', 'doc-1'],
   );
+
+  await searchInput.fill('abcde');
+  await page.waitForFunction(() => document.querySelector('#doc-count')?.textContent === '1개');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  await page.evaluate(() => {
+    const input = document.querySelector('#document-search');
+    input.value = '문서';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('.document-card-open[data-id="doc-1"]').click();
+  });
+  await page.locator('[data-document-title]').waitFor();
+  await page.locator('button.back-link[data-action="home"]').click();
+  await page.locator('#document-search').waitFor();
+  assert.equal(await page.locator('#document-search').inputValue(), '문서');
+  assert.equal(await page.locator('#doc-count').textContent(), '5개');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
 
   assert.deepEqual(errors, []);
 });
