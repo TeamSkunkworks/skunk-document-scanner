@@ -11,7 +11,7 @@ import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
+import { documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -176,11 +176,7 @@ function cancelSearchDebounce() {
 }
 
 function libraryCardHitsKey(doc) {
-  const hits = Array.isArray(doc.matches) ? doc.matches : [];
-  const expanded = expandedSearchDocs.has(doc.id);
-  if (!expanded) return JSON.stringify([false, hits, hits.omittedCount ?? 0]);
-  const extraHits = hits.extraHits;
-  return JSON.stringify([true, hits, Array.isArray(extraHits) ? extraHits : [], hits.omittedCount ?? 0]);
+  return searchHitsKey(doc, expandedSearchDocs);
 }
 
 function createLibraryCard(doc, needle) {
@@ -1384,13 +1380,14 @@ app.addEventListener('submit', async (event) => {
 app.addEventListener('input', (event) => {
   if (event.target.id === 'document-search') {
     query = event.target.value;
-    expandedSearchDocs.clear();
     cancelSearchDebounce();
     if (!query.trim()) {
+      expandedSearchDocs.clear();
       refreshResults();
     } else {
       searchDebounceTimer = setTimeout(() => {
         searchDebounceTimer = null;
+        expandedSearchDocs.clear();
         if (!activeDoc) refreshResults();
       }, SEARCH_DEBOUNCE_MS);
     }
@@ -1403,6 +1400,7 @@ app.addEventListener('input', (event) => {
 });
 app.addEventListener('change', (event) => {
   if (event.target.id === 'document-sort') {
+    if (searchDebounceTimer !== null) expandedSearchDocs.clear();
     cancelSearchDebounce();
     sort = event.target.value;
     refreshResults();

@@ -134,6 +134,21 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
     <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
+function eagerExtraHitsCount(allHits) {
+  const descriptor = Object.getOwnPropertyDescriptor(allHits, 'extraHits');
+  return descriptor && !descriptor.get && Array.isArray(descriptor.value) ? descriptor.value.length : 0;
+}
+
+export function searchHitsKey(doc, expandedIds = new Set()) {
+  const hits = Array.isArray(doc.matches) ? doc.matches : [];
+  const expanded = expandedIds?.has?.(doc.id) ?? false;
+  if (!expanded) {
+    return JSON.stringify([false, hits, hits.omittedCount ?? 0, eagerExtraHitsCount(hits)]);
+  }
+  const extraHits = hits.extraHits;
+  return JSON.stringify([true, hits, Array.isArray(extraHits) ? extraHits : [], hits.omittedCount ?? 0]);
+}
+
 export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const allHits = Array.isArray(doc.matches) ? doc.matches : [];
   const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
@@ -148,7 +163,11 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
       extraHits = Array.isArray(candidate) ? candidate : [];
     }
   }
-  const omitted = Math.max(0, allHits.omittedCount ?? 0, expanded ? extraHits.length : inlineExtraCount);
+  const omitted = Math.max(
+    0,
+    allHits.omittedCount ?? 0,
+    expanded ? extraHits.length : Math.max(inlineExtraCount, eagerExtraHitsCount(allHits)),
+  );
   const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
   if (!shownHits.length) return '';
   const toggleText = expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`;

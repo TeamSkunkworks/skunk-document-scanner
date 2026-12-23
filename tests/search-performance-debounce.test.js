@@ -6,7 +6,7 @@ import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 import { SEARCH_EXCERPT_LIMIT, searchIndexFor, searchWithIndex } from '../src/store.js';
-import { searchHitsMarkup } from '../src/views.js';
+import { searchHitsKey, searchHitsMarkup } from '../src/views.js';
 
 function syntheticSummaries(docCount = 100, pagesPerDoc = 10) {
   const summaries = [];
@@ -97,16 +97,35 @@ test('searchHitsMarkup reads extraHits only when expanded', () => {
   });
   const doc = { id: 'doc-lazy', title: '지연 문서', matches };
 
+  const collapsedKey = searchHitsKey(doc, new Set());
   const collapsed = searchHitsMarkup(doc, new Set());
   assert.equal(reads, 0);
   assert.match(collapsed, /외 2페이지/);
   assert.doesNotMatch(collapsed, /data-page="p-6"/);
 
-  const expanded = searchHitsMarkup(doc, new Set(['doc-lazy']));
+  const expandedKey = searchHitsKey(doc, new Set(['doc-lazy']));
   assert.equal(reads, 1);
+  assert.notEqual(collapsedKey, expandedKey);
+
+  const expanded = searchHitsMarkup(doc, new Set(['doc-lazy']));
+  assert.equal(reads, 2);
   assert.match(expanded, /접기 \(2페이지\)/);
   assert.match(expanded, /data-page="p-6"/);
   assert.match(expanded, /data-page="p-7"/);
+
+  const plainMatches = Array.from({ length: SEARCH_EXCERPT_LIMIT }, (_, index) => ({
+    pageId: `q-${index + 1}`,
+    pageNumber: index + 1,
+    excerpt: `항목 ${index + 1}`,
+  }));
+  plainMatches.extraHits = [
+    { pageId: 'q-6', pageNumber: 6, excerpt: '항목 6' },
+    { pageId: 'q-7', pageNumber: 7, excerpt: '항목 7' },
+  ];
+  const plainDoc = { id: 'doc-plain', title: '직접 구성 문서', matches: plainMatches };
+  const plainCollapsed = searchHitsMarkup(plainDoc, new Set());
+  assert.match(plainCollapsed, /외 2페이지/);
+  assert.notEqual(searchHitsKey(plainDoc, new Set()), searchHitsKey({ ...plainDoc, matches: plainMatches.slice() }, new Set()));
 });
 
 async function startApp(t) {
@@ -220,10 +239,17 @@ test('search input debounces rapid typing, cancels on clear/sort, and skips redu
   });
 
   const searchInput = page.locator('#document-search');
-  await searchInput.focus();
-  await searchInput.pressSequentially('abcde', { delay: 10 });
+  const countRightAfterBurst = await page.evaluate(() => {
+    const input = document.querySelector('#document-search');
+    input.focus();
+    for (const value of ['a', 'ab', 'abc', 'abcd', 'abcde']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return document.querySelector('#doc-count')?.textContent;
+  });
 
-  assert.equal(await page.locator('#doc-count').textContent(), '5개');
+  assert.equal(countRightAfterBurst, '5개');
   await page.waitForFunction(() => document.querySelector('#doc-count')?.textContent === '1개');
 
   const countUpdates = await page.evaluate(() => window.__countUpdates);
@@ -244,6 +270,17 @@ test('search input debounces rapid typing, cancels on clear/sort, and skips redu
   assert.equal(await page.locator('.search-hits button[data-page]').count(), 8);
   assert.equal(await toggle.evaluate((el) => document.activeElement === el), true);
 
+  await page.evaluate(() => {
+    const input = document.querySelector('#document-search');
+    input.value = 'abcd';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('button[data-action="toggle-search-hits"][data-id="doc-1"]').click();
+  });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#doc-count').textContent(), '2개');
+  await page.waitForTimeout(220);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+
   await searchInput.fill('');
   assert.equal(await page.locator('#doc-count').textContent(), '5개');
 
@@ -255,11 +292,42 @@ test('search input debounces rapid typing, cancels on clear/sort, and skips redu
   const sameOrderMutations = await page.evaluate(() => window.__gridMutations);
   assert.deepEqual(sameOrderMutations, []);
 
-  await searchInput.focus();
-  await searchInput.fill('없는검색어');
-  assert.equal(await page.locator('#doc-count').textContent(), '5개');
+  await page.evaluate(() => {
+    window.__cardsBeforeSort = new Map(
+      [...document.querySelectorAll('.document-card')].map((node) => [node.dataset.docId, node]),
+    );
+  });
   await page.locator('#document-sort').selectOption('oldest');
-  assert.equal(await page.locator('#doc-count').textContent(), '0개');
+  assert.deepEqual(
+    await page.locator('.document-card').evaluateAll((nodes) => nodes.map((node) => node.dataset.docId)),
+    ['doc-5', 'doc-4', 'doc-3', 'doc-2', 'doc-1'],
+  );
+  assert.equal(
+    await page.evaluate(() => [...document.querySelectorAll('.document-card')].every(
+      (node) => window.__cardsBeforeSort.get(node.dataset.docId) === node,
+    )),
+    true,
+  );
+  await page.locator('#document-sort').selectOption('newest');
+  assert.deepEqual(
+    await page.locator('.document-card').evaluateAll((nodes) => nodes.map((node) => node.dataset.docId)),
+    ['doc-1', 'doc-2', 'doc-3', 'doc-4', 'doc-5'],
+  );
+
+  const immediateSortResult = await page.evaluate(() => {
+    const input = document.querySelector('#document-search');
+    input.focus();
+    input.value = '없는검색어';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const beforeSort = document.querySelector('#doc-count')?.textContent;
+    const sortSelect = document.querySelector('#document-sort');
+    sortSelect.value = 'oldest';
+    sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    const afterSort = document.querySelector('#doc-count')?.textContent;
+    return { beforeSort, afterSort };
+  });
+  assert.equal(immediateSortResult.beforeSort, '5개');
+  assert.equal(immediateSortResult.afterSort, '0개');
   await page.locator('button[data-action="clear-search"]').click();
   assert.equal(await page.locator('#doc-count').textContent(), '5개');
   assert.deepEqual(

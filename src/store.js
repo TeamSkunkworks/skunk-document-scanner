@@ -213,10 +213,14 @@ export function searchIndexFor(summary) {
 function finishExcerpts(excerpts, omittedCount, extraHitsOrBuilder) {
   Object.defineProperty(excerpts, 'omittedCount', { value: omittedCount });
   if (typeof extraHitsOrBuilder === 'function') {
+    let resolved = false;
     let cached = null;
     Object.defineProperty(excerpts, 'extraHits', {
       get() {
-        if (!cached) cached = extraHitsOrBuilder();
+        if (!resolved) {
+          cached = extraHitsOrBuilder();
+          resolved = true;
+        }
         return cached;
       },
     });
