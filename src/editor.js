@@ -85,6 +85,14 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     autoSplitTimer = null;
   }
 
+  function syncAutoSplitInput() {
+    if (!dialog.open || !isBook() || settings.split != null) return;
+    try {
+      splitInput.valueAsNumber = automaticSplit() * 100;
+    } catch {
+    }
+  }
+
   function scheduleAutoSplitRefresh() {
     cancelPendingAutoSplit();
     if (!isBook() || tab === 'result' || settings.split != null || autoSplit != null) return;
@@ -360,14 +368,16 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function moveCorner(index, dx, dy, step) {
-    upgradeLegacyErasures();
     selectCorner(index, false);
-    const { x, y } = settings.corners[index];
-    settings.corners[index] = { x: fraction(x + dx * step), y: fraction(y + dy * step) };
-    autoSplit = undefined;
-    refresh({ deferAutoSplit: true });
-    scheduleAutoSplitRefresh();
-    const next = settings.corners[index];
+    const current = settings.corners[index];
+    const next = { x: fraction(current.x + dx * step), y: fraction(current.y + dy * step) };
+    if (next.x !== current.x || next.y !== current.y) {
+      upgradeLegacyErasures();
+      settings.corners[index] = next;
+      autoSplit = undefined;
+      refresh({ deferAutoSplit: true });
+      scheduleAutoSplitRefresh();
+    }
     announce(`${cornerNames[index]} 모서리 위치 가로 ${Math.round(next.x * 100)}%, 세로 ${Math.round(next.y * 100)}%`);
   }
 
@@ -705,6 +715,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   });
   async function attemptSave(saveFn, existingFocus = null) {
     if (working) return;
+    cancelPendingAutoSplit();
     const active = dialog.contains(document.activeElement) ? document.activeElement : null;
     const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
     working = true;
@@ -742,6 +753,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
           ? active
           : saveButton);
+      if (dialog.open) syncAutoSplitInput();
     }
   }
   async function performSave(existingFocus = null) {
@@ -755,6 +767,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   });
   conflict.reapplyButton.addEventListener('click', async () => {
     if (working || !conflict.current() || typeof reload !== 'function') return;
+    cancelPendingAutoSplit();
     const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     working = true;
     setBusy(dialog, true);
@@ -772,7 +785,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
-      if (failed) finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : saveButton);
+      if (failed) {
+        finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : saveButton);
+        if (dialog.open) syncAutoSplitInput();
+      }
     }
     conflict.clear(false);
     syncMode();

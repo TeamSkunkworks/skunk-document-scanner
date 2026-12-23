@@ -167,11 +167,14 @@ test('defers automatic gutter detection during pointer drag and keyboard nudges 
   assert.notEqual(splitAfterDrag, initialSplit, 'expected [data-split] to update after pointerup');
 
   await resetMetrics(page);
-  await handle0.focus();
-  for (let i = 0; i < 2; i += 1) {
-    await page.keyboard.press('Shift+ArrowLeft');
-  }
-  const immediatelyAfterKeys = await readMetrics(page);
+  const immediatelyAfterKeys = await page.evaluate(() => {
+    const handle = document.querySelector('[data-corner="0"]');
+    handle.focus();
+    for (let i = 0; i < 2; i += 1) {
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true }));
+    }
+    return { ...window.__gutterMetrics };
+  });
   assert.equal(immediatelyAfterKeys.getImageData, 0, 'expected keyboard nudges to defer getImageData');
   await page.waitForFunction(
     (previous) => {
@@ -186,10 +189,13 @@ test('defers automatic gutter detection during pointer drag and keyboard nudges 
   assert.equal(settledKeyMetrics.getImageData, 1);
 
   await resetMetrics(page);
-  await handle0.focus();
-  await page.keyboard.press('Shift+ArrowRight');
-  await page.keyboard.press('Shift+ArrowRight');
-  await dialog.getByRole('button', { name: '미리보기', exact: true }).click();
+  await page.evaluate(() => {
+    const handle = document.querySelector('[data-corner="0"]');
+    handle.focus();
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    document.querySelector('[data-tab="result"]').click();
+  });
   await dialog.locator('.result-stage canvas').waitFor();
   const splitOnResultTab = await readSplit(dialog);
   assert.notEqual(splitOnResultTab, splitAfterKeyboard);
@@ -204,15 +210,28 @@ test('defers automatic gutter detection during pointer drag and keyboard nudges 
   );
 
   await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+  await waitTwoFrames(page);
+  await resetMetrics(page);
+  await handle0.focus();
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Shift+ArrowUp');
+  await page.waitForTimeout(250);
+  assert.equal((await readMetrics(page)).getImageData, 0, 'expected clamped boundary nudges not to trigger gutter detection');
+
   await dialog.getByRole('button', { name: '원래대로 되돌리기' }).click();
   await waitTwoFrames(page);
   const splitAfterReset = await readSplit(dialog);
   assert.ok(Math.abs(splitAfterReset - initialSplit) < 0.01, `expected reset to restore ${initialSplit}, got ${splitAfterReset}`);
 
   await resetMetrics(page);
-  await handle0.focus();
-  await page.keyboard.press('Shift+ArrowRight');
-  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    const editorDialog = document.querySelector('dialog[open]');
+    const handle = editorDialog.querySelector('[data-corner="0"]');
+    handle.focus();
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    editorDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+  });
   const discardConfirm = dialog.locator('[data-discard-confirm]');
   const keepEditing = dialog.getByRole('button', { name: '계속 편집' });
   await discardConfirm.waitFor({ state: 'visible' });
@@ -231,6 +250,39 @@ test('defers automatic gutter detection during pointer drag and keyboard nudges 
     },
     splitAfterReset,
   );
+  await dialog.getByRole('button', { name: '원래대로 되돌리기' }).click();
+  await waitTwoFrames(page);
+
+  const otherTab = await context.newPage();
+  otherTab.setDefaultTimeout(10_000);
+  otherTab.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await otherTab.goto(page.url());
+    await otherTab.getByRole('button', { name: '이름 변경' }).click();
+    const renameDialog = otherTab.getByRole('dialog');
+    await renameDialog.locator('input').fill('다른 탭에서 바꾼 책');
+    await renameDialog.getByRole('button', { name: '저장' }).click();
+    await renameDialog.waitFor({ state: 'hidden' });
+  } finally {
+    await otherTab.close();
+  }
+  await page.bringToFront();
+  const splitBeforeConflict = await readSplit(dialog);
+  await resetMetrics(page);
+  await page.evaluate(() => {
+    const editorDialog = document.querySelector('dialog[open]');
+    const handle = editorDialog.querySelector('[data-corner="0"]');
+    handle.focus();
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    editorDialog.querySelector('[data-save]').click();
+  });
+  const conflictPanel = dialog.locator('[data-conflict-panel]');
+  await conflictPanel.waitFor({ state: 'visible' });
+  const splitAfterConflict = await readSplit(dialog);
+  assert.notEqual(splitAfterConflict, splitBeforeConflict, 'expected [data-split] to sync after failed save');
+  await page.waitForTimeout(250);
+  assert.equal(await conflictPanel.isVisible(), true, 'expected conflict panel to remain visible after debounce window');
+  await dialog.locator('[data-conflict-cancel]').click();
   await dialog.getByRole('button', { name: '원래대로 되돌리기' }).click();
   await waitTwoFrames(page);
 
