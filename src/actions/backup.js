@@ -1,4 +1,5 @@
 import { parseBackupBlob, summarizeBackup } from '../backup.js';
+import { openDiagnostics, recordBackupFailure } from '../diagnostics.js';
 import { formatStorageBytes } from '../storage.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
 
@@ -14,6 +15,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
       <p class="confirmation">백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
       <div class="actions-row"><button type="button" class="button primary" data-create-backup>${icon('download')}백업 파일 만들기</button></div>
       <p class="inline-message" role="status"></p>
+      <button type="button" class="button secondary" data-backup-diagnostics hidden>로컬 진단 정보</button>
       <p class="export-progress" aria-live="off"></p>
       <button type="button" class="button secondary export-cancel" data-backup-cancel hidden>백업 만들기 중단</button>
       <div class="export-ready" hidden><p class="filename"></p><p class="confirmation" data-file-size></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a></div></div>
@@ -24,6 +26,8 @@ export function openBackupDialog({ heading, description, createBackup }) {
     if (url) URL.revokeObjectURL(url);
   });
   const createButton = dialog.querySelector('[data-create-backup]');
+  const backupDiagnosticsButton = dialog.querySelector('[data-backup-diagnostics]');
+  backupDiagnosticsButton.addEventListener('click', openDiagnostics);
   const cancelButton = dialog.querySelector('[data-backup-cancel]');
   const status = dialog.querySelector('.inline-message');
   const progress = dialog.querySelector('.export-progress');
@@ -53,6 +57,7 @@ export function openBackupDialog({ heading, description, createBackup }) {
 
   createButton.addEventListener('click', async () => {
     if (isBusy(dialog)) return;
+    backupDiagnosticsButton.hidden = true;
     let focusTarget = createButton;
     const controller = new AbortController();
     activeBackupController = controller;
@@ -90,6 +95,8 @@ export function openBackupDialog({ heading, description, createBackup }) {
       if (error?.name === 'AbortError' || controller.signal.aborted) {
         status.textContent = '백업 파일 만들기를 중단했어요. 다시 시도할 수 있어요.';
       } else {
+        recordBackupFailure(error, 'create');
+        backupDiagnosticsButton.hidden = false;
         status.textContent = message(error, '백업 파일을 만들지 못했어요. 기존 문서는 그대로 있어요.');
       }
     } finally {
@@ -117,11 +124,14 @@ export function openRestoreDialog({ restore, onRestored }) {
       </section>
       <div class="actions-row"><button type="button" class="button primary" data-restore-backup disabled>${icon('upload')}복원하기</button></div>
       <p class="inline-message" role="status"></p>
+      <button type="button" class="button secondary" data-restore-diagnostics hidden>로컬 진단 정보</button>
     </div>`, () => { if (restored) onRestored?.(); });
   const input = dialog.querySelector('[data-backup-file]');
   const summary = dialog.querySelector('[data-backup-summary]');
   const summaryText = dialog.querySelector('[data-backup-summary-text]');
   const restoreButton = dialog.querySelector('[data-restore-backup]');
+  const restoreDiagnosticsButton = dialog.querySelector('[data-restore-diagnostics]');
+  restoreDiagnosticsButton.addEventListener('click', openDiagnostics);
   const status = dialog.querySelector('.inline-message');
   function syncControls() {
     const busy = isBusy(dialog);
@@ -130,6 +140,7 @@ export function openRestoreDialog({ restore, onRestored }) {
   }
   input.addEventListener('change', async () => {
     parsed = null;
+    restoreDiagnosticsButton.hidden = true;
     summary.hidden = true;
     syncControls();
     const file = input.files?.[0];
@@ -151,6 +162,8 @@ export function openRestoreDialog({ restore, onRestored }) {
     } catch (error) {
       parsed = null;
       if (!dialog.open) return;
+      recordBackupFailure(error, 'restore');
+      restoreDiagnosticsButton.hidden = false;
       status.textContent = message(error, '백업 파일을 읽지 못했어요. 기존 문서는 그대로 있어요.');
     } finally {
       setBusy(dialog, false);
@@ -160,6 +173,7 @@ export function openRestoreDialog({ restore, onRestored }) {
   });
   restoreButton.addEventListener('click', async () => {
     if (!parsed || isBusy(dialog)) return;
+    restoreDiagnosticsButton.hidden = true;
     const finishFocus = handoffDialogFocus(dialog, restoreButton);
     setBusy(dialog, true);
     syncControls();
@@ -170,6 +184,8 @@ export function openRestoreDialog({ restore, onRestored }) {
       dialog.close();
     } catch (error) {
       if (!dialog.open) return;
+      if (error?.backupKind) recordBackupFailure(error, 'restore');
+      restoreDiagnosticsButton.hidden = false;
       status.textContent = message(error, '복원하지 못했어요. 기존 문서는 그대로 있어요.');
     } finally {
       if (dialog.isConnected) {

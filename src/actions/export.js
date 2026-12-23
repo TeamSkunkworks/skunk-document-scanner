@@ -530,6 +530,7 @@ export function openExport(doc, currentPage = null) {
     }).catch(() => ({ state: 'error' }));
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfEngineState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
+    if (pdfEngineState === 'error') diagnosticsButton.hidden = false;
     applyPdfResourceState();
     if (pdfEngineState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, preparePdfEngineButton);
     else restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, formats[0]);
@@ -551,6 +552,7 @@ export function openExport(doc, currentPage = null) {
       pdfEngineState = engineResult?.state === 'ready' ? 'ready' : engineResult?.state === 'unavailable' ? 'unavailable' : 'error';
       if (pdfEngineState !== 'ready') {
         pdfResourceState = pdfEngineState === 'unavailable' ? 'unavailable' : 'error';
+        if (pdfResourceState === 'error') diagnosticsButton.hidden = false;
         applyPdfResourceState();
         if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
         else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
@@ -563,6 +565,7 @@ export function openExport(doc, currentPage = null) {
     }).catch(() => ({ state: 'error' }));
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
+    if (pdfResourceState === 'error') diagnosticsButton.hidden = false;
     applyPdfResourceState();
     if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
     else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);

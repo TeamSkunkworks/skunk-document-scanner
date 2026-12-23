@@ -12,6 +12,7 @@ import {
   watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
+import { openDiagnostics, recordOcrFailure } from '../diagnostics.js';
 import { isLibraryConflict } from '../store.js';
 import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
 
@@ -83,6 +84,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       </div>
       <progress max="1" value="0" aria-label="문자 인식 진행률" hidden></progress>
       <p class="inline-message" role="status" aria-busy="false"></p>
+      <button type="button" class="button secondary" data-ocr-diagnostics hidden>로컬 진단 정보</button>
       <div class="actions-row ocr-photo-actions"><button type="button" class="button secondary" data-photo-toggle aria-expanded="false" aria-controls="ocr-photo-panel">${icon('images')}<span data-photo-toggle-label>현재 페이지 사진 보기</span></button></div>
       <div class="ocr-correction-layout" data-correction-layout>
         <section class="ocr-photo-panel" id="ocr-photo-panel" data-photo-panel hidden aria-labelledby="ocr-photo-title">
@@ -148,6 +150,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   let pendingDiscardAction = null;
   const progress = dialog.querySelector('progress');
   const status = dialog.querySelector('.inline-message');
+  const ocrDiagnosticsButton = dialog.querySelector('[data-ocr-diagnostics]');
+  ocrDiagnosticsButton.addEventListener('click', openDiagnostics);
   const textarea = dialog.querySelector('textarea');
   const saveButton = dialog.querySelector('[data-text-save]');
   const discard = dialog.querySelector('[data-text-discard]');
@@ -483,8 +487,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     applyPhotoZoom();
   }
 
+  function showDiagnosticsButton(error) {
+    if (!isLibraryConflict(error)) ocrDiagnosticsButton.hidden = false;
+  }
+
   function beginBusyOperation() {
     busyOperation = true;
+    ocrDiagnosticsButton.hidden = true;
     sync();
   }
 
@@ -588,6 +597,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   prepareOcrButton.addEventListener('click', async () => {
     if (isBusy(dialog) || ocrResourceState === 'preparing') return;
+    ocrDiagnosticsButton.hidden = true;
     const request = ++ocrResourceRequest;
     const groups = ocrResourceGroups(form.elements.language.value);
     const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
@@ -598,6 +608,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }).catch(() => ({ state: 'error' }));
     if (request !== ocrResourceRequest || !dialog.isConnected) return;
     ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
+    if (ocrResourceState === 'error') ocrDiagnosticsButton.hidden = false;
     sync();
     if (!operationBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
     else if (!operationBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
@@ -888,9 +899,14 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       if (recognitionCompleted) {
         session.failedPageId = null;
         session.outcome = 'save-error';
+        showDiagnosticsButton(error);
         status.textContent = '인식은 완료했지만 저장하지 못했어요. 완료한 결과를 적용하거나 다시 저장해 주세요.';
       } else {
         const aborted = error?.name === 'AbortError' || controller.signal.aborted;
+        if (!aborted) {
+          recordOcrFailure(error);
+          ocrDiagnosticsButton.hidden = false;
+        }
         const failedTarget = remainingPages[completedInRun] ?? remainingPages[0];
         session.failedPageId = failedTarget?.id ?? null;
         session.outcome = aborted ? 'aborted' : 'error';
@@ -1018,6 +1034,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     } catch (error) {
       session.failedPageId = null;
       session.outcome = 'save-error';
+      showDiagnosticsButton(error);
       status.textContent = message(error, '완료한 결과를 저장하지 못했어요.');
     } finally {
       syncRecoveryPanel();
@@ -1150,6 +1167,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       syncPreservedPanel();
       status.textContent = savedTextStatus(aligned.placement, next, '텍스트를 저장했어요.');
     } catch (error) {
+      showDiagnosticsButton(error);
       status.textContent = message(error, '텍스트를 저장하지 못했어요.');
     } finally {
       finishBusyOperation();
@@ -1173,6 +1191,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       syncPreservedPanel();
       status.textContent = savedTextStatus(aligned.placement, restored, '보존된 교정 텍스트를 복구했어요.');
     } catch (error) {
+      showDiagnosticsButton(error);
       status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
     } finally {
       finishBusyOperation();
@@ -1187,6 +1206,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       syncPreservedPanel();
       status.textContent = '보관된 교정 텍스트를 삭제했어요.';
     } catch (error) {
+      showDiagnosticsButton(error);
       status.textContent = message(error, '보관된 교정 텍스트를 삭제하지 못했어요.');
     } finally {
       finishBusyOperation();

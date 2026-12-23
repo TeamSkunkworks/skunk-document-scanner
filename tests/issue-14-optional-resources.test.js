@@ -602,6 +602,7 @@ test('OCR preparation does not report ready when one cache write fails and retry
   assert.equal(prepared.at(-1).completed, 2);
   assert.equal(prepared.at(-1).total, 3);
   assert.deepEqual([...prepared.at(-1).missing], ['assets/tesseract-core-lstm-test.js']);
+  assert.equal(prepared.at(-1).code, 'quota');
   assert.deepEqual(prepared.filter((message) => message.type === 'skunk:optional-resources-progress').map((message) => message.completed), [0, 1, 2]);
 
   const optionalCacheName = `skunk-scan:${scope}:optional`;
@@ -629,6 +630,38 @@ test('OCR preparation does not report ready when one cache write fails and retry
     const response = await env.fetchUrl(`${scope}${file}`);
     assert.equal(await response.text(), optionalContents[file]);
   }
+});
+
+test('optional preparation reports integrity and connection codes for failed files', async () => {
+  const release = makeRelease('rev-optional-codes', {
+    'index.html': '<html>codes</html>',
+    'assets/index-codes.js': 'js-codes',
+  }, optionalContents, optionalGroups);
+  const corruptFetch = async (request) => {
+    const relative = new URL(requestUrl(request)).pathname.replace('/app/', '');
+    if (relative === 'assets/kor.traineddata-test.gz') return new Response('corrupt-secret');
+    const content = release.contents[relative];
+    return new Response(content ?? 'missing', { status: content === undefined ? 404 : 200 });
+  };
+  const corruptEnv = createOptionalEnv(release, corruptFetch);
+  await corruptEnv.dispatch('install');
+  const corruptPrepared = await corruptEnv.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(corruptPrepared.at(-1).state, 'error');
+  assert.equal(corruptPrepared.at(-1).code, 'integrity');
+  assert.equal(corruptPrepared.at(-1).revision, 'rev-optional-codes');
+  assert.deepEqual([...corruptPrepared.at(-1).missing], ['assets/kor.traineddata-test.gz']);
+
+  const failingFetch = async (request) => {
+    const relative = new URL(requestUrl(request)).pathname.replace('/app/', '');
+    if (relative === 'assets/kor.traineddata-test.gz') throw new TypeError('Failed to fetch');
+    const content = release.contents[relative];
+    return new Response(content ?? 'missing', { status: content === undefined ? 404 : 200 });
+  };
+  const failingEnv = createOptionalEnv(release, failingFetch);
+  await failingEnv.dispatch('install');
+  const failingPrepared = await failingEnv.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['ocr-kor'] });
+  assert.equal(failingPrepared.at(-1).state, 'error');
+  assert.equal(failingPrepared.at(-1).code, 'connection');
 });
 
 test('searchable PDF preparation does not report ready when the font cache write fails', async () => {
