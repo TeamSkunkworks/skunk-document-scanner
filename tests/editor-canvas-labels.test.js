@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resultCanvasLabel, sourceCanvasLabel } from '../src/editor/markup.js';
+import { normalizeSide, resultCanvasLabel, sourceCanvasLabel } from '../src/editor/markup.js';
+
+test('normalizeSide clamps valid, missing, and out-of-range sides to 0 or 1', () => {
+  assert.equal(normalizeSide(0), 0);
+  assert.equal(normalizeSide(1), 1);
+  assert.equal(normalizeSide(undefined), 0);
+  assert.equal(normalizeSide(-1), 0);
+  assert.equal(normalizeSide(2), 0);
+  assert.equal(normalizeSide(Number.NaN), 0);
+});
 
 test('sourceCanvasLabel distinguishes document mode from book mode', () => {
   assert.equal(sourceCanvasLabel(false), '자르기용 원본 사진');
