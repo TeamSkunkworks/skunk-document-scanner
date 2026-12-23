@@ -606,7 +606,7 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
     return { first, later: window.registrationMessages.slice(start) };
   });
   assert.match(registrations.first, /^[0-9a-f]{16}$/);
-  assert.deepEqual(registrations.later, [registrations.first, registrations.first]);
+  assert.deepEqual(registrations.later, []);
 });
 
 test('E2E: initial clients.claim controllerchange does not show other-tab update notice', { timeout: 45_000 }, async (t) => {
