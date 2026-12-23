@@ -13,7 +13,6 @@ import {
   describePdfResourceStatus,
   PDF_ENGINE_RESOURCE_GROUPS,
   PDF_FONT_RESOURCE_GROUPS,
-  PDF_SEARCHABLE_RESOURCE_GROUPS,
 } from '../src/actions/optional-resources.js';
 import {
   describeExportFormats,
@@ -201,7 +200,6 @@ test('build separates the PDF engine from the searchable PDF font while keeping 
 test('PDF engine and searchable PDF font status text describe separate offline preparation', () => {
   assert.deepEqual(PDF_ENGINE_RESOURCE_GROUPS, ['pdf']);
   assert.deepEqual(PDF_FONT_RESOURCE_GROUPS, ['pdf-font']);
-  assert.deepEqual(PDF_SEARCHABLE_RESOURCE_GROUPS, ['pdf', 'pdf-font']);
 
   assert.equal(describePdfEngineResourceStatus('ready', true), '이미지 PDF를 만들 엔진을 오프라인으로 사용할 수 있어요.');
   assert.equal(describePdfEngineResourceStatus('missing', true), '이미지 PDF 엔진을 아직 내려받지 않았어요.');

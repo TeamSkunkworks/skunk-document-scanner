@@ -189,8 +189,6 @@ export function formatPdfImageOnlyNotice(textReport) {
   return '이미지 전용 PDF로 만들었어요.';
 }
 
-export { resolveExportFilename } from '../filename.js';
-
 export function openExport(doc, currentPage = null) {
   const totalPages = doc.pages.length;
   const rawCurrentIndex = currentPage ? doc.pages.findIndex((item) => item.id === currentPage.id) : 0;
