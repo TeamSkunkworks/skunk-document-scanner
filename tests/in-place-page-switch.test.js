@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
+import { documentPageState } from '../src/views.js';
 
 async function startApp(t) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-in-place-page-'));
@@ -110,6 +111,27 @@ async function storedReadingPage(page) {
   });
 }
 
+test('documentPageState computes shared page labels and move button states', () => {
+  assert.deepEqual(documentPageState(0, 6, { ocr: { text: '인식됨' } }), {
+    previewAlt: '스캔 문서 1페이지',
+    counterText: '1 / 6',
+    hasOcrText: true,
+    ocrChipText: '텍스트 있음',
+    moveBeforeDisabled: true,
+    moveAfterDisabled: false,
+    moveHintText: '현재 1페이지',
+  });
+  assert.deepEqual(documentPageState(5, 6, { ocr: null }), {
+    previewAlt: '스캔 문서 6페이지',
+    counterText: '6 / 6',
+    hasOcrText: false,
+    ocrChipText: '텍스트 있음',
+    moveBeforeDisabled: false,
+    moveAfterDisabled: true,
+    moveHintText: '현재 6페이지',
+  });
+});
+
 test('switching pages updates preview, toolbar, and row state in place without rebuilding #app', { timeout: 90_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
 
@@ -124,6 +146,13 @@ test('switching pages updates preview, toolbar, and row state in place without r
     await page.goto(origin);
     await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
     await seedMultiPageDoc(page);
+    await page.addInitScript(() => {
+      window.__idleTasks = [];
+      window.requestIdleCallback = (callback, options) => {
+        window.__idleTasks.push({ callback, timeout: options?.timeout });
+        return window.__idleTasks.length;
+      };
+    });
     await page.reload();
     await page.locator('.document-card-open[data-id="in-place-doc"]').click();
     await page.locator('.page-row').nth(5).waitFor();
@@ -334,6 +363,41 @@ test('switching pages updates preview, toolbar, and row state in place without r
     assert.equal(await page.locator('.page-counter').textContent(), '3 / 6');
     assert.equal(await page.locator('.page-row[aria-current="true"]').getAttribute('data-id'), 'p-3');
     assert.equal(await page.locator('.page-toolbar .ocr-chip').textContent(), '텍스트 있음');
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('falls back safely to full render when target .page-row is missing', async (t) => {
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto(origin);
+    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    await seedMultiPageDoc(page);
+    await page.reload();
+    await page.locator('.document-card-open[data-id="in-place-doc"]').click();
+    await page.locator('.page-row').nth(5).waitFor();
+
+    await page.evaluate(() => {
+      const targetRow = document.querySelector('.page-row[data-id="p-4"]');
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.dataset.action = 'page';
+      trigger.dataset.id = 'p-4';
+      trigger.dataset.missingRowTrigger = '1';
+      trigger.textContent = '4페이지';
+      targetRow.replaceWith(trigger);
+    });
+    await page.locator('[data-missing-row-trigger="1"]').click();
+
+    await page.locator('.page-row[data-id="p-4"][aria-current="true"]').waitFor();
+    assert.equal(await page.locator('.page-row').count(), 6);
+    assert.equal(await page.locator('.page-counter').textContent(), '4 / 6');
+    assert.equal(await page.locator('#page-move-hint').textContent(), '현재 4페이지');
+    assert.equal(await page.evaluate(() => location.hash), '#doc=in-place-doc&page=p-4');
     assert.deepEqual(errors, []);
   });
 });

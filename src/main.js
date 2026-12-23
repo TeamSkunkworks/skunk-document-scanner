@@ -11,7 +11,7 @@ import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
+import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -495,6 +495,7 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   const index = doc.pages.indexOf(page);
   if (index < 0) return false;
   const count = doc.pages.length;
+  const pageState = documentPageState(index, count, page);
 
   readingPositionPersistSuppressed = false;
   pageId = page.id;
@@ -504,17 +505,17 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   image.src = setPreviewUrl(page.image);
   image.setAttribute('width', String(page.width));
   image.setAttribute('height', String(page.height));
-  image.alt = `스캔 문서 ${index + 1}페이지`;
-  counter.textContent = `${index + 1} / ${count}`;
+  image.alt = pageState.previewAlt;
+  counter.textContent = pageState.counterText;
 
   const ocrGroup = toolbar.querySelector('[data-action="ocr"]')?.parentElement;
   if (ocrGroup) {
     const existingChip = ocrGroup.querySelector('.ocr-chip');
-    if (page.ocr?.text) {
+    if (pageState.hasOcrText) {
       if (!existingChip) {
         const chip = document.createElement('span');
         chip.className = 'ocr-chip';
-        chip.textContent = '텍스트 있음';
+        chip.textContent = pageState.ocrChipText;
         ocrGroup.append(chip);
       }
     } else if (existingChip) {
@@ -523,9 +524,9 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   }
 
   const moveBefore = toolbar.querySelector('[data-action="move-before"]');
-  if (moveBefore) moveBefore.disabled = index === 0;
+  if (moveBefore) moveBefore.disabled = pageState.moveBeforeDisabled;
   const moveAfter = toolbar.querySelector('[data-action="move-after"]');
-  if (moveAfter) moveAfter.disabled = index === count - 1;
+  if (moveAfter) moveAfter.disabled = pageState.moveAfterDisabled;
 
   const moveForm = app.querySelector('[data-page-move]');
   if (moveForm) {
@@ -535,7 +536,7 @@ function updateActivePageInPlace(doc, page, clickedRow) {
       setFieldError(positionInput, moveForm.querySelector('[data-page-move-error]'), '');
     }
     const moveHint = moveForm.querySelector('#page-move-hint');
-    if (moveHint) moveHint.textContent = `현재 ${index + 1}페이지`;
+    if (moveHint) moveHint.textContent = pageState.moveHintText;
   }
 
   pageZoom.resetPinch();
