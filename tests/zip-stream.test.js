@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
+import { createBackupBlob, parseBackupBlob } from '../src/backup.js';
 import { ZIP_STREAM_CHUNK_BYTES, createZipPassThroughWriter } from '../src/zip-stream.js';
 
 function createTrackedBlob(bytes, onRead) {
@@ -167,10 +168,16 @@ test('createZipPassThroughWriter propagates fflate Zip errors across addBlob, ad
     chunkBytes: 4,
     loadFflate: createFailingFflate('blob.jpg'),
   });
+  let failedBlobChunks = 0;
   await assert.rejects(
-    blobWriter.addBlob('blob.jpg', new Blob([new Uint8Array([1, 2, 3])])),
+    blobWriter.addBlob('blob.jpg', new Blob([new Uint8Array([1, 2, 3])]), {
+      onChunk() {
+        failedBlobChunks += 1;
+      },
+    }),
     /zip failed on blob\.jpg/,
   );
+  assert.equal(failedBlobChunks, 0);
 
   const bytesWriter = await createZipPassThroughWriter({
     chunkBytes: 4,
@@ -187,4 +194,113 @@ test('createZipPassThroughWriter propagates fflate Zip errors across addBlob, ad
   });
   finishWriter.addBytes('ok.txt', new Uint8Array([1]));
   assert.throws(() => finishWriter.finish(), /zip failed on end/);
+});
+
+test('createZipPassThroughWriter rejects non-positive or non-integer chunkBytes', async () => {
+  let loadCalls = 0;
+  const loadFflate = async () => {
+    loadCalls += 1;
+    return import('fflate');
+  };
+
+  for (const invalid of [0, -1, -1024, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null, '4']) {
+    await assert.rejects(
+      createZipPassThroughWriter({ chunkBytes: invalid, loadFflate }),
+      (error) => error instanceof RangeError,
+    );
+  }
+  assert.equal(loadCalls, 0);
+});
+
+test('createZipPassThroughWriter streams blobs over 1 MiB using the default chunk size', async () => {
+  const payload = new Uint8Array(ZIP_STREAM_CHUNK_BYTES + 1);
+  for (let index = 0; index < payload.length; index += 1) {
+    payload[index] = (index * 29 + 7) & 0xff;
+  }
+  const tracked = createTrackedBlob(payload);
+  const chunkLengths = [];
+
+  const writer = await createZipPassThroughWriter();
+  await writer.addBlob('large.bin', tracked.blob, {
+    onChunk(chunk) {
+      chunkLengths.push(chunk.length);
+    },
+  });
+  const zipBlob = writer.finish();
+
+  assert.equal(tracked.getReads(), 2);
+  assert.deepEqual(chunkLengths, [ZIP_STREAM_CHUNK_BYTES, 1]);
+
+  const entries = unzipSync(new Uint8Array(await zipBlob.arrayBuffer()));
+  assert.deepEqual(entries['large.bin'], payload);
+});
+
+test('createBackupBlob and parseBackupBlob preserve multi-chunk CRC32 and size for 2 MiB blobs', async () => {
+  const sourceBytes = new Uint8Array(2 * 1024 * 1024);
+  for (let index = 0; index < sourceBytes.length; index += 1) {
+    sourceBytes[index] = (index * 31 + 17) & 0xff;
+  }
+  const pageBytes = new Uint8Array([11, 22, 33, 44]);
+  const trackedSource = createTrackedBlob(sourceBytes);
+  const sourceBlob = {
+    ...trackedSource.blob,
+    type: 'image/png',
+  };
+  const pageBlob = new Blob([pageBytes], { type: 'image/jpeg' });
+
+  const { blob } = await createBackupBlob([{
+    doc: {
+      id: 'doc-multi-chunk',
+      title: '대용량 백업 문서',
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+      revision: 1,
+      pages: [{
+        id: 'page-1',
+        sourceId: 'source-1',
+        side: 0,
+        width: 800,
+        height: 1200,
+        image: pageBlob,
+        ocr: null,
+        preservedOcr: null,
+      }],
+    },
+    sources: [{
+      id: 'source-1',
+      blob: sourceBlob,
+      settings: {
+        mode: 'document',
+        corners: [
+          { x: 0, y: 0 },
+          { x: 1, y: 0 },
+          { x: 1, y: 1 },
+          { x: 0, y: 1 },
+        ],
+        split: null,
+        straighten: true,
+        filter: 'auto',
+        turns: 0,
+        erasures: [],
+      },
+    }],
+  }], { exportedAt: 1700000002000 });
+
+  assert.equal(trackedSource.getReads(), 2);
+
+  const entries = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+  const manifest = JSON.parse(new TextDecoder().decode(entries['manifest.json']));
+  assert.equal(manifest.documents[0].sources[0].size, sourceBytes.length);
+  assert.match(manifest.documents[0].sources[0].crc32, /^[0-9a-f]{8}$/);
+
+  const parsed = await parseBackupBlob(blob);
+  assert.equal(parsed.documents.length, 1);
+  assert.deepEqual(
+    new Uint8Array(await parsed.documents[0].sources[0].blob.arrayBuffer()),
+    sourceBytes,
+  );
+  assert.deepEqual(
+    new Uint8Array(await parsed.documents[0].doc.pages[0].image.arrayBuffer()),
+    pageBytes,
+  );
 });

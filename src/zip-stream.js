@@ -5,6 +5,9 @@ export async function createZipPassThroughWriter({
   chunkBytes = ZIP_STREAM_CHUNK_BYTES,
   loadFflate = () => import('fflate'),
 } = {}) {
+  if (!Number.isInteger(chunkBytes) || chunkBytes < 1) {
+    throw new RangeError('chunkBytes는 1 이상의 정수여야 합니다.');
+  }
   const ensureActive = checkAborted ?? (() => {});
   ensureActive();
   const { Zip, ZipPassThrough } = await loadFflate();
@@ -39,9 +42,9 @@ export async function createZipPassThroughWriter({
         const end = Math.min(blob.size, offset + chunkBytes);
         const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
         ensureActive();
-        onChunk?.(bytes);
         entry.push(bytes, end >= blob.size);
         throwIfZipError();
+        onChunk?.(bytes);
       }
     },
     addBytes(name, bytes) {
