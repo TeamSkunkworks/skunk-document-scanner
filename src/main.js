@@ -58,6 +58,7 @@ let syncRunning = null;
 let pendingEditor;
 let pendingWorkflow;
 let pendingWorkflowAction;
+let pendingWorkflowTrigger;
 let historyPop = false;
 let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
@@ -786,12 +787,21 @@ async function loadBackupEntry(docId, signal) {
   return { doc, sources };
 }
 
-async function runLazyWorkflow(actionName, checkCurrent, loadAndOpen) {
+function clearPendingWorkflow() {
+  pendingWorkflowTrigger?.removeAttribute('aria-busy');
+  pendingWorkflow = undefined;
+  pendingWorkflowAction = undefined;
+  pendingWorkflowTrigger = undefined;
+}
+
+async function runLazyWorkflow(actionName, checkCurrent, loadAndOpen, trigger) {
   if (pendingWorkflow?.() || hasOpenDialog()) return;
   const generation = navigation;
   const isCurrent = () => pendingWorkflow === isCurrent && generation === navigation && !hasOpenDialog() && checkCurrent();
   pendingWorkflow = isCurrent;
   pendingWorkflowAction = actionName;
+  pendingWorkflowTrigger = trigger;
+  trigger?.setAttribute('aria-busy', 'true');
   try {
     const open = await loadAndOpen(isCurrent);
     if (!isCurrent()) return;
@@ -800,29 +810,33 @@ async function runLazyWorkflow(actionName, checkCurrent, loadAndOpen) {
     if (isCurrent()) throw error;
   } finally {
     if (pendingWorkflow === isCurrent) {
-      pendingWorkflow = undefined;
-      pendingWorkflowAction = undefined;
+      clearPendingWorkflow();
+    } else {
+      trigger?.removeAttribute('aria-busy');
     }
   }
 }
 
-async function openDocumentBackup(doc) {
-  await runLazyWorkflow('backup-doc', () => activeDoc === doc, async () => {
+async function openDocumentBackup(doc, trigger) {
+  await runLazyWorkflow('backup-doc', () => activeDoc?.id === doc.id, async () => {
     const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
       import('./actions/backup.js'),
       import('./backup.js'),
     ]);
-    return () => openBackupDialog({
-      heading: '문서 백업',
-      description: `‘${doc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
-      async createBackup(onProgress, { signal }) {
-        return createBackupBlob([await loadBackupEntry(doc.id, signal)], { onProgress, signal });
-      },
-    });
-  });
+    return () => {
+      const currentDoc = activeDoc;
+      openBackupDialog({
+        heading: '문서 백업',
+        description: `‘${currentDoc.title}’의 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 모두 담은 백업 파일을 만들어요. PDF·JPG 내보내기와 달리 이 파일로 문서를 다시 편집할 수 있어요.`,
+        async createBackup(onProgress, { signal }) {
+          return createBackupBlob([await loadBackupEntry(currentDoc.id, signal)], { onProgress, signal });
+        },
+      });
+    };
+  }, trigger);
 }
 
-async function openLibraryBackup() {
+async function openLibraryBackup(trigger) {
   await runLazyWorkflow('backup-library', () => activeDoc === null, async () => {
     const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
       import('./actions/backup.js'),
@@ -837,10 +851,10 @@ async function openLibraryBackup() {
         return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress, signal });
       },
     });
-  });
+  }, trigger);
 }
 
-async function openBackupRestore() {
+async function openBackupRestore(trigger) {
   await runLazyWorkflow('restore-backup', () => activeDoc === null, async () => {
     const { openRestoreDialog } = await import('./actions/backup.js');
     return () => {
@@ -867,18 +881,19 @@ async function openBackupRestore() {
         },
       });
     };
-  });
+  }, trigger);
 }
 
-async function scan(doc, importOnly) {
-  await runLazyWorkflow(importOnly ? 'import' : 'scan', () => activeDoc === doc, async () => {
+async function scan(doc, importOnly, trigger) {
+  await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
     const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
       import('./scanner.js'),
       import('./vision/detect.js'),
       import('./vision/render.js'),
     ]);
     return () => {
-      let target = doc;
+      const currentDoc = doc ? activeDoc : null;
+      let target = currentDoc;
       let newest;
       let preservedAsNew = false;
       const added = [];
@@ -892,7 +907,7 @@ async function scan(doc, importOnly) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (doc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -974,7 +989,7 @@ async function scan(doc, importOnly) {
         if (count) void storageUI.refreshStatus();
       } });
     };
-  });
+  }, trigger);
 }
 
 async function editPage(doc, page, isCurrent) {
@@ -1157,8 +1172,7 @@ app.addEventListener('click', async (event) => {
   const { action, id: selected } = button.dataset;
   if (action !== 'edit') pendingEditor = undefined;
   if (action !== pendingWorkflowAction) {
-    pendingWorkflow = undefined;
-    pendingWorkflowAction = undefined;
+    clearPendingWorkflow();
   }
   try {
     switch (action) {
@@ -1179,8 +1193,8 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
-      case 'scan': await scan(doc, false); break;
-      case 'import': await scan(doc, true); break;
+      case 'scan': await scan(doc, false, button); break;
+      case 'import': await scan(doc, true, button); break;
       case 'help': help(); break;
       case 'refresh-storage': {
         await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
@@ -1240,22 +1254,24 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
-      case 'backup-doc': await openDocumentBackup(doc); break;
-      case 'backup-library': await openLibraryBackup(); break;
-      case 'restore-backup': await openBackupRestore(); break;
+      case 'backup-doc': await openDocumentBackup(doc, button); break;
+      case 'backup-library': await openLibraryBackup(button); break;
+      case 'restore-backup': await openBackupRestore(button); break;
       case 'export': {
-        await runLazyWorkflow('export', () => activeDoc === doc && selectedPage(doc) === page, async () => {
+        await runLazyWorkflow('export', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page.id, async () => {
           const { openExport } = await import('./actions/export.js');
-          return () => openExport(doc, page);
-        });
+          return () => openExport(activeDoc, selectedPage(activeDoc));
+        }, button);
         break;
       }
       case 'ocr': {
-        await runLazyWorkflow('ocr', () => activeDoc === doc && selectedPage(doc) === page, async () => {
+        await runLazyWorkflow('ocr', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page.id, async () => {
           const { openRecognition } = await import('./actions/recognition.js');
           return () => {
-            let live = doc;
-            openRecognition({ doc, page, async save(updates) {
+            const currentDoc = activeDoc;
+            const currentPage = selectedPage(currentDoc);
+            let live = currentDoc;
+            openRecognition({ doc: currentDoc, page: currentPage, async save(updates) {
               if ([...updates.keys()].some((pageId) => !live.pages.some((item) => item.id === pageId))) {
                 throw new Error('페이지가 삭제되어 적용할 수 없어요.');
               }
@@ -1264,25 +1280,25 @@ app.addEventListener('click', async (event) => {
                 .map((item) => applyOcrPatch(item, updates.get(item.id)));
               live = await savePageTexts(live, changedPages);
             }, async reload() {
-              live = await reloadDocument(doc.id);
+              live = await reloadDocument(currentDoc.id);
               return live;
             }, async saveAsNew(updates) {
               const pages = live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item);
               for (const [pageId, patch] of updates) {
                 if (pages.some((item) => item.id === pageId)) continue;
-                const missing = doc.pages.find((item) => item.id === pageId);
+                const missing = currentDoc.pages.find((item) => item.id === pageId);
                 if (missing) pages.push(applyOcrPatch(missing, patch));
               }
               const next = await saveAsNewDocument({ ...live, pages });
               live = next;
-              if (activeDoc?.id === doc.id) {
+              if (activeDoc?.id === currentDoc.id) {
                 activeDoc = next;
                 setRoute(next.id, true);
               }
               return next;
             }, onSaved: () => render('[data-action="ocr"]') });
           };
-        });
+        }, button);
         break;
       }
       case 'rename': {
@@ -1419,8 +1435,7 @@ app.addEventListener('submit', async (event) => {
   }
   setFieldError(input, errorEl, '');
   pendingEditor = undefined;
-  pendingWorkflow = undefined;
-  pendingWorkflowAction = undefined;
+  clearPendingWorkflow();
   const position = input.valueAsNumber;
   try {
     await movePage(doc, page, () => position);
