@@ -90,7 +90,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (!isBook() || tab === 'result' || settings.split != null || autoSplit != null) return;
     autoSplitTimer = setTimeout(() => {
       autoSplitTimer = null;
-      if (!dialog.open || working) return;
+      if (!dialog.open || working || confirmingDiscard) return;
       refresh();
     }, autoSplitDebounceMs);
   }
@@ -316,7 +316,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function setDiscardPrompt(open) {
-    if (open) hideModeConfirm(modeConfirm, saveButton, false);
+    if (open) {
+      cancelPendingAutoSplit();
+      hideModeConfirm(modeConfirm, saveButton, false);
+    }
     if (open && !confirmingDiscard) {
       focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
         ? document.activeElement
@@ -691,6 +694,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       : fallback;
     focusBeforeDiscard = null;
     target?.focus();
+    scheduleAutoSplitRefresh();
   });
   discardChangesButton.addEventListener('click', () => {
     if (working) return;
