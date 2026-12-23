@@ -472,7 +472,11 @@ function render(focusTarget) {
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
-  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
+  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) {
+    // A same-tab reload can replace the page list after keyboard focus landed.
+    // If that target is gone, keep the selected page row focused.
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  }
 }
 
 function setRoute(next, replace = false, selectedPageId) {
