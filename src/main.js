@@ -557,12 +557,7 @@ async function appendDoc(doc, pages, options) {
   const { doc: appended, summary } = appendResult;
   summaries.set(appended.id, summary);
   dropLegacyOcrPages(appended.id);
-  let next = appended;
-  try {
-    next = await library.get(appended.id) ?? appended;
-  } catch {
-    next = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
-  }
+  const next = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
   if (activeDoc?.id === next.id) activeDoc = next;
   pruneLibraryUrls();
   return next;
