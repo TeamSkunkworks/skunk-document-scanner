@@ -113,5 +113,6 @@ export function createPinchController({ getState, getCenter, apply }) {
     up,
     reset,
     active: () => pointers.size >= 2,
+    pointerCount: () => pointers.size,
   };
 }

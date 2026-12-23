@@ -158,7 +158,7 @@ test('selected page can be zoomed, panned by drag buttons and keyboard, and rese
   const zoomIn = page.getByRole('button', { name: '확대', exact: true });
   const zoomOut = page.getByRole('button', { name: '축소', exact: true });
   const zoomFit = page.getByRole('button', { name: /화면 맞춤/ });
-  const panUp = page.getByRole('button', { name: '위로 이동', exact: true });
+  const panUp = page.locator('[data-action="pan-up"]');
   assert.equal(await level.textContent(), '100%');
   assert.equal(await zoomOut.isDisabled(), true);
   assert.equal(await zoomFit.isDisabled(), true);
