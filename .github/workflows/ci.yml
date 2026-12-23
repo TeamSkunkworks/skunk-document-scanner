@@ -28,7 +28,7 @@ jobs:
 
       - name: Install pinned Playwright Firefox and WebKit
         continue-on-error: true
-        run: npx playwright-core install firefox webkit
+        run: npx playwright-core install firefox webkit --with-deps
 
       - name: Build
         id: build
