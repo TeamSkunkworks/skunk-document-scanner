@@ -192,7 +192,7 @@ test('disables resume-cancelled button while scanner is locked during capture', 
   await context.close();
 });
 
-test('does not queue capture for retry when write commits but follow-up read fails', { timeout: 60_000 }, async (t) => {
+test('commits capture without issuing a follow-up documents store get or queueing a retry', { timeout: 60_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext();
   await context.grantPermissions(['camera'], { origin });
@@ -202,16 +202,20 @@ test('does not queue capture for retry when write commits but follow-up read fai
 
   await page.evaluate(() => {
     window.__putCount = 0;
-    window.__failedGetCount = 0;
+    window.__followUpGetCount = 0;
     const originalPut = IDBObjectStore.prototype.put;
     const originalGet = IDBObjectStore.prototype.get;
+    window.__restoreIdbMocks = () => {
+      IDBObjectStore.prototype.put = originalPut;
+      IDBObjectStore.prototype.get = originalGet;
+    };
     IDBObjectStore.prototype.put = function (...args) {
       if (this.name === 'documents') window.__putCount += 1;
       return originalPut.apply(this, args);
     };
     IDBObjectStore.prototype.get = function (...args) {
-      if (this.name === 'documents' && window.__putCount > 0 && window.__failedGetCount === 0) {
-        window.__failedGetCount += 1;
+      if (this.name === 'documents' && window.__putCount > 0) {
+        window.__followUpGetCount += 1;
         throw new DOMException('Transaction inactive', 'TransactionInactiveError');
       }
       return originalGet.apply(this, args);
@@ -224,10 +228,59 @@ test('does not queue capture for retry when write commits but follow-up read fai
     return button.textContent === '완료 · 1장' && !button.disabled;
   });
   assert.equal(await dialog.locator('.retry-save-row').isHidden(), true);
-  assert.equal(await page.evaluate(() => window.__failedGetCount), 1);
+  assert.equal(await page.evaluate(() => window.__followUpGetCount), 0);
+  await page.evaluate(() => window.__restoreIdbMocks());
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.locator('.page-row').first().waitFor();
   assert.equal(await page.locator('.page-row').count(), 1);
+  await context.close();
+});
+
+test('appends multiple pages without reloading the full document from IndexedDB', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  await page.goto(origin);
+  await page.locator('.hero').getByRole('button', { name: '새 스캔' }).click();
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+
+  const pageCount = 10;
+  const photos = [];
+  for (let i = 1; i <= pageCount; i += 1) {
+    photos.push(await distinctPhoto(page, `page-${i}`));
+  }
+
+  await page.evaluate(() => {
+    window.__documentGetKeys = [];
+    const originalGet = IDBObjectStore.prototype.get;
+    window.__restoreIdbGet = () => {
+      IDBObjectStore.prototype.get = originalGet;
+    };
+    IDBObjectStore.prototype.get = function (key, ...rest) {
+      if (this.name === 'documents') window.__documentGetKeys.push(String(key));
+      return originalGet.call(this, key, ...rest);
+    };
+  });
+
+  await dialog.locator('#scan-files').setInputFiles(photos);
+  await page.waitForFunction((expected) => {
+    const button = document.querySelector('[data-done]');
+    return button?.textContent === `완료 · ${expected}장` && !button.disabled;
+  }, pageCount);
+
+  const documentGetKeys = await page.evaluate(() => {
+    window.__restoreIdbGet();
+    return window.__documentGetKeys;
+  });
+  const reloadKeys = documentGetKeys.filter((key) => !key.endsWith('\0tail'));
+  assert.equal(reloadKeys.length, 0);
+  assert.ok(documentGetKeys.length <= pageCount - 1);
+
+  await dialog.getByRole('button', { name: `완료 · ${pageCount}장` }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), pageCount);
   await context.close();
 });
