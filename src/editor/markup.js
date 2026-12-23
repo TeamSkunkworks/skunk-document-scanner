@@ -1,9 +1,9 @@
 import { dialogHeader, icon } from '../ui.js';
+export { defaultPanStep as zoomPanStep } from '../zoom.js';
 
 export const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
-export const zoomPanStep = 56;
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export function editorMarkup({ book, settings, side }) {
