@@ -130,15 +130,17 @@ export function createStorageUI({ app, getNavigation }) {
     storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
   }
 
+  function announceOfflineStatus() {
+    if (!app.querySelector('[data-storage-panel]')) return;
+    const copy = storageStatusCopy(storageStatus);
+    if (copy.offlineLabel === lastOfflineAnnouncement) return;
+    lastOfflineAnnouncement = copy.offlineLabel;
+    announce(copy.offlineLabel);
+  }
+
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
-    const copy = storageStatusCopy(storageStatus);
-    // The startup screen replaces the library, so an offline-install status would
-    // talk over the assertive startup error and name the wrong problem.
-    if (!app.querySelector('.startup') && copy.offlineLabel !== lastOfflineAnnouncement) {
-      lastOfflineAnnouncement = copy.offlineLabel;
-      announce(copy.offlineLabel);
-    }
+    announceOfflineStatus();
     updatePanel();
   }
 
