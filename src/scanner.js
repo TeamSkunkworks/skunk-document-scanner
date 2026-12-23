@@ -677,6 +677,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       say(mutedMessage);
       return;
     }
+    const finishFocus = handoffDialogFocus(dialog, shutter);
     lock(true);
     say('스캔을 보정하는 중…');
     let blob;
@@ -712,6 +713,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         pixels.height = 0;
       }
       lock(false);
+      if (!busy) {
+        finishFocus?.(!shutter.disabled ? shutter : !startButton.disabled && !startOverlay.hidden ? startButton : done);
+      }
     }
   }
 

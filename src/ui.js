@@ -84,13 +84,35 @@ export function captureFocusDescriptor(element = document.activeElement) {
   return index < 0 ? null : { ...descriptor, index };
 }
 
-export function restoreFocusDescriptor(descriptor) {
-  if (!descriptor) return false;
+function isFocusableTarget(target) {
+  if (!target || !target.isConnected || target.disabled) return false;
+  if (target.hidden || target.closest?.('[hidden]')) return false;
+  if (target.inert || target.closest?.('[inert]')) return false;
+  return typeof target.focus === 'function';
+}
+
+export function resolveFocusDescriptor(descriptor) {
+  if (!descriptor) return null;
   const candidates = focusCandidates(descriptor);
   const target = candidates[descriptor.index] ?? candidates[0];
-  if (!target || target.disabled) return false;
+  return isFocusableTarget(target) ? target : null;
+}
+
+export function restoreFocusDescriptor(descriptor) {
+  const target = resolveFocusDescriptor(descriptor);
+  if (!target) return false;
   target.focus({ preventScroll: true });
   return document.activeElement === target;
+}
+
+export function handoffFocusOnDisable(element, resolveFallback) {
+  if (!element || typeof document === 'undefined') return false;
+  const active = document.activeElement;
+  if (!active || (active !== element && !element.contains?.(active))) return false;
+  const fallback = typeof resolveFallback === 'function' ? resolveFallback(element) : resolveFallback;
+  if (!isFocusableTarget(fallback) || fallback === element || element.contains?.(fallback)) return false;
+  fallback.focus({ preventScroll: true });
+  return document.activeElement === fallback;
 }
 
 export function openDialog(className, content, onClose) {
@@ -121,23 +143,38 @@ export function openDialog(className, content, onClose) {
   return dialog;
 }
 
-export function handoffDialogFocus(dialog, source) {
-  if (document.activeElement !== source) return;
+export function preserveBusyFocus(container, source = typeof document === 'undefined' ? null : document.activeElement) {
+  if (!container || !source || typeof document === 'undefined') return null;
+  const active = document.activeElement;
+  if (!active || active === document.body || !container.contains?.(active)) return null;
+  if (active !== source && !source.contains?.(active)) return null;
 
   let pending = true;
+  const isDialog = container.tagName === 'DIALOG';
   function cancel() {
     pending = false;
     document.removeEventListener('focusin', cancel, true);
-    dialog.removeEventListener('close', cancel);
+    if (isDialog) container.removeEventListener('close', cancel);
   }
 
   document.addEventListener('focusin', cancel, true);
-  dialog.addEventListener('close', cancel);
-  return (target) => {
-    if (!pending) return;
+  if (isDialog) container.addEventListener('close', cancel);
+
+  const finish = (resolveTarget, options) => {
+    if (!pending) return false;
     cancel();
-    if (dialog.open) target?.focus();
+    if (isDialog ? !container.open : !container.isConnected) return false;
+    const target = typeof resolveTarget === 'function' ? resolveTarget() : resolveTarget;
+    if (!isFocusableTarget(target)) return false;
+    target.focus(options);
+    return document.activeElement === target;
   };
+  finish.cancel = cancel;
+  return finish;
+}
+
+export function handoffDialogFocus(dialog, source = typeof document === 'undefined' ? null : document.activeElement) {
+  return preserveBusyFocus(dialog, source) ?? undefined;
 }
 
 let politeAnnouncer = null;
@@ -249,13 +286,16 @@ export function createConflictController(dialog, {
   const cancelButton = panel.querySelector('[data-conflict-cancel]');
   let active = null;
 
-  function focusAction() {
-    const target = !reapplyButton.hidden
+  function primaryAction() {
+    return !reapplyButton.hidden
       ? reapplyButton
       : !preserveButton.hidden
         ? preserveButton
         : cancelButton;
-    target.focus({ preventScroll: true });
+  }
+
+  function focusAction() {
+    primaryAction().focus({ preventScroll: true });
   }
 
   function show(error, payload = error) {
@@ -281,6 +321,7 @@ export function createConflictController(dialog, {
     cancelButton,
     show,
     clear,
+    primaryAction,
     focusAction,
     isOpen: () => !panel.hidden,
     current: () => active,
