@@ -551,6 +551,18 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       return { ...doc, title: summary?.title ?? doc.title, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
+    async sources(ids) {
+      ensureOpen();
+      const uniqueIds = [...new Set(ids)].filter((id) => typeof id === 'string' && id.length > 0);
+      const records = new Map();
+      if (uniqueIds.length === 0) return records;
+      const store = db.transaction('sources').objectStore('sources');
+      const fetched = await Promise.all(uniqueIds.map((id) => result(store.get(id))));
+      for (let index = 0; index < uniqueIds.length; index += 1) {
+        if (fetched[index]) records.set(uniqueIds[index], fetched[index]);
+      }
+      return records;
+    },
     async save(doc, { source, sources = [], removedSources = [] } = {}) {
       const next = { ...doc, revision: (doc.revision ?? 0) + 1 };
       const summary = summarize(next);
