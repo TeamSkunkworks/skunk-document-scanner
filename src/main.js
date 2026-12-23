@@ -8,7 +8,7 @@ import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
+import { documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup } from './views.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -46,6 +46,8 @@ let pageBackfillDoc = null;
 let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
+const SEARCH_DEBOUNCE_MS = 150;
+let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
 const legacyLoads = new Map();
 const expandedSearchDocs = new Set();
@@ -166,14 +168,16 @@ function libraryCardStaticKey(doc) {
   ]);
 }
 
+function cancelSearchDebounce(clearExpanded = false) {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    if (clearExpanded) expandedSearchDocs.clear();
+  }
+}
+
 function libraryCardHitsKey(doc) {
-  const hits = Array.isArray(doc.matches) ? doc.matches : [];
-  return JSON.stringify([
-    expandedSearchDocs.has(doc.id),
-    hits,
-    Array.isArray(hits.extraHits) ? hits.extraHits : [],
-    hits.omittedCount ?? 0,
-  ]);
+  return searchHitsKey(doc, expandedSearchDocs);
 }
 
 function createLibraryCard(doc, needle) {
@@ -310,6 +314,7 @@ function scheduleLegacyExcerpts(doc) {
 }
 
 function refreshResults() {
+  cancelSearchDebounce(true);
   const needle = normalize(query.trim());
   const visible = [];
   for (const doc of summaries.values()) {
@@ -366,9 +371,9 @@ function refreshResults() {
     grid.className = 'document-grid';
     container.append(grid);
   }
-  const visibleIds = new Set();
+  const entries = [];
+  const visibleNodes = new Set();
   for (const doc of visible) {
-    visibleIds.add(doc.id);
     const staticKey = libraryCardStaticKey(doc);
     let entry = libraryCards.get(doc.id);
     if (!entry || entry.staticKey !== staticKey) {
@@ -385,10 +390,18 @@ function refreshResults() {
         entry.hitsKey = hitsKey;
       }
     }
-    grid.appendChild(entry.node);
+    entries.push(entry);
+    visibleNodes.add(entry.node);
   }
   for (const child of [...grid.children]) {
-    if (!visibleIds.has(child.dataset.docId)) child.remove();
+    if (!visibleNodes.has(child)) child.remove();
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    const node = entries[index].node;
+    const currentNode = grid.children[index];
+    if (currentNode === node) continue;
+    if (currentNode) grid.insertBefore(node, currentNode);
+    else grid.appendChild(node);
   }
 }
 
@@ -472,7 +485,11 @@ function render(focusTarget) {
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
-  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) restoreFocusDescriptor(captured);
+  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) {
+    // A same-tab reload can replace the page list after keyboard focus landed.
+    // If that target is gone, keep the selected page row focused.
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  }
 }
 
 function setRoute(next, replace = false, selectedPageId) {
@@ -486,6 +503,7 @@ function setRoute(next, replace = false, selectedPageId) {
 }
 
 function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
+  cancelSearchDebounce(true);
   ++navigation;
   readingPositionPersistSuppressed = !persistReadingPosition;
   const previousDocId = activeDoc?.id;
@@ -510,6 +528,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
 }
 
 async function openDocument(docId, replace = false, page) {
+  cancelSearchDebounce(true);
   const request = ++navigation;
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = doc
@@ -1219,6 +1238,7 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'clear-search': {
+        cancelSearchDebounce();
         query = '';
         expandedSearchDocs.clear();
         const input = app.querySelector('#document-search');
@@ -1230,6 +1250,7 @@ app.addEventListener('click', async (event) => {
       case 'toggle-search-hits': {
         const docId = button.dataset.id;
         if (!docId) break;
+        cancelSearchDebounce(false);
         if (expandedSearchDocs.has(docId)) expandedSearchDocs.delete(docId);
         else expandedSearchDocs.add(docId);
         refreshResults();
@@ -1448,8 +1469,17 @@ app.addEventListener('submit', async (event) => {
 app.addEventListener('input', (event) => {
   if (event.target.id === 'document-search') {
     query = event.target.value;
-    expandedSearchDocs.clear();
-    refreshResults();
+    cancelSearchDebounce();
+    if (!query.trim()) {
+      expandedSearchDocs.clear();
+      refreshResults();
+    } else {
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        expandedSearchDocs.clear();
+        if (!activeDoc) refreshResults();
+      }, SEARCH_DEBOUNCE_MS);
+    }
     return;
   }
   if (event.target.matches('[data-page-move] input[name="position"]') && event.target.validity.valid) {
@@ -1459,6 +1489,7 @@ app.addEventListener('input', (event) => {
 });
 app.addEventListener('change', (event) => {
   if (event.target.id === 'document-sort') {
+    cancelSearchDebounce(true);
     sort = event.target.value;
     refreshResults();
   }
