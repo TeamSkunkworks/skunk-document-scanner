@@ -286,6 +286,32 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await page.keyboard.press('Enter');
     await dialog.getByText('수정 내용을 새 문서로 따로 보관했어요.').waitFor();
     assert.equal(await textarea.evaluate((el) => el === document.activeElement), true);
+
+    const photoToggle = dialog.locator('[data-photo-toggle]');
+    const photoZoomIn = dialog.locator('[data-photo-zoom-in]');
+    const photoZoomOut = dialog.locator('[data-photo-zoom-out]');
+    const photoZoomFit = dialog.locator('[data-photo-zoom-fit]');
+    await photoToggle.click();
+    await photoZoomIn.waitFor({ state: 'visible' });
+    await photoZoomIn.focus();
+    for (let step = 0; step < 20; step += 1) {
+      if (await photoZoomIn.isDisabled()) break;
+      await page.keyboard.press('Enter');
+    }
+    assert.equal(await photoZoomIn.isDisabled(), true);
+    assert.equal(await photoZoomOut.evaluate((el) => el === document.activeElement), true);
+
+    await photoZoomFit.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await photoZoomFit.isDisabled(), true);
+    assert.equal(await photoZoomIn.evaluate((el) => el === document.activeElement), true);
+
+    await photoZoomIn.focus();
+    await page.keyboard.press('Enter');
+    await photoZoomOut.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await photoZoomOut.isDisabled(), true);
+    assert.equal(await photoZoomIn.evaluate((el) => el === document.activeElement), true);
   });
 
   await t.test('openRename, openConfirm, and editor attemptSave restore focus on async error', async (sub) => {
@@ -374,12 +400,20 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     sub.after(() => page.close());
     page.setDefaultTimeout(10_000);
     await page.addInitScript(() => {
+      window.__failStorageAccess = false;
+      const storageStub = {
+        estimate: async () => ({ usage: 1024 * 1024, quota: 100 * 1024 * 1024 }),
+        persisted: async () => false,
+        persist: async () => false,
+      };
       Object.defineProperty(navigator, 'storage', {
         configurable: true,
-        value: {
-          estimate: async () => ({ usage: 1024 * 1024, quota: 100 * 1024 * 1024 }),
-          persisted: async () => false,
-          persist: async () => false,
+        get() {
+          if (window.__failStorageAccess) {
+            window.__failStorageAccess = false;
+            throw new Error('Simulated storage failure');
+          }
+          return storageStub;
         },
       });
     });
@@ -410,6 +444,28 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await page.keyboard.press('Enter');
     await page.locator('[data-storage-message]').filter({ hasText: '계속할 수 있지만' }).waitFor();
     assert.equal((await activeDescriptor(page)).hasStorageMessage, true);
+
+    await page.evaluate(() => { window.__failStorageAccess = true; });
+    await page.locator('[data-action="refresh-storage"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-action="refresh-storage"]');
+      return Boolean(btn && !btn.disabled && btn.textContent?.trim() !== '확인하는 중…');
+    });
+    const afterRefreshError = await activeDescriptor(page);
+    assert.equal(afterRefreshError.action, 'refresh-storage');
+    assert.equal(afterRefreshError.disabled, false);
+
+    await page.evaluate(() => { window.__failStorageAccess = true; });
+    await page.locator('[data-action="request-persist"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[data-action="request-persist"]');
+      return Boolean(btn && !btn.disabled && btn.textContent?.trim() !== '요청하는 중…');
+    });
+    const afterPersistError = await activeDescriptor(page);
+    assert.equal(afterPersistError.action, 'request-persist');
+    assert.equal(afterPersistError.disabled, false);
   });
 
   await t.test('apply-sw-update 6-second timeout focuses [data-storage-message]', async (sub) => {

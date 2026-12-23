@@ -90,7 +90,12 @@ export function createStorageUI({ app, getNavigation }) {
       if (nav === getNavigation()) actionFocus?.restore(true);
       else actionFocus?.cancel();
     } catch (error) {
-      actionFocus?.cancel();
+      if (nav === getNavigation()) {
+        updatePanel(false, { manageFocus: !actionFocus });
+        actionFocus?.restore(false);
+      } else {
+        actionFocus?.cancel();
+      }
       throw error;
     }
   }
@@ -108,7 +113,12 @@ export function createStorageUI({ app, getNavigation }) {
       if (nav === getNavigation()) actionFocus?.restore(true);
       else actionFocus?.cancel();
     } catch (error) {
-      actionFocus?.cancel();
+      if (nav === getNavigation()) {
+        updatePanel(false, { manageFocus: !actionFocus });
+        actionFocus?.restore(false);
+      } else {
+        actionFocus?.cancel();
+      }
       throw error;
     }
   }

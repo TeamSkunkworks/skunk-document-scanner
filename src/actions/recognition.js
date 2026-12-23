@@ -182,18 +182,28 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     onApply: ({ state }) => {
       photoZoomLevel.textContent = formatZoom(state.scale);
       const busy = operationBusy();
-      const activeElement = document.activeElement;
-      const shouldRelocateFocus = !busy && state.scale <= 1 && activeElement
-        && (photoPanTools?.contains(activeElement) || activeElement === photoZoomOutButton || activeElement === photoZoomFitButton);
-      if (photoPanTools && !photoZoom.pinchActive()) photoPanTools.hidden = state.scale <= 1;
-      photoToggle.disabled = busy || !photoBlob;
-      photoZoomOutButton.disabled = busy || state.scale <= 1;
-      photoZoomInButton.disabled = busy || state.scale >= maxZoom;
-      photoZoomFitButton.disabled = busy || state.scale <= 1;
-      for (const button of photoPanButtons) button.disabled = busy || state.scale <= 1;
-      if (shouldRelocateFocus) {
-        const target = !photoZoomInButton.disabled ? photoZoomInButton : photoViewport;
-        target.focus?.({ preventScroll: true });
+      const canZoomOut = !busy && state.scale > 1;
+      const canZoomIn = !busy && state.scale < maxZoom;
+      const canToggle = !busy && Boolean(photoBlob);
+      const controls = [
+        [photoToggle, canToggle, () => textarea],
+        [photoZoomOutButton, canZoomOut, () => (!photoZoomInButton.disabled ? photoZoomInButton : photoViewport)],
+        [photoZoomInButton, canZoomIn, () => (!photoZoomOutButton.disabled ? photoZoomOutButton : photoViewport)],
+        [photoZoomFitButton, canZoomOut, () => (!photoZoomInButton.disabled ? photoZoomInButton : photoViewport)],
+        ...photoPanButtons.map((button) => [button, canZoomOut, () => (!photoZoomInButton.disabled ? photoZoomInButton : photoViewport)]),
+      ];
+      if (photoPanTools && !photoZoom.pinchActive() && state.scale > 1) photoPanTools.hidden = false;
+      for (const [button, enabled] of controls) {
+        if (enabled) button.disabled = false;
+      }
+      if (photoPanTools && !photoZoom.pinchActive() && state.scale <= 1) {
+        if (!busy) handoffFocusOnDisable(photoPanTools, () => (!photoZoomInButton.disabled ? photoZoomInButton : photoViewport));
+        photoPanTools.hidden = true;
+      }
+      for (const [button, enabled, fallback] of controls) {
+        if (enabled) continue;
+        if (!busy) handoffFocusOnDisable(button, fallback);
+        button.disabled = true;
       }
     },
   });
