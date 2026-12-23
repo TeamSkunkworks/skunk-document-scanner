@@ -53,11 +53,11 @@ async function startApp(t) {
   return { browser, origin };
 }
 
-async function importFixture(page, fixture) {
+async function importFixture(page, fixtures) {
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.locator('input[type=file]').setInputFiles([fixture]);
-  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await dialog.locator('input[type=file]').setInputFiles(fixtures);
+  await dialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.locator('.page-view img').waitFor();
 }
@@ -101,7 +101,7 @@ test('desktop sidebar scrolls vertically at 200% zoom and exposes help control',
         };
       });
       assert.equal(railMetrics.overflowY, 'auto');
-      assert.equal(railMetrics.overscrollBehaviorY, 'contain');
+      assert.equal(railMetrics.overscrollBehaviorY, 'auto');
       assert.ok(
         railMetrics.scrollHeight > railMetrics.clientHeight,
         `${viewport.label}: expected sidebar to overflow vertically (${railMetrics.scrollHeight} <= ${railMetrics.clientHeight})`,
@@ -145,28 +145,71 @@ test('320px reflow wraps flex toolbars and stacks OCR photo above text editor', 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 
   await assertNoHorizontalOverflow(page, '320px library empty');
-  const libraryFlex = await page.evaluate(() => ({
-    mobileHeader: getComputedStyle(document.querySelector('.mobile-header')).flexWrap,
-    workspaceHeader: getComputedStyle(document.querySelector('.workspace-header')).flexWrap,
-    libraryFilters: getComputedStyle(document.querySelector('.library-filters')).flexWrap,
-    searchFlex: getComputedStyle(document.querySelector('.library-filters .search-field')).flexBasis,
-    sortMinWidth: getComputedStyle(document.querySelector('#document-sort')).minWidth,
-  }));
+  const libraryFlex = await page.evaluate(() => {
+    const filters = document.querySelector('.library-filters');
+    const search = document.querySelector('.library-filters .search-field');
+    const sort = document.querySelector('#document-sort');
+    const filtersRect = filters.getBoundingClientRect();
+    const searchRect = search.getBoundingClientRect();
+    const sortRect = sort.getBoundingClientRect();
+    return {
+      mobileHeader: getComputedStyle(document.querySelector('.mobile-header')).flexWrap,
+      workspaceHeader: getComputedStyle(document.querySelector('.workspace-header')).flexWrap,
+      libraryFilters: getComputedStyle(filters).flexWrap,
+      sortMinWidth: getComputedStyle(sort).minWidth,
+      filtersRight: filtersRect.right,
+      searchWidth: searchRect.width,
+      searchRight: searchRect.right,
+      searchBottom: searchRect.bottom,
+      sortLeft: sortRect.left,
+      sortTop: sortRect.top,
+      sortRight: sortRect.right,
+    };
+  });
   assert.equal(libraryFlex.mobileHeader, 'wrap');
   assert.equal(libraryFlex.workspaceHeader, 'wrap');
   assert.equal(libraryFlex.libraryFilters, 'wrap');
-  assert.equal(libraryFlex.searchFlex, '160px');
   assert.equal(libraryFlex.sortMinWidth, '0px');
+  assert.ok(
+    libraryFlex.searchWidth >= 160 && libraryFlex.searchRight <= libraryFlex.filtersRight + 1,
+    `expected search field to stay >=160px and within filters container, got ${JSON.stringify(libraryFlex)}`,
+  );
+  assert.ok(
+    libraryFlex.sortRight <= libraryFlex.filtersRight + 1,
+    `expected sort control to stay within filters container, got ${JSON.stringify(libraryFlex)}`,
+  );
+  assert.ok(
+    libraryFlex.sortTop >= libraryFlex.searchBottom - 1 || libraryFlex.sortLeft >= libraryFlex.searchRight - 1,
+    `expected search field and sort control to wrap or sit side-by-side without overlap, got ${JSON.stringify(libraryFlex)}`,
+  );
 
-  await importFixture(page, fixture);
+  await importFixture(page, [fixture, { ...fixture, name: 'reflow-sample-page-2.png' }]);
   await assertNoHorizontalOverflow(page, '320px document view');
 
-  const docFlex = await page.evaluate(() => ({
-    documentHeader: getComputedStyle(document.querySelector('.document-header')).flexWrap,
-    documentActions: getComputedStyle(document.querySelector('.document-actions')).flexWrap,
-  }));
+  const docFlex = await page.evaluate(() => {
+    const moveForm = document.querySelector('form[data-page-move]');
+    const moveField = moveForm.querySelector('.search-field');
+    const moveButton = moveForm.querySelector('button[type="submit"]');
+    const formRect = moveForm.getBoundingClientRect();
+    const fieldRect = moveField.getBoundingClientRect();
+    const buttonRect = moveButton.getBoundingClientRect();
+    return {
+      documentHeader: getComputedStyle(document.querySelector('.document-header')).flexWrap,
+      documentActions: getComputedStyle(document.querySelector('.document-actions')).flexWrap,
+      moveFieldFlexGrow: getComputedStyle(moveField).flexGrow,
+      formRight: formRect.right,
+      fieldWidth: fieldRect.width,
+      fieldRight: fieldRect.right,
+      buttonRight: buttonRect.right,
+    };
+  });
   assert.equal(docFlex.documentHeader, 'wrap');
   assert.equal(docFlex.documentActions, 'wrap');
+  assert.equal(docFlex.moveFieldFlexGrow, '1');
+  assert.ok(
+    docFlex.fieldWidth > 0 && docFlex.fieldRight <= docFlex.formRight + 1 && docFlex.buttonRight <= docFlex.formRight + 1,
+    `expected page-move toolbar controls to fit within 320px container, got ${JSON.stringify(docFlex)}`,
+  );
 
   await page.getByRole('button', { name: '문자 인식', exact: true }).click();
   const dialog = page.getByRole('dialog');
