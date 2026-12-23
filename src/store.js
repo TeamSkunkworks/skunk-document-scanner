@@ -172,7 +172,7 @@ function excerptForData(data, at, needleLength) {
 
 export function searchIndexFor(summary) {
   if (!summary || typeof summary !== 'object') {
-    return { titleNormalized: '', pages: null, texts: null, hasOcrPages: false };
+    return { titleNormalized: '', pages: null, texts: null };
   }
   const pagesLength = Array.isArray(summary.ocrPages) ? summary.ocrPages.length : -1;
   const textsLength = Array.isArray(summary.ocrTexts) ? summary.ocrTexts.length : -1;
@@ -197,7 +197,6 @@ export function searchIndexFor(summary) {
     titleNormalized: normalized(summary.title),
     pages,
     texts,
-    hasOcrPages: Array.isArray(summary.ocrPages),
   };
   summarySearchIndexCache.set(summary, {
     title: summary.title,

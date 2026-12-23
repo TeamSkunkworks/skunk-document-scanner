@@ -39,7 +39,7 @@ test('describeModeChange states order and affected corrected text for document t
     editedPage('b', 'target', 0, '가운데 교정본'),
     plainPage('c', 'other2', 0, { ocr: { text: '자동 인식', lines: [], edited: false } }),
   ];
-  const plan = describeModeChange(pages, 'target', 'document', 'book');
+  const plan = describeModeChange(pages, 'target', 'book');
   assert.equal(plan.fromCount, 1);
   assert.equal(plan.toCount, 2);
   assert.equal(plan.firstPageNumber, 2);
@@ -59,7 +59,7 @@ test('describeModeChange states merge order and automatic text loss for book to 
     plainPage('c', 'target', 1, { ocr: { text: '오른쪽 자동 인식', lines: [{ text: '오른쪽 자동 인식' }], edited: false } }),
     plainPage('d', 'other2', 0),
   ];
-  const plan = describeModeChange(pages, 'target', 'book', 'document');
+  const plan = describeModeChange(pages, 'target', 'document');
   assert.equal(plan.fromCount, 2);
   assert.equal(plan.toCount, 1);
   assert.deepEqual(plan.pageNumbers, [2, 3]);
@@ -72,7 +72,7 @@ test('describeModeChange states merge order and automatic text loss for book to 
 
 test('describeModeChange says no corrected text is affected when none exists', () => {
   const pages = [plainPage('a', 'target', 0)];
-  const plan = describeModeChange(pages, 'target', 'document', 'book');
+  const plan = describeModeChange(pages, 'target', 'book');
   assert.deepEqual(plan.editedPageNumbers, []);
   assert.match(plan.preservedText, /영향받는 교정본은 없어요/);
 });
@@ -169,7 +169,7 @@ test('buildModeChangePages keeps prior preserved text alongside edited text when
     }),
     editedPage('right', 'target', 1, '오른쪽 교정본'),
   ];
-  const plan = describeModeChange(pages, 'target', 'book', 'document');
+  const plan = describeModeChange(pages, 'target', 'document');
   assert.match(plan.preservedText, /2페이지에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 합쳐진 페이지의 보관본으로 합쳐져 남아/);
   const [merged] = buildModeChangePages({
     pages,
@@ -214,7 +214,7 @@ test('buildModeChangePages preserves both edited text and prior preserved text w
       preservedOcr: { text: '이전 보관본', reason: 'recognize', savedAt: 15 },
     }),
   ];
-  const plan = describeModeChange(pages, 'target', 'document', 'book');
+  const plan = describeModeChange(pages, 'target', 'book');
   assert.match(plan.preservedText, /1페이지에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 왼쪽 페이지의 보관본으로 합쳐져 남아/);
   const [left, right] = buildModeChangePages({
     pages,

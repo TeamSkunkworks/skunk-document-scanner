@@ -762,14 +762,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const targetIds = [];
     let keptEmptyCount = 0;
     let replacedEditedCount = 0;
-    let anyRecognized = false;
     for (const item of targetList) {
       const prev = pagesById.get(item.id);
       const result = resultsMap.get(item.id);
       if (!prev || !result) continue;
       targetIds.push(prev.id);
       const hasText = Boolean(result.text.trim());
-      if (hasText) anyRecognized = true;
       if (isEditedOcr(prev.ocr)) {
         if (!hasText) {
           keptEmptyCount += 1;
@@ -787,7 +785,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (updates.size > 0) await applySave(updates, 'session', targetIds);
     savedText = loadSavedText();
     syncPreservedPanel();
-    return { keptEmptyCount, replacedEditedCount, anyRecognized };
+    return { keptEmptyCount, replacedEditedCount };
   }
 
   function completionMessage(session, summary) {
