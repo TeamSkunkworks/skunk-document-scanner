@@ -315,6 +315,17 @@ export function mergeAppendedPages(appended, pages, summary) {
   return { ...appended, pages: mergedPages };
 }
 
+export async function resolveAppendedDocument(appended, pages, summary, reload) {
+  const merged = mergeAppendedPages(appended, pages, summary);
+  if (merged) return merged;
+  const fallback = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
+  try {
+    return await reload(appended.id) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function storedLayout(main, tail) {
   return {
     inlineIds: Array.isArray(main?.pages) ? main.pages.map((page) => page.id) : [],
