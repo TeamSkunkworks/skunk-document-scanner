@@ -66,6 +66,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let eraserPos = { x: 0.5, y: 0.5 };
   let previewReady = false;
   let frame;
+  let autoSplitTimer = null;
+  const autoSplitDebounceMs = 150;
   let changed = false;
   let working = false;
   let confirmingDiscard = false;
@@ -77,8 +79,25 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const renderCache = createRenderCache();
   let previewGeneration = 0;
 
+  function cancelPendingAutoSplit() {
+    if (autoSplitTimer == null) return;
+    clearTimeout(autoSplitTimer);
+    autoSplitTimer = null;
+  }
+
+  function scheduleAutoSplitRefresh() {
+    cancelPendingAutoSplit();
+    if (!isBook() || tab === 'result' || settings.split != null || autoSplit != null) return;
+    autoSplitTimer = setTimeout(() => {
+      autoSplitTimer = null;
+      if (!dialog.open || working) return;
+      refresh();
+    }, autoSplitDebounceMs);
+  }
+
   const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
+    cancelPendingAutoSplit();
     cancelAnimationFrame(frame);
     pixels.close?.();
     if (changed) onSaved();
@@ -341,7 +360,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     const { x, y } = settings.corners[index];
     settings.corners[index] = { x: fraction(x + dx * step), y: fraction(y + dy * step) };
     autoSplit = undefined;
-    refresh();
+    refresh({ deferAutoSplit: true });
+    scheduleAutoSplitRefresh();
     const next = settings.corners[index];
     announce(`${cornerNames[index]} 모서리 위치 가로 ${Math.round(next.x * 100)}%, 세로 ${Math.round(next.y * 100)}%`);
   }
@@ -403,7 +423,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }
   }
 
-  function refresh() {
+  function refresh({ deferAutoSplit = false } = {}) {
+    if (!deferAutoSplit) cancelPendingAutoSplit();
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
@@ -425,7 +446,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     frame = requestAnimationFrame(() => {
       if (working || generation !== previewGeneration) return;
       try {
-        if (isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
+        const shouldSkipAutoSplit = deferAutoSplit && tab !== 'result' && settings.split == null && autoSplit == null;
+        if (isBook() && !shouldSkipAutoSplit) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previewSide = isBook() ? normalizeSide(activeSide) : 0;
           const previews = renderEditedPages(650, previewSide);
@@ -449,6 +471,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function showTab(next) {
+    cancelPendingAutoSplit();
     zoomPan.resetPinches();
     handleDragController?.clearActiveDrag();
     tab = next;
@@ -466,7 +489,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     upgradeLegacyErasures();
     settings.corners[index] = pointerToNormalized(event, sourceSheet.getBoundingClientRect());
     autoSplit = undefined;
-    refresh();
+    cancelPendingAutoSplit();
+    refresh({ deferAutoSplit: true });
   }
 
   handleDragController = bindHandleEvents({
@@ -475,6 +499,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     selectCorner,
     setPoint,
     moveCorner,
+    onDragEnd: () => refresh(),
     isPinchActive: () => zoomPan.pinchActive('crop'),
     snapshotPoint: (index) => ({ corner: { ...settings.corners[index] }, autoSplit }),
     restorePoint: (index, snapshot) => {
