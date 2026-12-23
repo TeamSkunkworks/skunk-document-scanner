@@ -1,16 +1,28 @@
-import { conflictPanelMarkup, dialogHeader, icon } from '../ui.js';
+import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
+export const normalizeSide = (side) => (side === 1 ? 1 : 0);
+
+export function sourceCanvasLabel(book) {
+  return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
+}
+
+export function resultCanvasLabel({ book, side } = {}) {
+  if (!book) return '보정 결과 미리보기';
+  return `보정 결과 미리보기 (${normalizeSide(side) === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
+}
+
 export function editorMarkup({ book, settings, side }) {
+  const normalizedSide = normalizeSide(side);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
       <div class="editor-display">
-        <div class="segmented edit-tabs" aria-label="편집 화면">
+        <div class="segmented edit-tabs" role="group" aria-label="편집 화면">
           <button type="button" data-tab="crop" aria-pressed="true">테두리</button>
           <button type="button" data-tab="result" aria-pressed="false">미리보기</button>
         </div>
@@ -27,7 +39,7 @@ export function editorMarkup({ book, settings, side }) {
           </span>
         </div>
         <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
-          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg>
+          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
         </div></div>
         <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
@@ -57,14 +69,14 @@ export function editorMarkup({ book, settings, side }) {
             ${cornerNames.map((name, index) => `<button type="button" class="button quiet" data-select-corner="${index}" aria-pressed="${index === 0}">${name}</button>`).join('')}
           </div>
           <div class="nudge-pad" role="group" aria-label="선택한 모서리 위치 이동">
-            <button type="button" class="button quiet nudge-up" data-nudge="0,-1" aria-label="선택한 모서리 위로 이동">위</button>
-            <button type="button" class="button quiet nudge-left" data-nudge="-1,0" aria-label="선택한 모서리 왼쪽으로 이동">왼쪽</button>
-            <button type="button" class="button quiet nudge-right" data-nudge="1,0" aria-label="선택한 모서리 오른쪽으로 이동">오른쪽</button>
-            <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="선택한 모서리 아래로 이동">아래</button>
+            <button type="button" class="button quiet nudge-up" data-nudge="0,-1" aria-label="${contextualLabel('위', '선택한 모서리 이동')}">위</button>
+            <button type="button" class="button quiet nudge-left" data-nudge="-1,0" aria-label="${contextualLabel('왼쪽', '선택한 모서리 이동')}">왼쪽</button>
+            <button type="button" class="button quiet nudge-right" data-nudge="1,0" aria-label="${contextualLabel('오른쪽', '선택한 모서리 이동')}">오른쪽</button>
+            <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="${contextualLabel('아래', '선택한 모서리 이동')}">아래</button>
           </div>
         </div>
         <div class="book-controls" data-book-controls${book ? '' : ' hidden'}>
-          <label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>
+          <label class="field">미리 볼 페이지<select data-side><option value="0"${normalizedSide === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${normalizedSide === 1 ? ' selected' : ''}>오른쪽</option></select></label>
           <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
           <button type="button" class="button quiet" data-spread-rotate>펼친 면 회전</button>

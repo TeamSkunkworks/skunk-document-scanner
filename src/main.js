@@ -418,10 +418,19 @@ function ensurePageRowVisible(row) {
   if (!list) return;
   const listRect = list.getBoundingClientRect();
   const rowRect = row.getBoundingClientRect();
-  if (rowRect.right > listRect.right) list.scrollLeft += rowRect.right - listRect.right;
-  else if (rowRect.left < listRect.left) list.scrollLeft -= listRect.left - rowRect.left;
-  if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
-  else if (rowRect.top < listRect.top) list.scrollTop -= listRect.top - rowRect.top;
+  const style = getComputedStyle(list);
+  const padLeft = parseFloat(style.scrollPaddingLeft) || parseFloat(style.paddingLeft) || 0;
+  const padRight = parseFloat(style.scrollPaddingRight) || parseFloat(style.paddingRight) || 0;
+  const padTop = parseFloat(style.scrollPaddingTop) || parseFloat(style.paddingTop) || 0;
+  const padBottom = parseFloat(style.scrollPaddingBottom) || parseFloat(style.paddingBottom) || 0;
+  const innerLeft = listRect.left + list.clientLeft + padLeft;
+  const innerRight = listRect.left + list.clientLeft + list.clientWidth - padRight;
+  const innerTop = listRect.top + list.clientTop + padTop;
+  const innerBottom = listRect.top + list.clientTop + list.clientHeight - padBottom;
+  if (rowRect.right > innerRight) list.scrollLeft += rowRect.right - innerRight;
+  else if (rowRect.left < innerLeft) list.scrollLeft -= innerLeft - rowRect.left;
+  if (rowRect.bottom > innerBottom) list.scrollTop += rowRect.bottom - innerBottom;
+  else if (rowRect.top < innerTop) list.scrollTop -= innerTop - rowRect.top;
 }
 
 function focusPageRow() {
@@ -1078,6 +1087,16 @@ function help() {
 }
 
 app.addEventListener('click', async (event) => {
+  const skipLink = event.target.closest('a.skip-link');
+  if (skipLink) {
+    event.preventDefault();
+    const workspace = app.querySelector('#workspace');
+    if (workspace) {
+      workspace.focus({ preventScroll: true });
+      workspace.scrollIntoView({ block: 'start' });
+    }
+    return;
+  }
   const button = event.target.closest('button[data-action]');
   if (button?.dataset.action === 'diagnostics') {
     openDiagnostics();
@@ -1418,7 +1437,7 @@ function showBlocked() {
 
 function showLibraryVersionChangedScreen() {
   versionChangeScreenShown = true;
-  app.innerHTML = `<main class="startup" role="alert">
+  app.innerHTML = `<main class="startup">
     <h1>보관함이 다른 탭에서 업그레이드됐어요</h1>
     <p>다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.</p>
     <div class="startup-actions">
@@ -1452,7 +1471,6 @@ function handleLibraryVersionChange() {
   const dialogs = document.querySelectorAll('dialog[open]');
   if (dialogs.length) {
     dialogs.forEach(insertLibraryClosedNotice);
-    announce('보관함이 다른 탭에서 업그레이드됐어요. 지금 입력하거나 편집 중인 내용은 이 창에 그대로 있어요. 작업을 마친 뒤 새로고침하면 새 보관함을 열 수 있어요.', { assertive: true });
     return;
   }
   showLibraryVersionChangedScreen();
