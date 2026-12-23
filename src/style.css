@@ -448,7 +448,7 @@ dialog::backdrop { background: var(--backdrop); }
 .nudge-down { grid-column: 2; grid-row: 3; }
 .erase-coords { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .erase-coords .field input[type=number] { min-height: 34px; padding: 4px 7px; font-size: 12px; }
-[data-erase-tools] .field-error:not(:empty) { margin-top: 6px; }
+[data-erase-tools] .field-hint, [data-erase-tools] .field-error:not(:empty) { margin-top: 6px; }
 .edit-controls .button { min-height: 34px; padding: 5px 8px; font-size: 12px; }
 .edit-pair { display: flex; flex-wrap: wrap; gap: 3px; }
 .erase-controls small { color: var(--muted); font-size: 11px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }

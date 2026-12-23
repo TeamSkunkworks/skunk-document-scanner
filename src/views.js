@@ -211,7 +211,7 @@ export function documentView(doc, selected, imageURL) {
           ${count > 1 ? `<form class="page-toolbar page-move-form" data-page-move novalidate>
             <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required aria-describedby="page-move-hint"></label>
               <button type="submit" class="button secondary">이동</button></div>
-            <p id="page-move-hint" class="field-hint">현재 ${index + 1}페이지 · 이동 가능 범위 1~${count}</p>
+            <p id="page-move-hint" class="field-hint">현재 ${index + 1}페이지</p>
             <p id="page-move-error" class="field-error" data-page-move-error role="alert"></p>
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>

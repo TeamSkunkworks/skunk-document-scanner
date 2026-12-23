@@ -526,7 +526,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === eraseTarget || button.hasAttribute('data-apply-erase')) {
       if (!previewIsCurrent()) return;
       if (!eraseCoordsValid(eraseXInput, eraseYInput)) {
-        announce('지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
+        announce(eraseError.textContent || '지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
         return;
       }
       applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);

@@ -96,7 +96,7 @@ test('all four form workflows expose aria-invalid, aria-describedby linkage, and
   const moveInput = page.locator('[data-page-move] input[name="position"]');
   const moveHint = page.locator('#page-move-hint');
   const moveError = page.locator('[data-page-move-error]');
-  assert.equal(await moveHint.textContent(), '현재 1페이지 · 이동 가능 범위 1~4');
+  assert.equal(await moveHint.textContent(), '현재 1페이지');
   assert.equal(await moveInput.getAttribute('aria-describedby'), 'page-move-hint');
   assert.equal(await moveInput.getAttribute('aria-invalid'), null);
 
@@ -156,8 +156,10 @@ test('all four form workflows expose aria-invalid, aria-describedby linkage, and
 
   const eraseX = editorDialog.locator('[data-erase-x]');
   const eraseY = editorDialog.locator('[data-erase-y]');
+  const eraseHint = editorDialog.locator('#erase-coords-hint');
   const eraseError = editorDialog.locator('[data-erase-error]');
   const applyErase = editorDialog.locator('[data-apply-erase]');
+  assert.equal(await eraseHint.isVisible(), true);
   assert.equal(await eraseX.getAttribute('aria-describedby'), 'erase-coords-hint');
   assert.equal(await eraseY.getAttribute('aria-describedby'), 'erase-coords-hint');
 
