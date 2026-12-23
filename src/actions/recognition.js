@@ -1,5 +1,5 @@
 import { dialogHeader, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
-import { alignEditedLines } from '../output/search-lines.js';
+import { alignEditedLines, normalizeOcrText } from '../output/search-lines.js';
 import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, pageSpatialFingerprint, preservedEditedOcr, resolvePreservedLines, savedTextStatus, unappliedOcrPages } from './ocr-state.js';
 import {
   OCR_RESOURCE_LABELS,
@@ -15,10 +15,6 @@ import { formatPageRanges } from './export.js';
 import { openDiagnostics, recordOcrFailure } from '../diagnostics.js';
 import { isLibraryConflict } from '../store.js';
 import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
-
-function normalizeCorrection(text) {
-  return text.trimEnd().replace(/^\s*[\r\n]/, '');
-}
 
 export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew }) {
   let updated = false;
@@ -177,7 +173,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const photoZoomFitButton = dialog.querySelector('[data-photo-zoom-fit]');
   const photoPanButtons = [...dialog.querySelectorAll('[data-photo-pan]')];
   let savedText = loadSavedText();
-  const hasDraft = () => normalizeCorrection(textarea.value) !== savedText;
+  const hasDraft = () => normalizeOcrText(textarea.value) !== savedText;
   const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
   const prepareOcrButton = dialog.querySelector('[data-prepare-ocr]');
   let ocrResourceState = 'checking';
@@ -455,7 +451,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   function loadSavedText() {
     textarea.value = livePage?.ocr?.text ?? '';
-    return normalizeCorrection(textarea.value);
+    return normalizeOcrText(textarea.value);
   }
 
   function operationBusy() {
@@ -561,7 +557,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       docIndexById.set(item.id, index + 1);
     });
     livePage = pagesById.get(page.id) ?? livePage;
-    savedText = normalizeCorrection(livePage?.ocr?.text ?? '');
+    savedText = normalizeOcrText(livePage?.ocr?.text ?? '');
     if (clean) textarea.value = livePage?.ocr?.text ?? '';
     syncScopeOptions();
     syncPreservedPanel();
@@ -1157,7 +1153,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
   });
   async function saveTextDraft() {
-    const next = normalizeCorrection(textarea.value);
+    const next = normalizeOcrText(textarea.value);
     beginBusyOperation();
     try {
       const aligned = alignEditedLines(livePage.ocr?.lines, next);

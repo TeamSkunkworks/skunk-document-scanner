@@ -1,9 +1,10 @@
+import { isLibraryConflict } from './store.js';
 import { dialogHeader, openDialog } from './ui.js';
 
 const recentFailures = [];
 let deploymentRevision = 'unknown';
 
-const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
+export const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
 const storageWriteSteps = new Set(['save', 'append', 'rename', 'update-texts', 'reorder', 'restore']);
 const backupCodes = new Set(['corrupt', 'unsupported-version', 'too-large', 'quota', 'connection', 'unknown']);
 const backupSteps = new Set(['create', 'restore']);
@@ -51,7 +52,7 @@ const operationGuidance = {
 };
 const maxRecords = 12;
 
-function validRevision(revision) {
+export function validRevision(revision) {
   return typeof revision === 'string' && revision.length === 16 && /^[a-f0-9]+$/i.test(revision) ? revision.toLowerCase() : undefined;
 }
 
@@ -72,10 +73,6 @@ function addFailure(operation, step, code, revision = deploymentRevision) {
 
 function isAbortError(error) {
   return error?.name === 'AbortError';
-}
-
-function isLibraryConflictError(error) {
-  return error?.name === 'LibraryConflictError' && typeof error?.code === 'string';
 }
 
 function classifyError(error) {
@@ -117,7 +114,7 @@ export function recordStorageListFailure(error) {
 }
 
 export function recordStorageWriteFailure(step, error) {
-  if (!storageWriteSteps.has(step) || isAbortError(error) || isLibraryConflictError(error)) return;
+  if (!storageWriteSteps.has(step) || isAbortError(error) || isLibraryConflict(error)) return;
   addFailure('storage', step, storageCode(error));
 }
 
@@ -138,7 +135,7 @@ export function recordExportFailure(error) {
 }
 
 export function recordOcrFailure(error) {
-  if (isAbortError(error) || isLibraryConflictError(error)) return;
+  if (isAbortError(error) || isLibraryConflict(error)) return;
   addFailure('ocr', 'recognize', classifyError(error));
 }
 

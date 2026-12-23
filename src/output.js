@@ -1,5 +1,6 @@
 import { resolveExportBasename, safeName } from './filename.js';
 import { makePdf, throwIfAborted, yieldToPaint } from './output/pdf-export.js';
+import { normalizeOcrText } from './output/search-lines.js';
 import { prepareJpgZip } from './output/zip-limits.js';
 
 export { releaseOcrWorker, recognizePages } from './output/ocr-engine.js';
@@ -8,7 +9,7 @@ export { alignEditedLines, pdfSearchLinePlacement } from './output/search-lines.
 const JPG_ENTRY_CHUNK_BYTES = 1024 * 1024;
 
 function txtPageText(page) {
-  return page.ocr?.text?.trimEnd().replace(/^\s*[\r\n]/, '') ?? '';
+  return normalizeOcrText(page.ocr?.text);
 }
 
 export function formatTxtExport(pages, pageNumbers) {

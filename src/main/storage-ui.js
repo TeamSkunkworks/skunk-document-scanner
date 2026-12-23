@@ -1,13 +1,8 @@
-import { recordOfflineFailure, setDiagnosticRevision } from '../diagnostics.js';
+import { offlineCodes, recordOfflineFailure, setDiagnosticRevision, validRevision } from '../diagnostics.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
 import { storagePanel } from '../views.js';
 
-const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
 const SW_CONTROLLER_CHANGE_TIMEOUT_MS = 6000;
-
-function diagnosticRevision(value) {
-  return typeof value === 'string' && /^[a-f0-9]{16}$/.test(value) ? value : undefined;
-}
 
 function registrationFailureCode(error) {
   if (error?.name === 'NetworkError') return 'connection';
@@ -84,7 +79,7 @@ export function createStorageUI({ app, getNavigation }) {
         if (data?.type !== undefined && data.type !== type) return;
         finish({
           complete: data?.[statusKey] === true,
-          revision: diagnosticRevision(data?.revision),
+          revision: validRevision(data?.revision),
           code: offlineCodes.has(data?.code) ? data.code : undefined,
         });
       };
@@ -108,7 +103,7 @@ export function createStorageUI({ app, getNavigation }) {
   function observePrecache(worker, reply) {
     if (!worker) return false;
     if (reply?.revision && worker === swRegistration?.active
-      && !diagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content)) {
+      && !validRevision(document.querySelector('meta[name="skunk-release"]')?.content)) {
       setDiagnosticRevision(reply.revision);
     }
     if (!reply?.complete) recordOfflineFailure(reply ? reply.code ?? 'unknown' : 'unavailable', reply?.revision);
@@ -397,7 +392,7 @@ export function createStorageUI({ app, getNavigation }) {
         || event.source !== attempt.worker || event.source.scriptURL !== scriptUrl.href) return;
       const { data } = event;
       if (data?.type !== 'skunk:install-failed' || !offlineCodes.has(data.code)) return;
-      const revision = diagnosticRevision(data.revision);
+      const revision = validRevision(data.revision);
       if (!revision) return;
       attempt.reported = true;
       recordOfflineFailure(data.code, revision, attempt.fallback);
