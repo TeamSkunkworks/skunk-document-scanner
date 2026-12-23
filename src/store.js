@@ -210,9 +210,23 @@ export function searchIndexFor(summary) {
   return index;
 }
 
-function finishExcerpts(excerpts, omittedCount, extraHits) {
+function finishExcerpts(excerpts, omittedCount, extraHitsOrBuilder) {
   Object.defineProperty(excerpts, 'omittedCount', { value: omittedCount });
-  Object.defineProperty(excerpts, 'extraHits', { value: extraHits });
+  if (typeof extraHitsOrBuilder === 'function') {
+    let resolved = false;
+    let cached = null;
+    Object.defineProperty(excerpts, 'extraHits', {
+      get() {
+        if (!resolved) {
+          cached = extraHitsOrBuilder();
+          resolved = true;
+        }
+        return cached;
+      },
+    });
+  } else {
+    Object.defineProperty(excerpts, 'extraHits', { value: extraHitsOrBuilder });
+  }
   return excerpts;
 }
 
@@ -226,22 +240,29 @@ export function searchWithIndex(index, query) {
   const titleMatches = index.titleNormalized.includes(titleNeedle);
   let ocrMatches = false;
   if (index.pages) {
-    const extraHits = [];
-    let total = 0;
+    const deferredMatches = [];
     for (const page of index.pages) {
       const at = page.data.normalized.indexOf(needle);
       if (at < 0) continue;
       ocrMatches = true;
-      total += 1;
-      const entry = {
+      if (excerpts.length < SEARCH_EXCERPT_LIMIT) {
+        excerpts.push({
+          pageId: page.id,
+          pageNumber: page.number,
+          excerpt: excerptForData(page.data, at, needle.length),
+        });
+      } else {
+        deferredMatches.push({ page, at });
+      }
+    }
+    const extraHits = deferredMatches.length
+      ? () => deferredMatches.map(({ page, at }) => ({
         pageId: page.id,
         pageNumber: page.number,
         excerpt: excerptForData(page.data, at, needle.length),
-      };
-      if (excerpts.length < SEARCH_EXCERPT_LIMIT) excerpts.push(entry);
-      else extraHits.push(entry);
-    }
-    finishExcerpts(excerpts, Math.max(0, total - excerpts.length), extraHits);
+      }))
+      : [];
+    finishExcerpts(excerpts, deferredMatches.length, extraHits);
   } else {
     if (index.texts) ocrMatches = index.texts.some((text) => text.includes(needle));
     finishExcerpts(excerpts, 0, []);
@@ -307,6 +328,23 @@ export function pageIdsAfterMove(pages, pageId, position) {
   ids.splice(from, 1);
   ids.splice(to, 0, pageId);
   return ids;
+}
+
+export function mergeAppendedPages(appended, pages, summary) {
+  const mergedPages = [...(appended.pages ?? []), ...pages];
+  if (Number.isInteger(summary?.pageCount) && mergedPages.length !== summary.pageCount) return null;
+  return { ...appended, pages: mergedPages };
+}
+
+export async function resolveAppendedDocument(appended, pages, summary, reload) {
+  const merged = mergeAppendedPages(appended, pages, summary);
+  if (merged) return merged;
+  const fallback = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
+  try {
+    return await reload(appended.id) ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function storedLayout(main, tail) {
