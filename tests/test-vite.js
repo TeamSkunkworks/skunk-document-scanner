@@ -46,7 +46,7 @@ function isStandardBuildOptions(options) {
   if (!options || !hasOnlyDefinedKeys(options, ['logLevel', 'build', 'plugins'])) return false;
   if (options.plugins?.length) return false;
   if (!hasOnlyDefinedKeys(options.build, ['outDir', 'emptyOutDir'])) return false;
-  return !options.build?.rollupOptions;
+  return !options.build?.rolldownOptions;
 }
 
 function isLocalHost(host) {
