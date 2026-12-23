@@ -1129,9 +1129,7 @@ app.addEventListener('click', async (event) => {
       case 'import': scan(doc, true); break;
       case 'help': help(); break;
       case 'refresh-storage': {
-        button.disabled = true;
-        button.textContent = '확인하는 중…';
-        await storageUI.refreshStatus('저장 상태를 다시 확인했어요.');
+        await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
         await storageUI.syncServiceWorker();
         break;
       }
@@ -1445,9 +1443,11 @@ function showLibraryVersionChangedScreen() {
       <button type="button" class="button secondary" data-action="diagnostics">로컬 진단 정보</button>
     </div>
   </main>`;
-  app.querySelector('[data-library-reload]')?.addEventListener('click', () => {
+  const reloadButton = app.querySelector('[data-library-reload]');
+  reloadButton?.addEventListener('click', () => {
     location.reload();
   });
+  reloadButton?.focus({ preventScroll: true });
   announce('보관함이 다른 탭에서 업그레이드됐어요. 다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.', { assertive: true });
 }
 

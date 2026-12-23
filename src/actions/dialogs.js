@@ -1,5 +1,5 @@
 import { isLibraryConflict } from '../store.js';
-import { conflictPanelMarkup, createConflictController, dialogHeader, escape, message, openDialog, setBusy, setFieldError } from '../ui.js';
+import { conflictPanelMarkup, createConflictController, dialogHeader, escape, handoffDialogFocus, message, openDialog, setBusy, setFieldError } from '../ui.js';
 
 const SHAREABLE_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/plain']);
 
@@ -20,6 +20,7 @@ export function openConfirm({ title, description, confirm, onSaved }) {
   const cancel = dialog.querySelector('[data-cancel]');
   cancel.addEventListener('click', () => dialog.close());
   remove.addEventListener('click', async () => {
+    const finishFocus = handoffDialogFocus(dialog, remove);
     setBusy(dialog, true);
     remove.disabled = cancel.disabled = true;
     try {
@@ -31,6 +32,7 @@ export function openConfirm({ title, description, confirm, onSaved }) {
     } finally {
       remove.disabled = cancel.disabled = false;
       setBusy(dialog, false);
+      finishFocus?.(remove);
     }
   });
 }
@@ -78,20 +80,25 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
 
   conflict.reapplyButton.addEventListener('click', async () => {
     if (!conflict.current() || typeof reload !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     setBusy(dialog, true);
     setControlsDisabled(true);
+    let failed = false;
     try {
       const latest = await reload();
       baseTitle = typeof latest?.title === 'string' ? latest.title : null;
     } catch (error) {
+      failed = true;
       if (isLibraryConflict(error)) conflict.show(error);
       status.textContent = message(error, '최신 버전을 불러오지 못했어요.');
       return;
     } finally {
       setControlsDisabled(false);
       setBusy(dialog, false);
+      if (failed) finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : form.elements.title);
     }
     conflict.clear();
+    finishFocus?.(form.elements.title);
     form.requestSubmit();
   });
 
@@ -99,6 +106,7 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     if (!conflict.current() || typeof saveAsNew !== 'function') return;
     const title = validateTitle();
     if (!title) return;
+    const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
     setBusy(dialog, true);
     setControlsDisabled(true);
     try {
@@ -111,6 +119,7 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     } finally {
       setControlsDisabled(false);
       setBusy(dialog, false);
+      finishFocus?.(!conflict.preserveButton.hidden ? conflict.preserveButton : conflict.isOpen() ? conflict.primaryAction() : form.elements.title);
     }
   });
 
@@ -119,6 +128,8 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     const title = validateTitle();
     if (!title) return;
     if (title === baseTitle && !conflict.current()) { dialog.close(); return; }
+    const trigger = dialog.contains(document.activeElement) ? document.activeElement : null;
+    const finishFocus = handoffDialogFocus(dialog, trigger);
     setBusy(dialog, true);
     setControlsDisabled(true);
     try {
@@ -131,6 +142,7 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
     } finally {
       setControlsDisabled(false);
       setBusy(dialog, false);
+      finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : trigger ?? form.elements.title);
     }
   });
 }

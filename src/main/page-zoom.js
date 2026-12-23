@@ -1,3 +1,4 @@
+import { handoffFocusOnDisable } from '../ui.js';
 import { createViewportZoomController, defaultPanStep, formatZoom, maxZoom } from '../zoom.js';
 
 export function createPageZoomController({ app, getCurrentPage }) {
@@ -11,11 +12,6 @@ export function createPageZoomController({ app, getCurrentPage }) {
       const panTools = app.querySelector('[data-pan-tools]');
       const zoomInButton = app.querySelector('[data-action="zoom-in"]');
       const zoomOutButton = app.querySelector('[data-action="zoom-out"]');
-      const zoomFitButton = app.querySelector('[data-action="zoom-fit"]');
-      const activeElement = document.activeElement;
-      const shouldRelocateFocus = state.scale <= 1 && activeElement
-        && (panTools?.contains(activeElement) || activeElement === zoomOutButton || activeElement === zoomFitButton);
-      if (panTools) panTools.hidden = state.scale <= 1;
       const states = [
         ['zoom-out', state.scale > 1],
         ['zoom-fit', state.scale > 1],
@@ -25,13 +21,25 @@ export function createPageZoomController({ app, getCurrentPage }) {
         ['pan-left', state.scale > 1],
         ['pan-right', state.scale > 1],
       ];
+      if (panTools && state.scale > 1) panTools.hidden = false;
       for (const [action, enabled] of states) {
+        if (!enabled) continue;
         const button = app.querySelector(`[data-action="${action}"]`);
-        if (button) button.disabled = !enabled;
+        if (button) button.disabled = false;
       }
-      if (shouldRelocateFocus) {
-        const target = zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport;
-        target.focus?.({ preventScroll: true });
+      if (panTools && state.scale <= 1) {
+        handoffFocusOnDisable(panTools, () => (zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport));
+        panTools.hidden = true;
+      }
+      for (const [action, enabled] of states) {
+        if (enabled) continue;
+        const button = app.querySelector(`[data-action="${action}"]`);
+        if (!button) continue;
+        const fallback = action === 'zoom-in'
+          ? () => (zoomOutButton && !zoomOutButton.disabled ? zoomOutButton : viewport)
+          : () => (zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport);
+        handoffFocusOnDisable(button, fallback);
+        button.disabled = true;
       }
     },
   });

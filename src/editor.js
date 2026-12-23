@@ -1,5 +1,5 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
-import { createConflictController, message, openDialog, setBusy } from './ui.js';
+import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
@@ -672,8 +672,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     confirmingDiscard = false;
     dialog.close();
   });
-  async function attemptSave(saveFn) {
+  async function attemptSave(saveFn, existingFocus = null) {
     if (working) return;
+    const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+    const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
@@ -704,10 +706,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       conflict.reapplyButton.disabled = false;
       conflict.preserveButton.disabled = false;
       if (!conflict.isOpen()) saveButton.hidden = false;
+      finishFocus?.(conflict.isOpen()
+        ? conflict.primaryAction()
+        : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
+          ? active
+          : saveButton);
     }
   }
-  async function performSave() {
-    await attemptSave(save);
+  async function performSave(existingFocus = null) {
+    await attemptSave(save, existingFocus);
   }
   conflict.cancelButton.addEventListener('click', () => {
     if (working) return;
@@ -717,13 +724,16 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   });
   conflict.reapplyButton.addEventListener('click', async () => {
     if (working || !conflict.current() || typeof reload !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
     warning.textContent = '최신 버전을 불러오는 중…';
+    let failed = false;
     try {
       await reload();
     } catch (error) {
+      failed = true;
       if (isLibraryConflict(error)) conflict.show(error);
       warning.textContent = message(error, '최신 버전을 불러오지 못했어요.');
       return;
@@ -731,16 +741,18 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
+      if (failed) finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : saveButton);
     }
     conflict.clear(false);
     syncMode();
-    await performSave();
+    await performSave(finishFocus);
     if (!dialog.open && !conflict.isOpen()) saveButton.hidden = false;
   });
   conflict.preserveButton.addEventListener('click', async () => {
     if (working || !conflict.current() || typeof saveAsNew !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
     conflict.clear(false);
-    await attemptSave(saveAsNew);
+    await attemptSave(saveAsNew, finishFocus);
   });
   saveButton.addEventListener('click', async () => {
     if (!hasChanges()) { dialog.close(); return; }
@@ -758,8 +770,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   });
   modeApplyButton.addEventListener('click', async () => {
     if (working) return;
-    hideModeConfirm(modeConfirm, saveButton, false);
     saveButton.hidden = false;
+    handoffFocusOnDisable(modeApplyButton, () => saveButton);
+    hideModeConfirm(modeConfirm, saveButton, false);
     await performSave();
   });
   syncMode();
