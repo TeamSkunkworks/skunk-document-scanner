@@ -13,6 +13,10 @@ export const luma = (r, g, b) => (77 * r + 150 * g + 29 * b) >> 8;
 export const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+export function fullCorners() {
+  return [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
+}
+
 export function dimensions(source) {
   if (!source) return [0, 0];
   if ('videoWidth' in source) return [source.videoWidth, source.videoHeight];
