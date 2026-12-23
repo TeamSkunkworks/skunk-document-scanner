@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
-import { resolveExportBasename, resolveExportFilename, safeName } from '../src/filename.js';
+import { resolveExportBasename, safeName } from '../src/filename.js';
 import { formatStorageBytes } from '../src/storage.js';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
@@ -88,33 +88,27 @@ async function seedDocument(page, { id, title, texts }) {
   }, { docId: id, docTitle: title, pageTexts: texts });
 }
 
-test('resolveExportFilename sanitizes custom names and falls back on blank input', () => {
-  assert.equal(resolveExportFilename('계약서.pdf', ''), '계약서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '   \t  '), '계약서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '계약서-서명페이지'), '계약서-서명페이지.pdf');
-  assert.equal(resolveExportFilename('계약서.zip', '  추출 결과  '), '추출 결과.zip');
-  assert.equal(resolveExportFilename('계약서.txt', 'a<b>c:d"e/f\\g|h?i*j'), `${safeName('a<b>c:d"e/f\\g|h?i*j')}.txt`);
-  assert.equal(resolveExportFilename('계약서.pdf', 'CON'), '_CON.pdf');
-  assert.equal(resolveExportFilename('계약서.jpg', 'lpt1'), '_lpt1.jpg');
-  assert.equal(resolveExportFilename('계약서.pdf', '   .   '), '스캔 문서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf'), '보고서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '보고서.PDF'), '보고서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf.pdf'), '보고서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', '보고서.pdf.'), '보고서.pdf');
-  assert.equal(resolveExportFilename('계약서.pdf', 'CON.pdf'), '_CON.pdf');
-  assert.equal(resolveExportFilename('계약서.txt', '보고서.pdf'), '보고서.pdf.txt');
-  assert.equal(resolveExportFilename(`${safeName('...')}.txt`, ''), '스캔 문서.txt');
+test('resolveExportBasename sanitizes custom names, strips matching extensions, and returns empty on blank input', () => {
+  assert.equal(resolveExportBasename('', '.pdf'), '');
+  assert.equal(resolveExportBasename('   \t  ', '.pdf'), '');
+  assert.equal(resolveExportBasename('계약서-서명페이지', '.pdf'), '계약서-서명페이지');
+  assert.equal(resolveExportBasename('  추출 결과  ', '.zip'), '추출 결과');
+  assert.equal(resolveExportBasename('a<b>c:d"e/f\\g|h?i*j', '.txt'), safeName('a<b>c:d"e/f\\g|h?i*j'));
+  assert.equal(resolveExportBasename('CON', '.pdf'), '_CON');
+  assert.equal(resolveExportBasename('lpt1', '.jpg'), '_lpt1');
+  assert.equal(resolveExportBasename('   .   ', '.pdf'), '스캔 문서');
   assert.equal(resolveExportBasename('보고서.pdf', '.pdf'), '보고서');
   assert.equal(resolveExportBasename('보고서.PDF', '.pdf'), '보고서');
-  assert.equal(resolveExportBasename('', '.pdf'), '');
-  assert.equal(resolveExportBasename('   ', '.pdf'), '');
+  assert.equal(resolveExportBasename('보고서.pdf.pdf', '.pdf'), '보고서');
+  assert.equal(resolveExportBasename('보고서.pdf.', '.pdf'), '보고서');
+  assert.equal(resolveExportBasename('CON.pdf', '.pdf'), '_CON');
+  assert.equal(resolveExportBasename('보고서.pdf', '.txt'), '보고서.pdf');
 
   const longInput = '가'.repeat(120);
-  const longResult = resolveExportFilename('계약서.pdf', longInput);
-  assert.ok(longResult.endsWith('.pdf'));
-  assert.ok(encoder.encode(longResult).length <= 255);
-  assert.equal(longResult, `${safeName(longInput)}.pdf`);
-  assert.equal(resolveExportFilename('계약서.pdf', `${longInput}.pdf`), longResult);
+  const longResult = resolveExportBasename(longInput, '.pdf');
+  assert.ok(encoder.encode(`${longResult}.pdf`).length <= 255);
+  assert.equal(longResult, safeName(longInput));
+  assert.equal(resolveExportBasename(`${longInput}.pdf`, '.pdf'), longResult);
 });
 
 test('export dialog shows file size and applies optional sanitized custom filename', { timeout: 60_000 }, async (t) => {

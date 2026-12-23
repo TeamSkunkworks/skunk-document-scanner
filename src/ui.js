@@ -12,13 +12,14 @@ const icons = {
   file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8m-8 3h6"/>',
   up: '<path d="m6 11 6-6 6 6m-6-6v14"/>',
   down: '<path d="m6 13 6 6 6-6m-6 6V5"/>',
+  'page-before': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="m9 10 3-3 3 3M12 7v7"/>',
+  'page-after': '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="m9 14 3 3 3-3M12 10v7"/>',
   left: '<path d="M19 12H5m6 6-6-6 6-6"/>',
   right: '<path d="M5 12h14m-6 6 6-6-6-6"/>',
   'zoom-in': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M10.5 8v5M8 10.5h5"/>',
   'zoom-out': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M8 10.5h5"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
-  more: '<circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/>',
   crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/>',
   'rotate-left': '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/>',
   rotate: '<path d="M21 11a9 9 0 1 0-2 7M21 4v7h-7"/>',
@@ -30,7 +31,6 @@ const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   book: '<path d="M12 6C9 3 5 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-2-1-6-1-9 2v14"/>',
   camera: '<path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>',
-  check: '<path d="m5 12 4 4L19 6"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   erase: '<path d="m4 13 9-9a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H8l-4-4a2 2 0 0 1 0-3Zm5-5 7 7m-5 5h10"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',
@@ -199,4 +199,90 @@ export function setBusy(dialog, busy) {
 export function message(error, fallback = '작업을 완료하지 못했어요.') {
   if (isQuotaError(error)) return quotaFailureGuidance('save');
   return /[가-힣]/.test(error?.message ?? '') ? error.message : fallback;
+}
+
+export function conflictPanelMarkup({
+  className = 'ocr-guard',
+  messageAttr = 'data-conflict-message',
+  messageId = '',
+  role = '',
+  labelledBy = '',
+  reapplyClass = 'button primary',
+  preserveClass = 'button secondary',
+  cancelClass = 'button quiet',
+} = {}) {
+  if (typeof messageAttr !== 'string' || !/^[a-z][a-z0-9-]*$/.test(messageAttr)) {
+    throw new TypeError(`Invalid conflict message attribute: ${messageAttr}`);
+  }
+  const panelAttrs = [
+    `class="${escape(className)}"`,
+    'data-conflict-panel',
+    role ? `role="${escape(role)}"` : '',
+    labelledBy ? `aria-labelledby="${escape(labelledBy)}"` : '',
+    'hidden',
+  ].filter(Boolean).join(' ');
+  const messageAttrs = [
+    messageId ? `id="${escape(messageId)}"` : '',
+    messageAttr,
+  ].filter(Boolean).join(' ');
+  return `<div ${panelAttrs}>
+      <p ${messageAttrs}></p>
+      <div class="actions-row">
+        <button type="button" class="${escape(reapplyClass)}" data-conflict-reapply>최신 버전에 다시 적용</button>
+        <button type="button" class="${escape(preserveClass)}" data-conflict-preserve>새 문서로 따로 보관</button>
+        <button type="button" class="${escape(cancelClass)}" data-conflict-cancel>계속 편집</button>
+      </div>
+    </div>`;
+}
+
+export function createConflictController(dialog, {
+  reload,
+  saveAsNew,
+  fallbackMessage = '다른 탭에서 문서가 변경됐어요.',
+  onShow,
+  onClear,
+} = {}) {
+  const panel = dialog.querySelector('[data-conflict-panel]');
+  const messageElement = panel.querySelector('[data-conflict-message], [data-conflict-text]');
+  const reapplyButton = panel.querySelector('[data-conflict-reapply]');
+  const preserveButton = panel.querySelector('[data-conflict-preserve]');
+  const cancelButton = panel.querySelector('[data-conflict-cancel]');
+  let active = null;
+
+  function focusAction() {
+    const target = !reapplyButton.hidden
+      ? reapplyButton
+      : !preserveButton.hidden
+        ? preserveButton
+        : cancelButton;
+    target.focus({ preventScroll: true });
+  }
+
+  function show(error, payload = error) {
+    active = payload;
+    messageElement.textContent = message(error, fallbackMessage);
+    panel.hidden = false;
+    reapplyButton.hidden = error.code !== 'changed' || typeof reload !== 'function';
+    preserveButton.hidden = typeof saveAsNew !== 'function';
+    onShow?.(error, active);
+    focusAction();
+  }
+
+  function clear(...args) {
+    active = null;
+    panel.hidden = true;
+    messageElement.textContent = '';
+    onClear?.(...args);
+  }
+
+  return {
+    reapplyButton,
+    preserveButton,
+    cancelButton,
+    show,
+    clear,
+    focusAction,
+    isOpen: () => !panel.hidden,
+    current: () => active,
+  };
 }

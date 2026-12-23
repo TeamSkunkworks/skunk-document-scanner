@@ -63,7 +63,7 @@ test('expanding "외 N페이지" via keyboard shows remaining snippets and opens
   const page = await context.newPage();
 
   await page.goto(origin);
-  await page.waitForSelector('#document-search');
+  await page.locator('#document-search').waitFor();
 
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -128,6 +128,6 @@ test('expanding "외 N페이지" via keyboard shows remaining snippets and opens
   assert.equal(await toggle.evaluate((el) => document.activeElement === el), true);
 
   await page.locator('.search-hits button[data-page="p-7"]').click();
-  await page.waitForSelector('.page-counter');
+  await page.locator('.page-counter').waitFor();
   assert.equal(await page.locator('.page-counter').textContent(), '7 / 7');
 });

@@ -7,39 +7,42 @@ export function ocrResourceGroups(language) {
   return ['kor', 'eng', 'kor+eng'].includes(language) ? language.split('+').map((code) => `ocr-${code}`) : [];
 }
 
+function hasHangulFinalConsonant(text) {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return false;
+  const code = trimmed.charCodeAt(trimmed.length - 1);
+  if (code < 0xac00 || code > 0xd7a3) return false;
+  return (code - 0xac00) % 28 !== 0;
+}
+
+function withKoreanParticle(subject, consonantParticle, vowelParticle) {
+  return `${subject}${hasHangulFinalConsonant(subject) ? consonantParticle : vowelParticle}`;
+}
+
+export function describeOptionalResourceStatus(subject, state, online, readySubject = subject) {
+  if (state === 'ready') return `${withKoreanParticle(readySubject, '을', '를')} 오프라인으로 사용할 수 있어요.`;
+  if (state === 'preparing') return `${withKoreanParticle(subject, '을', '를')} 내려받는 중이에요. 창을 닫지 마세요.`;
+  if (state === 'unavailable') return `${subject}의 오프라인 준비를 이 환경에서 사용할 수 없어요.`;
+  if (state === 'error') return `${withKoreanParticle(subject, '을', '를')} 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.`;
+  if (!online) return `${withKoreanParticle(subject, '이', '가')} 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.`;
+  return `${withKoreanParticle(subject, '을', '를')} 아직 내려받지 않았어요.`;
+}
+
 export function describeOcrResourceStatus(language, state, online = typeof navigator === 'undefined' || navigator.onLine) {
   const label = OCR_RESOURCE_LABELS[language] ?? '선택한 언어';
-  if (state === 'ready') return `${label} 인식 모델을 오프라인으로 사용할 수 있어요.`;
-  if (state === 'preparing') return `${label} 인식 모델을 내려받는 중이에요. 창을 닫지 마세요.`;
-  if (state === 'unavailable') return `${label} 인식 모델의 오프라인 준비를 이 환경에서 사용할 수 없어요.`;
-  if (state === 'error') return `${label} 인식 모델을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.`;
-  if (!online) return `${label} 인식 모델이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.`;
-  return `${label} 인식 모델을 아직 내려받지 않았어요.`;
+  return describeOptionalResourceStatus(`${label} 인식 모델`, state, online);
 }
 
 export const PDF_ENGINE_RESOURCE_GROUPS = ['pdf'];
 
 export const PDF_FONT_RESOURCE_GROUPS = ['pdf-font'];
 
-export const PDF_SEARCHABLE_RESOURCE_GROUPS = ['pdf', 'pdf-font'];
-
 export function describePdfEngineResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine) {
-  if (state === 'ready') return '이미지 PDF를 만들 엔진을 오프라인으로 사용할 수 있어요.';
-  if (state === 'preparing') return '이미지 PDF 엔진을 내려받는 중이에요. 창을 닫지 마세요.';
-  if (state === 'unavailable') return '이미지 PDF 엔진의 오프라인 준비를 이 환경에서 사용할 수 없어요.';
-  if (state === 'error') return '이미지 PDF 엔진을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.';
-  if (!online) return '이미지 PDF 엔진이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.';
-  return '이미지 PDF 엔진을 아직 내려받지 않았어요.';
+  return describeOptionalResourceStatus('이미지 PDF 엔진', state, online, '이미지 PDF를 만들 엔진');
 }
 
 export function describePdfResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine, hasSearchableText = true) {
-  let status;
-  if (state === 'ready') status = '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.';
-  else if (state === 'preparing') status = '검색 가능한 PDF 글꼴을 내려받는 중이에요. 창을 닫지 마세요.';
-  else if (state === 'unavailable') status = '검색 가능한 PDF 글꼴의 오프라인 준비를 이 환경에서 사용할 수 없어요.';
-  else if (state === 'error') status = '검색 가능한 PDF 글꼴을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.';
-  else if (!online) status = '검색 가능한 PDF 글꼴이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.';
-  else status = '검색 가능한 PDF 글꼴을 아직 내려받지 않았어요.';
+  const status = describeOptionalResourceStatus('검색 가능한 PDF 글꼴', state, online, '검색 가능한 PDF를 만들 글꼴');
   return hasSearchableText ? status : `${status} 이 문서에는 아직 인식된 텍스트가 없어요.`;
 }
 
@@ -151,4 +154,44 @@ export async function prepareOptionalResources(groups, onProgress) {
   const result = await requestOptionalResources('skunk:prepare-optional-resources', groups, onProgress);
   if (result?.state === 'error') recordOfflineFailure(result.code, result.revision);
   return result;
+}
+
+function normalizeOptionalResourceResult(result) {
+  if (result?.state === 'ready') return 'ready';
+  if (result?.state === 'unavailable') return 'unavailable';
+  return 'error';
+}
+
+export async function prepareDialogOptionalResources({
+  dialog,
+  status,
+  trigger,
+  diagnosticsButton,
+  isPreparing,
+  nextRequest,
+  isCurrentRequest,
+  steps,
+  onStart,
+  onProgress,
+  onComplete,
+  focusTarget,
+}) {
+  if (isBusy(dialog) || isPreparing?.()) return null;
+  const request = nextRequest();
+  const ownedFocus = focusOptionalResourceStatus(status, trigger);
+  onStart?.();
+  let finalState = 'ready';
+  for (const step of steps) {
+    const result = await prepareOptionalResources(step.groups, (progressData) => {
+      if (isCurrentRequest(request) && dialog.isConnected) onProgress?.(progressData);
+    }).catch(() => ({ state: 'error' }));
+    if (!isCurrentRequest(request) || !dialog.isConnected) return null;
+    finalState = normalizeOptionalResourceResult(result);
+    step.onStep?.(finalState);
+    if (finalState !== 'ready') break;
+  }
+  if (finalState === 'error' && diagnosticsButton) diagnosticsButton.hidden = false;
+  onComplete?.(finalState);
+  restoreOptionalResourceFocus(ownedFocus, status, focusTarget?.(finalState));
+  return finalState;
 }

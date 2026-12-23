@@ -49,6 +49,14 @@ export function createPageZoomController({ app, getCurrentPage }) {
     viewport.classList.toggle('zoomed', pageZoom.scale > 1);
     const level = app.querySelector('[data-zoom-level]');
     if (level) level.textContent = formatZoom(pageZoom.scale);
+    const panTools = app.querySelector('[data-pan-tools]');
+    const zoomInButton = app.querySelector('[data-action="zoom-in"]');
+    const zoomOutButton = app.querySelector('[data-action="zoom-out"]');
+    const zoomFitButton = app.querySelector('[data-action="zoom-fit"]');
+    const activeElement = document.activeElement;
+    const shouldRelocateFocus = pageZoom.scale <= 1 && activeElement
+      && (panTools?.contains(activeElement) || activeElement === zoomOutButton || activeElement === zoomFitButton);
+    if (panTools) panTools.hidden = pageZoom.scale <= 1;
     const states = [
       ['zoom-out', pageZoom.scale > 1],
       ['zoom-fit', pageZoom.scale > 1],
@@ -61,6 +69,10 @@ export function createPageZoomController({ app, getCurrentPage }) {
     for (const [action, enabled] of states) {
       const button = app.querySelector(`[data-action="${action}"]`);
       if (button) button.disabled = !enabled;
+    }
+    if (shouldRelocateFocus) {
+      const target = zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport;
+      target.focus?.({ preventScroll: true });
     }
   }
 
@@ -143,7 +155,6 @@ export function createPageZoomController({ app, getCurrentPage }) {
 
   return {
     applyPageZoom,
-    setPageZoom,
     panPageZoom,
     zoomIn: () => setPageZoom(nextZoom(pageZoom.scale, 1)),
     zoomOut: () => setPageZoom(nextZoom(pageZoom.scale, -1)),

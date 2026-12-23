@@ -1,6 +1,6 @@
 const MAX_ALIGNMENT_CELLS = 256 * 1024;
 
-export function ocrText(page) {
+function ocrText(page) {
   return page.ocr?.text?.trim() ?? '';
 }
 
@@ -149,7 +149,7 @@ export function pdfSearchLinePlacement({
   const y = imageY + height - (box ? box.y1 * yScale : spacing * (index + 1));
   const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
   const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
-  return { x, y, boxWidth, boxHeight, spacing };
+  return { x, y, boxWidth, boxHeight };
 }
 
 export function searchLines(page) {

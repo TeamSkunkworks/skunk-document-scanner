@@ -58,7 +58,7 @@ async function startBuiltApp(t, { withHarness = false } = {}) {
     build: {
       outDir,
       emptyOutDir: true,
-      rollupOptions: withHarness
+      rolldownOptions: withHarness
         ? {
           input: {
             index: fileURLToPath(new URL('../index.html', import.meta.url)),
