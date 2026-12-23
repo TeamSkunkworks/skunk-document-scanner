@@ -34,9 +34,13 @@ export function createStorageUI({ app, getNavigation }) {
   function updatePanel(focusMessage = false) {
     const panel = app.querySelector('[data-storage-panel]');
     if (!panel) return;
-    const hadFocus = panel.contains(document.activeElement);
-    panel.outerHTML = storagePanel(storageStatus, storageMessage);
-    if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    const hadFocus = panel.contains(active);
+    const focusSummary = active?.id === 'storage-summary';
+    const wasOpen = panel.querySelector('[data-storage-details]')?.open ?? false;
+    panel.outerHTML = storagePanel(storageStatus, storageMessage, { open: wasOpen });
+    if (focusSummary) app.querySelector('#storage-summary')?.focus({ preventScroll: true });
+    else if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
   }
 
   async function refreshStatus(messageText = '') {

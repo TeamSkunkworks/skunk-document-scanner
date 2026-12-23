@@ -102,16 +102,35 @@ export function storageStatusCopy(input = {}) {
       : status.usage !== null
         ? `사용량 약 ${formatStorageBytes(status.usage)}`
         : '저장 사용량 알 수 없음';
+  const offlineSummary = status.swState === 'waiting'
+    ? '새 버전 준비됨'
+    : status.swState === 'installing'
+      ? '오프라인 설치 중…'
+      : status.swState === 'failed'
+        ? status.offlineReady === true ? '오프라인 파일 확인 실패' : '오프라인 설치 실패'
+        : status.swState === 'update-failed'
+          ? '업데이트 실패'
+          : status.offlineReady === true
+            ? '오프라인 준비됨'
+            : status.offlineReady === false
+              ? '오프라인 준비 아직 안 됨'
+              : '오프라인 상태 알 수 없음';
   if (status.loading) {
     usageLabel = '저장 상태를 확인하는 중이에요.';
     persistedLabel = '자동 삭제 방지 상태 확인 중…';
     persistedDetail = '브라우저가 알려주면 자동 삭제 방지 상태를 표시해요. 중요한 문서는 파일로 내보내 백업하세요.';
     compactUsage = '저장 상태 확인 중…';
   }
+  const summaryLine = status.loading
+    ? compactUsage
+    : [compactUsage, status.percentUsed !== null ? `${Math.round(status.percentUsed)}% 사용` : '', offlineSummary].filter(Boolean).join(' · ');
   return {
     status,
     usageLabel,
     compactUsage,
+    offlineSummary,
+    summaryLine,
+    needsAttention: status.nearFull || status.swState === 'waiting' || status.swState === 'failed' || status.swState === 'update-failed',
     persistedLabel,
     persistedDetail,
     offlineLabel,
