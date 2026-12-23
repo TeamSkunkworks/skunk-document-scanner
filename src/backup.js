@@ -8,6 +8,7 @@ export const MAX_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 const MAX_ZIP_ENTRIES = 0xffff;
 const MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024;
+const ZIP_DEFLATE_SLICE_BYTES = 1024;
 const MANIFEST_NAME = 'manifest.json';
 const EXTENSIONS = {
   'image/jpeg': '.jpg',
@@ -19,7 +20,7 @@ const EXTENSIONS = {
   'image/heif': '.heif',
 };
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, value) => {
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
   for (let bit = 0; bit < 8; bit += 1) {
     crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
@@ -166,26 +167,14 @@ function extensionForType(type) {
 
 function crc32Update(crc, bytes) {
   let value = crc;
-  for (const byte of bytes) {
-    value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  for (let index = 0; index < bytes.length; index += 1) {
+    value = CRC_TABLE[(value ^ bytes[index]) & 0xff] ^ (value >>> 8);
   }
   return value >>> 0;
 }
 
 function formatCrc32(crc) {
   return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
-}
-
-async function blobChecksum(blob) {
-  let crc = 0xffffffff;
-  let size = 0;
-  for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
-    const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
-    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-    crc = crc32Update(crc, bytes);
-    size += bytes.length;
-  }
-  return { size, crc32: formatCrc32(crc) };
 }
 
 function prepareCreationDocuments(documents, signal) {
@@ -291,23 +280,28 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   });
   let completed = 0;
   let actualTotalBytes = 0;
-  for (const file of files) {
-    throwIfAborted(signal);
-    let crc = 0xffffffff;
-    let size = 0;
-    await writer.addBlob(file.name, file.blob, {
-      onChunk(bytes) {
-        crc = crc32Update(crc, bytes);
-        size += bytes.length;
-      },
-    });
-    actualTotalBytes += size;
-    if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
-    file.meta.size = size;
-    file.meta.crc32 = formatCrc32(crc);
-    completed += 1;
-    onProgress?.({ completed, total });
-    if (completed < total) await new Promise((resolve) => setTimeout(resolve, 0));
+  const yielder = createYieldToMainThread();
+  try {
+    for (const file of files) {
+      throwIfAborted(signal);
+      let crc = 0xffffffff;
+      let size = 0;
+      await writer.addBlob(file.name, file.blob, {
+        onChunk(bytes) {
+          crc = crc32Update(crc, bytes);
+          size += bytes.length;
+        },
+      });
+      actualTotalBytes += size;
+      if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
+      file.meta.size = size;
+      file.meta.crc32 = formatCrc32(crc);
+      completed += 1;
+      onProgress?.({ completed, total });
+      if (completed < total) await yielder.yieldTurn();
+    }
+  } finally {
+    yielder.close();
   }
   throwIfAborted(signal);
   const manifest = {
@@ -340,11 +334,64 @@ async function hasZipEndRecord(blob) {
   return false;
 }
 
+function createYieldToMainThread() {
+  let channel = null;
+  return {
+    yieldTurn() {
+      if (typeof MessageChannel === 'function') {
+        if (!channel) channel = new MessageChannel();
+        return new Promise((resolve) => {
+          channel.port1.onmessage = () => {
+            channel.port1.onmessage = null;
+            resolve();
+          };
+          channel.port2.postMessage(null);
+        });
+      }
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    close() {
+      if (!channel) return;
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      channel.port2.close();
+      channel = null;
+    },
+  };
+}
+
+function hasDeflateLocalHeader(bytes) {
+  let index = bytes.indexOf(0x50);
+  while (index !== -1 && index + 9 < bytes.length) {
+    if (
+      bytes[index + 1] === 0x4b
+      && bytes[index + 2] === 0x03
+      && bytes[index + 3] === 0x04
+      && (bytes[index + 8] !== 0 || bytes[index + 9] !== 0)
+    ) {
+      return true;
+    }
+    index = bytes.indexOf(0x50, index + 1);
+  }
+  return false;
+}
+
+function hasBoundaryDeflateLocalHeader(prevTail, bytes) {
+  if (!prevTail.length || !bytes.length) return false;
+  const headLength = Math.min(9, bytes.length);
+  const boundary = new Uint8Array(prevTail.length + headLength);
+  boundary.set(prevTail, 0);
+  boundary.set(bytes.subarray(0, headLength), prevTail.length);
+  return hasDeflateLocalHeader(boundary);
+}
+
 async function readZipEntries(blob) {
   const { Unzip, UnzipPassThrough, UnzipInflate } = await import('fflate');
   const entries = new Map();
   let failure = null;
   let totalSize = 0;
+  let outputSinceYield = 0;
+  let activeDeflateStreams = 0;
   const fail = (error) => {
     if (!failure) failure = error;
   };
@@ -354,7 +401,9 @@ async function readZipEntries(blob) {
       fail(corruptError());
       return;
     }
-    const record = { name: stream.name, parts: [], size: 0, finished: false };
+    const isDeflate = stream.compression !== 0;
+    if (isDeflate) activeDeflateStreams += 1;
+    const record = { name: stream.name, parts: [], size: 0, crc: 0xffffffff, crc32: '', finished: false };
     entries.set(stream.name, record);
     stream.ondata = (error, chunk, final) => {
       if (error) {
@@ -364,6 +413,7 @@ async function readZipEntries(blob) {
       if (failure) return;
       if (chunk?.length) {
         totalSize += chunk.length;
+        outputSinceYield += chunk.length;
         record.size += chunk.length;
         if (stream.name === MANIFEST_NAME && record.size > MAX_BACKUP_MANIFEST_BYTES) {
           fail(manifestTooLargeError());
@@ -373,9 +423,18 @@ async function readZipEntries(blob) {
           fail(tooLargeError());
           return;
         }
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc = crc32Update(record.crc, chunk);
+        }
         record.parts.push(chunk.slice());
       }
-      if (final) record.finished = true;
+      if (final) {
+        if (isDeflate) activeDeflateStreams -= 1;
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc32 = formatCrc32(record.crc);
+        }
+        record.finished = true;
+      }
     };
     try {
       stream.start();
@@ -385,19 +444,42 @@ async function readZipEntries(blob) {
   });
   unzip.register(UnzipPassThrough);
   unzip.register(UnzipInflate);
+  const yielder = createYieldToMainThread();
   try {
     if (blob.size === 0) {
       unzip.push(new Uint8Array(0), true);
       if (failure) throw failure;
     } else {
+      let prevTail = new Uint8Array(0);
       for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
         const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
-        unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
-        if (failure) throw failure;
+        const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+        const useDeflateSlices = activeDeflateStreams > 0
+          || hasDeflateLocalHeader(bytes)
+          || hasBoundaryDeflateLocalHeader(prevTail, bytes);
+        prevTail = bytes.slice(Math.max(0, bytes.length - 9));
+        for (let pos = 0; pos < bytes.length; ) {
+          const step = activeDeflateStreams > 0 || useDeflateSlices ? ZIP_DEFLATE_SLICE_BYTES : bytes.length;
+          const nextPos = Math.min(bytes.length, pos + step);
+          const isFinalPush = end >= blob.size && nextPos >= bytes.length;
+          unzip.push(bytes.subarray(pos, nextPos), isFinalPush);
+          if (failure) throw failure;
+          pos = nextPos;
+          if (pos < bytes.length && outputSinceYield >= ZIP_STREAM_CHUNK_BYTES) {
+            outputSinceYield = 0;
+            await yielder.yieldTurn();
+          }
+        }
+        if (end < blob.size) {
+          outputSinceYield = 0;
+          await yielder.yieldTurn();
+        }
       }
     }
   } catch (error) {
     throw failure ?? corruptError();
+  } finally {
+    yielder.close();
   }
   if (failure) throw failure;
   for (const record of entries.values()) {
@@ -514,8 +596,7 @@ export async function parseBackupBlob(blob) {
   for (const [file, meta] of normalized.expectedFiles) {
     const record = entries.get(file);
     if (!record) throw corruptError();
-    const checksum = await blobChecksum(new Blob(record.parts));
-    if (checksum.size !== meta.size || checksum.crc32 !== meta.crc32) throw corruptError();
+    if (record.size !== meta.size || record.crc32 !== meta.crc32) throw corruptError();
   }
   const documents = normalized.documents.map((doc) => ({
     doc: {
