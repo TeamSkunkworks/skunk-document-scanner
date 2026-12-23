@@ -328,6 +328,32 @@ async function hasZipEndRecord(blob) {
   return false;
 }
 
+function createYieldToMainThread() {
+  let channel = null;
+  return {
+    yieldTurn() {
+      if (typeof MessageChannel === 'function') {
+        if (!channel) channel = new MessageChannel();
+        return new Promise((resolve) => {
+          channel.port1.onmessage = () => {
+            channel.port1.onmessage = null;
+            resolve();
+          };
+          channel.port2.postMessage(null);
+        });
+      }
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    close() {
+      if (!channel) return;
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      channel.port2.close();
+      channel = null;
+    },
+  };
+}
+
 async function readZipEntries(blob) {
   const { Unzip, UnzipPassThrough, UnzipInflate } = await import('fflate');
   const entries = new Map();
@@ -381,6 +407,7 @@ async function readZipEntries(blob) {
   });
   unzip.register(UnzipPassThrough);
   unzip.register(UnzipInflate);
+  const yielder = createYieldToMainThread();
   try {
     if (blob.size === 0) {
       unzip.push(new Uint8Array(0), true);
@@ -390,11 +417,13 @@ async function readZipEntries(blob) {
         const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
         unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
         if (failure) throw failure;
-        if (end < blob.size) await new Promise((resolve) => setTimeout(resolve, 0));
+        if (end < blob.size) await yielder.yieldTurn();
       }
     }
   } catch (error) {
     throw failure ?? corruptError();
+  } finally {
+    yielder.close();
   }
   if (failure) throw failure;
   for (const record of entries.values()) {

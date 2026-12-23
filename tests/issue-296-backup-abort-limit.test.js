@@ -206,19 +206,20 @@ test('parseBackupBlob rejects oversized manifest.json before JSON.parse', async 
   );
 });
 
+function crc(bytes) {
+  let value = 0xffffffff;
+  for (const byte of bytes) {
+    value ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+  }
+  return ((value ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+}
+
 test('parseBackupBlob stays compatible with legacy v1 backups that store manifest.json first', async () => {
   const sourceBytes = new Uint8Array([7, 8, 9]);
   const pageBytes = new Uint8Array([4, 5, 6]);
-  const crc = (bytes) => {
-    let value = 0xffffffff;
-    for (const byte of bytes) {
-      value ^= byte;
-      for (let bit = 0; bit < 8; bit += 1) {
-        value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-      }
-    }
-    return ((value ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
-  };
   const manifest = {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -277,7 +278,7 @@ test('parseBackupBlob validates empty and multi-chunk entries in one pass, yield
 
   let sliceReads = 0;
   let yieldedBetweenSlices = false;
-  let timerFired = false;
+  let macrotaskFired = false;
   const wrappedBlob = {
     size: blob.size,
     type: blob.type,
@@ -290,10 +291,14 @@ test('parseBackupBlob validates empty and multi-chunk entries in one pass, yield
         async arrayBuffer() {
           sliceReads += 1;
           if (sliceReads === 1) {
-            setTimeout(() => {
-              timerFired = true;
-            }, 0);
-          } else if (sliceReads === 2 && timerFired) {
+            const probe = new MessageChannel();
+            probe.port1.onmessage = () => {
+              macrotaskFired = true;
+              probe.port1.close();
+              probe.port2.close();
+            };
+            probe.port2.postMessage(null);
+          } else if (sliceReads === 2 && macrotaskFired) {
             yieldedBetweenSlices = true;
           }
           return part.arrayBuffer();
@@ -358,6 +363,75 @@ test('parseBackupBlob validates empty and multi-chunk entries in one pass, yield
   }, { level: 0 });
   await assert.rejects(
     parseBackupBlob(new Blob([badEmptyZip], { type: 'application/zip' })),
+    (error) => error?.backupKind === 'corrupt',
+  );
+});
+
+test('parseBackupBlob validates deflate-compressed entries with streaming CRC32 and rejects mismatched checksums', async () => {
+  const sourceBytes = new Uint8Array(64 * 1024);
+  const pageBytes = new Uint8Array(256 * 1024);
+  for (let index = 0; index < sourceBytes.length; index += 1) {
+    sourceBytes[index] = (index % 251) & 0xff;
+  }
+  for (let index = 0; index < pageBytes.length; index += 1) {
+    pageBytes[index] = ((index >> 4) + (index % 17)) & 0xff;
+  }
+  const makeManifest = (pageCrc) => ({
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: 1700000003000,
+    includesOriginals: true,
+    documents: [{
+      id: 'deflate-doc',
+      title: '압축 백업 문서',
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+      revision: 1,
+      sources: [{
+        id: 'deflate-source',
+        file: 'documents/0/sources/0.png',
+        type: 'image/png',
+        size: sourceBytes.length,
+        crc32: crc(sourceBytes),
+        settings: defaultSettings(),
+      }],
+      pages: [{
+        id: 'deflate-page',
+        sourceId: 'deflate-source',
+        side: 0,
+        width: 100,
+        height: 100,
+        file: 'documents/0/pages/0.jpg',
+        type: 'image/jpeg',
+        size: pageBytes.length,
+        crc32: pageCrc,
+        ocr: null,
+        preservedOcr: null,
+      }],
+    }],
+  });
+
+  const validDeflateZip = zipSync({
+    'manifest.json': new TextEncoder().encode(JSON.stringify(makeManifest(crc(pageBytes)))),
+    'documents/0/sources/0.png': sourceBytes,
+    'documents/0/pages/0.jpg': pageBytes,
+  });
+  assert.ok(validDeflateZip.length < sourceBytes.length + pageBytes.length);
+
+  const parsed = await parseBackupBlob(new Blob([validDeflateZip], { type: 'application/zip' }));
+  assert.equal(parsed.documents.length, 1);
+  assert.equal(parsed.documents[0].doc.id, 'deflate-doc');
+  assert.deepEqual(new Uint8Array(await parsed.documents[0].sources[0].blob.arrayBuffer()), sourceBytes);
+  assert.deepEqual(new Uint8Array(await parsed.documents[0].doc.pages[0].image.arrayBuffer()), pageBytes);
+
+  const badCrc = crc(pageBytes) === '00000000' ? '00000001' : '00000000';
+  const badDeflateZip = zipSync({
+    'manifest.json': new TextEncoder().encode(JSON.stringify(makeManifest(badCrc))),
+    'documents/0/sources/0.png': sourceBytes,
+    'documents/0/pages/0.jpg': pageBytes,
+  });
+  await assert.rejects(
+    parseBackupBlob(new Blob([badDeflateZip], { type: 'application/zip' })),
     (error) => error?.backupKind === 'corrupt',
   );
 });

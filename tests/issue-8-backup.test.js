@@ -511,10 +511,10 @@ test('library restore rejects IDs containing a null character before saving', as
   assert.deepEqual(transactions, []);
 });
 
-function installMockIndexedDb(t, initialStores) {
+function installMockIndexedDb(t, initialStores = {}) {
   const previousIndexedDb = globalThis.indexedDB;
   const previousKeyRange = globalThis.IDBKeyRange;
-  const stores = {
+  let stores = {
     summaries: new Set(initialStores.summaries ?? []),
     documents: new Set(initialStores.documents ?? []),
     sources: new Set(initialStores.sources ?? []),
@@ -608,6 +608,16 @@ function installMockIndexedDb(t, initialStores) {
   });
 
   return {
+    reset(nextStores = {}) {
+      stores = {
+        summaries: new Set(nextStores.summaries ?? []),
+        documents: new Set(nextStores.documents ?? []),
+        sources: new Set(nextStores.sources ?? []),
+      };
+      getAllKeysCalls = 0;
+      getKeyCalls.length = 0;
+      putCalls.length = 0;
+    },
     getAllKeysCalls: () => getAllKeysCalls,
     getKeyCalls,
     putCalls,
@@ -699,8 +709,9 @@ test('library restore rejects exact document, null-prefix incremental, and sourc
     },
   ];
 
+  const mock = installMockIndexedDb(t);
   for (const scenario of cases) {
-    const mock = installMockIndexedDb(t, scenario.initial);
+    mock.reset(scenario.initial);
     const library = await openLibrary();
     await assert.rejects(library.restore(scenario.input), scenario.pattern, scenario.name);
     assert.equal(mock.getAllKeysCalls(), 0, scenario.name);
