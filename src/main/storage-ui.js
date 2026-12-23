@@ -1,5 +1,6 @@
 import { recordOfflineFailure, setDiagnosticRevision } from '../diagnostics.js';
-import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
+import { persistRequestMessage, readStorageStatus, requestPersistentStorage, storageStatusCopy, summarizeStorage } from '../storage.js';
+import { announce } from '../ui.js';
 import { storagePanel } from '../views.js';
 
 const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
@@ -19,6 +20,7 @@ function registrationFailureCode(error) {
 export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
   let storageMessage = '';
+  let lastOfflineAnnouncement = '';
   let swRegistration = null;
   let applyingSwGeneration = null;
   let swApplyTimer = null;
@@ -71,6 +73,11 @@ export function createStorageUI({ app, getNavigation }) {
 
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
+    const copy = storageStatusCopy(storageStatus);
+    if (copy.offlineLabel !== lastOfflineAnnouncement) {
+      lastOfflineAnnouncement = copy.offlineLabel;
+      announce(copy.offlineLabel);
+    }
     updatePanel();
   }
 

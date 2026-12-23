@@ -229,12 +229,11 @@ p, h1, h2, h3 { margin: 0; }
 .storage-panel.warning { border-color: var(--warning-border); background: var(--warning-bg); }
 .storage-bar { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 18px; }
 .storage-disclosure { flex: 1 1 430px; min-width: 0; }
-.storage-summary { display: flex; align-items: center; gap: 8px; min-height: 37px; cursor: pointer; list-style: none; }
+.storage-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 37px; cursor: pointer; list-style: none; }
 .storage-summary::-webkit-details-marker { display: none; }
-.storage-summary > .icon { width: 19px; height: 19px; color: var(--green); }
+.storage-summary > .icon { flex: 0 0 auto; width: 19px; height: 19px; color: var(--green); }
 .storage-panel.warning .storage-summary > .icon { color: var(--warning-icon); }
-.storage-summary-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; min-width: 0; }
-.storage-summary-line { color: var(--muted); font-size: 13px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }
+.storage-summary-line { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }
 .storage-summary-toggle { display: inline-flex; margin-left: auto; color: var(--muted); }
 .storage-summary-toggle .icon { width: 16px; height: 16px; transition: transform .16s ease; }
 .storage-disclosure[open] .storage-summary-toggle .icon { transform: rotate(90deg); }
@@ -570,11 +569,11 @@ dialog::backdrop { background: var(--backdrop); }
   .workspace-header .local-badge { display: none; }
   .storage-panel { padding: 10px 14px; }
   .storage-panel-actions .inline-message { max-width: 100%; flex-basis: 100%; }
-  .hero-compact { padding: 13px 15px; }
-  .hero-compact .hero-kicker { display: none; }
   .storage-summary-line { font-size: 12px; }
   .workspace h1 { font-size: 32px; }
   .hero { min-height: 224px; padding: 21px 15px; border-radius: 17px; }
+  .hero.hero-compact { min-height: 0; padding: 13px 15px; }
+  .hero.hero-compact .hero-kicker { display: none; }
   .hero-art { width: min(69%, 320px); right: -27px; opacity: calc(.63 * var(--hero-art-opacity)); }
   .hero h2 { font-size: 29px; }
   .hero-actions .button { padding-inline: 10px; font-size: 12px; }

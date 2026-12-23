@@ -25,6 +25,9 @@ test('normal storage state stays collapsed behind a one-line summary', () => {
 
   const panel = storagePanel(readyStatus);
   assert.doesNotMatch(panel, /data-storage-details open/);
+  assert.doesNotMatch(panel, /<span[^>]*>\s*<h2/);
+  assert.doesNotMatch(panel, /<p[^>]*aria-live="polite"[^>]*><strong>오프라인<\/strong>/);
+  assert.match(panel, /<summary[^>]*id="storage-summary"[^>]*>.*<h2 id="storage-heading">/s);
   assert.match(panel, /남은 공간 약 800MB/);
   assert.match(panel, /자동 삭제 방지 꺼짐/);
   assert.match(panel, /내보내기로 PDF나 JPG 파일로 백업/);
@@ -70,6 +73,8 @@ test('near-full and service worker states that need action expand the storage pa
 test('library view compacts the hero only when documents already exist', () => {
   const withDocuments = libraryView('', 'newest', readyStatus, '', true);
   assert.match(withDocuments, /class="hero hero-compact"/);
+  assert.doesNotMatch(withDocuments, /<span[^>]*>\s*<h2/);
+  assert.match(withDocuments, /<summary[^>]*id="backup-summary"[^>]*>.*<h2 id="backup-heading">/s);
   assert.ok(withDocuments.indexOf('data-storage-panel') < withDocuments.indexOf('id="library-results"'));
   assert.ok(withDocuments.indexOf('id="library-results"') < withDocuments.indexOf('hero-compact'));
   assert.match(withDocuments, /백업과 복원/);
@@ -170,6 +175,7 @@ test('search box and document card are above the fold with documents present', {
   await importOneDocument(desktop);
   await desktop.waitForFunction(() => document.querySelector('.storage-summary-line')?.textContent.includes('오프라인 준비됨'));
   assert.equal(await desktop.evaluate(() => document.querySelector('[data-storage-details]')?.open), false);
+  assert.equal(await desktop.evaluate(() => document.querySelector('#live-polite')?.textContent), '앱 파일을 오프라인으로 다시 열 준비가 됐어요.');
   const desktopSearch = await desktop.locator('#document-search').boundingBox();
   const desktopCard = await desktop.locator('.document-card').first().boundingBox();
   const desktopScan = await desktop.locator('.hero').getByRole('button', { name: '새 스캔' }).boundingBox();
@@ -193,12 +199,51 @@ test('search box and document card are above the fold with documents present', {
   assert.equal(await mobile.evaluate(() => document.querySelector('[data-storage-details]')?.open), false);
   const mobileSearch = await mobile.locator('#document-search').boundingBox();
   const mobileCard = await mobile.locator('.document-card').first().boundingBox();
-  const mobileScan = await mobile.locator('.hero').getByRole('button', { name: '새 스캔' }).boundingBox();
-  t.diagnostic(`mobile search=${JSON.stringify(mobileSearch)} card=${JSON.stringify(mobileCard)} scan=${JSON.stringify(mobileScan)}`);
+  const mobileHeroMetrics = await mobile.evaluate(() => {
+    const hero = document.querySelector('.hero.hero-compact');
+    if (!hero) return null;
+    const style = getComputedStyle(hero);
+    const rect = hero.getBoundingClientRect();
+    return {
+      minHeight: style.minHeight,
+      paddingTop: style.paddingTop,
+      paddingRight: style.paddingRight,
+      paddingBottom: style.paddingBottom,
+      paddingLeft: style.paddingLeft,
+      height: rect.height,
+    };
+  });
+  t.diagnostic(`mobile search=${JSON.stringify(mobileSearch)} card=${JSON.stringify(mobileCard)} hero=${JSON.stringify(mobileHeroMetrics)}`);
   assert.ok(mobileSearch && mobileSearch.y >= 0 && mobileSearch.y + mobileSearch.height <= 844);
   assert.ok(mobileCard && mobileCard.y >= 0 && mobileCard.y + mobileCard.height <= 844);
+  assert.equal(mobileHeroMetrics?.minHeight, '0px');
+  assert.equal(mobileHeroMetrics?.paddingTop, '13px');
+  assert.equal(mobileHeroMetrics?.paddingBottom, '13px');
+  assert.equal(mobileHeroMetrics?.paddingLeft, '15px');
+  assert.equal(mobileHeroMetrics?.paddingRight, '15px');
+  assert.ok(mobileHeroMetrics && mobileHeroMetrics.height < 100);
   assert.equal(await mobile.getByRole('button', { name: '카메라 스캔' }).first().isVisible(), true);
   await mobileContext.close();
+});
+
+test('expanded storage details stay open after refreshing storage status', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await openContext(browser, { viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.storage-summary-line')?.textContent.includes('오프라인 준비됨'));
+
+  await page.locator('#storage-summary').click();
+  assert.equal(await page.evaluate(() => document.querySelector('[data-storage-details]')?.open), true);
+
+  await page.getByRole('button', { name: '저장 상태 다시 확인' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-storage-message]')?.textContent.includes('다시 확인'));
+  assert.equal(await page.evaluate(() => document.querySelector('[data-storage-details]')?.open), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-storage-message')), true);
+
+  await context.close();
 });
 
 test('warning states expand storage details without another click', { timeout: 90_000 }, async (t) => {

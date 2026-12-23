@@ -53,6 +53,56 @@ export function summarizeStorage(input = {}) {
   };
 }
 
+function offlineCopy(status) {
+  if (status.swState === 'waiting') {
+    return {
+      label: '새 버전이 준비됐어요. 현재 작업을 마친 뒤 원하는 시점에 적용할 수 있어요.',
+      summary: '새 버전 준비됨',
+    };
+  }
+  if (status.swState === 'installing') {
+    return {
+      label: '오프라인 앱 파일을 설치하는 중이에요…',
+      summary: '오프라인 설치 중…',
+    };
+  }
+  if (status.swState === 'failed') {
+    return status.offlineReady === true
+      ? {
+          label: '새 버전의 오프라인 파일 확인에 실패했어요. 현재 버전은 오프라인으로 계속 사용할 수 있어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.',
+          summary: '오프라인 파일 확인 실패',
+        }
+      : {
+          label: '오프라인 앱 파일 설치에 실패했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.',
+          summary: '오프라인 설치 실패',
+        };
+  }
+  if (status.swState === 'update-failed') {
+    const label = status.offlineReady === true
+      ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요. 다만 새 버전 설치에 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
+      : status.offlineReady === false
+        ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요. 새 버전 설치에도 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
+        : '새 버전 설치에 실패했어요. 현재 버전을 오프라인으로 다시 열 준비가 됐는지는 확인하지 못했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.';
+    return { label, summary: '업데이트 실패' };
+  }
+  if (status.offlineReady === true) {
+    return {
+      label: '앱 파일을 오프라인으로 다시 열 준비가 됐어요.',
+      summary: '오프라인 준비됨',
+    };
+  }
+  if (status.offlineReady === false) {
+    return {
+      label: '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.',
+      summary: '오프라인 준비 아직 안 됨',
+    };
+  }
+  return {
+    label: '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.',
+    summary: '오프라인 상태 알 수 없음',
+  };
+}
+
 export function storageStatusCopy(input = {}) {
   const status = summarizeStorage(input);
   let usageLabel;
@@ -76,25 +126,7 @@ export function storageStatusCopy(input = {}) {
     : status.persisted === false
       ? '브라우저가 오래 쓰지 않은 데이터를 자동으로 지울 수 있어요.'
       : '자동으로 지워질 수 있다고 보고 중요한 문서는 파일로 내보내 백업하세요.';
-  const offlineLabel = status.swState === 'waiting'
-    ? '새 버전이 준비됐어요. 현재 작업을 마친 뒤 원하는 시점에 적용할 수 있어요.'
-    : status.swState === 'installing'
-      ? '오프라인 앱 파일을 설치하는 중이에요…'
-      : status.swState === 'failed'
-        ? status.offlineReady === true
-          ? '새 버전의 오프라인 파일 확인에 실패했어요. 현재 버전은 오프라인으로 계속 사용할 수 있어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
-          : '오프라인 앱 파일 설치에 실패했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.'
-        : status.swState === 'update-failed'
-          ? (status.offlineReady === true
-            ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요. 다만 새 버전 설치에 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
-            : status.offlineReady === false
-              ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요. 새 버전 설치에도 실패했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.'
-              : '새 버전 설치에 실패했어요. 현재 버전을 오프라인으로 다시 열 준비가 됐는지는 확인하지 못했어요. 네트워크 연결을 확인한 뒤 업데이트를 다시 시도해 주세요.')
-          : status.offlineReady === true
-            ? '앱 파일을 오프라인으로 다시 열 준비가 됐어요.'
-            : status.offlineReady === false
-              ? '앱 파일을 오프라인으로 다시 열 준비가 아직 되지 않았어요.'
-              : '앱 파일을 오프라인으로 다시 열 준비가 됐는지 알 수 없어요.';
+  const { label: offlineLabel, summary: offlineSummary } = offlineCopy(status);
   let compactUsage = status.remaining !== null
     ? `남은 공간 약 ${formatStorageBytes(status.remaining)}`
     : status.quota !== null
@@ -102,19 +134,6 @@ export function storageStatusCopy(input = {}) {
       : status.usage !== null
         ? `사용량 약 ${formatStorageBytes(status.usage)}`
         : '저장 사용량 알 수 없음';
-  const offlineSummary = status.swState === 'waiting'
-    ? '새 버전 준비됨'
-    : status.swState === 'installing'
-      ? '오프라인 설치 중…'
-      : status.swState === 'failed'
-        ? status.offlineReady === true ? '오프라인 파일 확인 실패' : '오프라인 설치 실패'
-        : status.swState === 'update-failed'
-          ? '업데이트 실패'
-          : status.offlineReady === true
-            ? '오프라인 준비됨'
-            : status.offlineReady === false
-              ? '오프라인 준비 아직 안 됨'
-              : '오프라인 상태 알 수 없음';
   if (status.loading) {
     usageLabel = '저장 상태를 확인하는 중이에요.';
     persistedLabel = '자동 삭제 방지 상태 확인 중…';

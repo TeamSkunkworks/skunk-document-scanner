@@ -16,11 +16,11 @@ export function storagePanel(status, messageText = '', options = {}) {
   return `<section class="storage-panel${copy.warning ? ' warning' : ''}" aria-labelledby="storage-heading" data-storage-panel>
     <div class="storage-bar">
       <details class="storage-disclosure" data-storage-details${open ? ' open' : ''}>
-        <summary class="storage-summary" id="storage-summary">${icon(copy.warning ? 'info' : 'shield')}<span class="storage-summary-text"><h2 id="storage-heading">브라우저 저장 상태</h2><span class="storage-summary-line">${escape(copy.summaryLine)}</span></span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+        <summary class="storage-summary" id="storage-summary">${icon(copy.warning ? 'info' : 'shield')}<h2 id="storage-heading">브라우저 저장 상태</h2><span class="storage-summary-line">${escape(copy.summaryLine)}</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
         <div class="storage-panel-copy">
           <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
           <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
-          <p role="status" aria-live="polite"><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
+          <p><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
           ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
           <p>${escape(copy.exportGuidance)}</p>
         </div>
@@ -108,7 +108,7 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
     <section class="storage-panel" aria-labelledby="backup-heading">
       <div class="storage-bar">
         <details class="storage-disclosure" data-backup-details>
-          <summary class="storage-summary" id="backup-summary">${icon('shield')}<span class="storage-summary-text"><h2 id="backup-heading">백업과 복원</h2><span class="storage-summary-line">편집 전 원본 사진을 담은 백업</span></span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+          <summary class="storage-summary" id="backup-summary">${icon('shield')}<h2 id="backup-heading">백업과 복원</h2><span class="storage-summary-line">편집 전 원본 사진을 담은 백업</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
           <div class="storage-panel-copy">
             <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
             <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
