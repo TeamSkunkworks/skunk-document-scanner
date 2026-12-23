@@ -111,10 +111,15 @@ async function measureOutline(locator, containerSelector) {
 
 async function measurePreviewClearance(page) {
   return page.locator('.page-preview').evaluate((previewElement) => {
+    const viewElement = previewElement.closest('.page-view');
+    const previewStyle = getComputedStyle(previewElement);
+    const viewStyle = getComputedStyle(viewElement);
     const previewRect = previewElement.getBoundingClientRect();
     const imgRect = previewElement.querySelector('img').getBoundingClientRect();
     const counterRect = previewElement.querySelector('.page-counter').getBoundingClientRect();
-    const inset = Math.max(0, -(parseFloat(getComputedStyle(previewElement).outlineOffset) || 0));
+    const inset = Math.max(0, -(parseFloat(previewStyle.outlineOffset) || 0));
+    const innerTopLeftRadius = Math.max(0, (parseFloat(viewStyle.borderTopLeftRadius) || 0) - (parseFloat(viewStyle.borderTopWidth) || 0));
+    const innerTopRightRadius = Math.max(0, (parseFloat(viewStyle.borderTopRightRadius) || 0) - (parseFloat(viewStyle.borderTopWidth) || 0));
     return {
       imgLeftClear: imgRect.left >= previewRect.left + inset,
       imgRightClear: imgRect.right <= previewRect.right - inset,
@@ -123,6 +128,8 @@ async function measurePreviewClearance(page) {
       counterLeftClear: counterRect.left >= previewRect.left + inset,
       counterRightClear: counterRect.right <= previewRect.right - inset,
       counterBottomClear: counterRect.bottom <= previewRect.bottom - inset,
+      topLeftRadiusMatched: Math.abs((parseFloat(previewStyle.borderTopLeftRadius) || 0) - innerTopLeftRadius) <= 0.5,
+      topRightRadiusMatched: Math.abs((parseFloat(previewStyle.borderTopRightRadius) || 0) - innerTopRightRadius) <= 0.5,
     };
   });
 }
@@ -136,6 +143,17 @@ function assertOutlineUnclipped(metrics, { width, offset }) {
   assert.equal(metrics.rightClear, true);
   assert.equal(metrics.topClear, true);
   assert.equal(metrics.bottomClear, true);
+}
+
+async function waitFocused(locator) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    try {
+      if (await locator.evaluate((element) => element === document.activeElement)) return;
+    } catch {
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail('기대한 요소에 포커스가 이동하지 않았어요');
 }
 
 test('focus outlines stay unclipped on page preview and scrollable page list', { timeout: 120_000 }, async (t) => {
@@ -166,6 +184,8 @@ test('focus outlines stay unclipped on page preview and scrollable page list', {
       counterLeftClear: true,
       counterRightClear: true,
       counterBottomClear: true,
+      topLeftRadiusMatched: true,
+      topRightRadiusMatched: true,
     });
 
     const rows = page.locator('.page-row');
@@ -176,6 +196,23 @@ test('focus outlines stay unclipped on page preview and scrollable page list', {
     const lastMetrics = await measureOutline(rows.last(), '.page-list');
     assertOutlineUnclipped(lastMetrics, { width: 2, offset: 3 });
     assert.ok(lastMetrics.scrollTop > 0);
+
+    await page.locator('.page-list').evaluate((list) => { list.scrollTop = 0; });
+    await rows.nth(8).evaluate((row) => row.focus({ preventScroll: true }));
+    await page.keyboard.press('Enter');
+    const currentRow = page.locator('.page-row[aria-current="true"]');
+    await waitFocused(currentRow);
+    const selectedMetrics = await measureOutline(currentRow, '.page-list');
+    assertOutlineUnclipped(selectedMetrics, { width: 2, offset: 3 });
+    assert.ok(selectedMetrics.scrollTop > 0);
+
+    await page.locator('[data-action="move-after"]').focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('페이지 순서를 바꿨어요.', { exact: true }).waitFor();
+    await waitFocused(currentRow);
+    const movedMetrics = await measureOutline(currentRow, '.page-list');
+    assertOutlineUnclipped(movedMetrics, { width: 2, offset: 3 });
+    assert.ok(movedMetrics.scrollTop > 0);
 
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
@@ -207,6 +244,8 @@ test('focus outlines stay unclipped on page preview and scrollable page list', {
       counterLeftClear: true,
       counterRightClear: true,
       counterBottomClear: true,
+      topLeftRadiusMatched: true,
+      topRightRadiusMatched: true,
     });
 
     const rows = page.locator('.page-row');
@@ -218,11 +257,28 @@ test('focus outlines stay unclipped on page preview and scrollable page list', {
     assertOutlineUnclipped(lastMetrics, { width: 2, offset: 3 });
     assert.ok(lastMetrics.scrollLeft > 0);
 
+    await page.locator('.page-list').evaluate((list) => { list.scrollLeft = 0; });
+    await rows.nth(6).evaluate((row) => row.focus({ preventScroll: true }));
+    await page.keyboard.press('Enter');
+    const currentRow = page.locator('.page-row[aria-current="true"]');
+    await waitFocused(currentRow);
+    const selectedMetrics = await measureOutline(currentRow, '.page-list');
+    assertOutlineUnclipped(selectedMetrics, { width: 2, offset: 3 });
+    assert.ok(selectedMetrics.scrollLeft > 0);
+
+    await page.locator('[data-action="move-after"]').focus();
+    await page.keyboard.press('Enter');
+    await page.getByText('페이지 순서를 바꿨어요.', { exact: true }).waitFor();
+    await waitFocused(currentRow);
+    const movedMetrics = await measureOutline(currentRow, '.page-list');
+    assertOutlineUnclipped(movedMetrics, { width: 2, offset: 3 });
+    assert.ok(movedMetrics.scrollLeft > 0);
+
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
   });
 
-  await t.test('forced-colors mode preserves negative outline offset on preview and unclipped row outlines', async (t) => {
+  await t.test('forced-colors mode preserves negative outline offset on preview and distinguishes focused current row', async (t) => {
     const { page, errors, externalRequests } = await openPage(browser, origin, t, {
       viewport: { width: 1280, height: 800 },
       forcedColors: 'active',
@@ -233,13 +289,18 @@ test('focus outlines stay unclipped on page preview and scrollable page list', {
     await tabTo(page, previewBox);
     assertOutlineUnclipped(await measureOutline(previewBox, '.page-view'), { width: 2, offset: -3 });
 
+    const currentRow = page.locator('.page-row[aria-current="true"]');
+    const unfocusedCurrent = await measureOutline(currentRow, '.page-list');
+    assert.equal(unfocusedCurrent.focusVisible, false);
+    assert.equal(unfocusedCurrent.outlineWidth, 2);
+    assert.equal(unfocusedCurrent.outlineOffset, -2);
+
     const nonCurrentRow = page.locator('.page-row:not([aria-current])').first();
     await tabTo(page, nonCurrentRow);
     assertOutlineUnclipped(await measureOutline(nonCurrentRow, '.page-list'), { width: 2, offset: 2 });
 
-    const currentRow = page.locator('.page-row[aria-current="true"]');
     await tabTo(page, currentRow);
-    assertOutlineUnclipped(await measureOutline(currentRow, '.page-list'), { width: 2, offset: -2 });
+    assertOutlineUnclipped(await measureOutline(currentRow, '.page-list'), { width: 2, offset: 2 });
 
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);

@@ -310,7 +310,7 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .document-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 232px); align-items: start; gap: 14px; }
 .page-view, .page-stack { min-width: 0; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .page-view > .empty-state { border: 0; }
-.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; overflow: hidden; background: var(--preview-bg); touch-action: pan-y; }
+.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; overflow: hidden; background: var(--preview-bg); touch-action: pan-y; }
 .page-preview:focus-visible { outline-offset: -3px; }
 .page-preview.zoomed { cursor: grab; touch-action: none; }
 .page-preview.dragging { cursor: grabbing; }
@@ -531,6 +531,7 @@ dialog::backdrop { background: var(--backdrop); }
 @media (forced-colors: active) {
   :focus-visible, .erase-target:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .page-row[aria-current] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  .page-row[aria-current]:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: Highlight; background: Highlight; color: HighlightText; }
   .export-mode-option:has(input:checked), .export-page-chip:has(input:checked) { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .corner-picker .button[aria-pressed="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
