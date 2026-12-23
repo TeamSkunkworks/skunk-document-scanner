@@ -491,18 +491,28 @@ test('unit: kor+eng 모델 로드 중 한 요청이 실패하면 나머지 readA
   }
 });
 
-test('unit: 모델 다운로드와 워커 코어 로드가 병렬로 시작되어 최대 지연 시간 내에 완료된다', async (t) => {
+test('unit: 모델 다운로드와 워커 코어 로드가 서로의 완료를 기다리지 않고 병렬로 시작된다', async (t) => {
   const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
   const originalFetch = globalThis.fetch;
   const originalWorker = globalThis.Worker;
-  const delayMs = 120;
+  let fetchCalls = 0;
+  let loadStarted = false;
   let fetchResolved = false;
   let loadResolved = false;
   let loadStartedBeforeFetchResolved = false;
   let fetchStartedBeforeLoadResolved = false;
+  const pendingResolvers = [];
   const workers = [];
 
-  globalThis.Worker = class DelayedLoadWorker {
+  function releaseWhenBothStarted() {
+    if (fetchCalls === 2 && loadStarted) {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()();
+      }
+    }
+  }
+
+  globalThis.Worker = class BarrierLoadWorker {
     constructor() {
       this.actions = [];
       this.terminated = false;
@@ -511,12 +521,14 @@ test('unit: 모델 다운로드와 워커 코어 로드가 병렬로 시작되�
     postMessage({ jobId, action }) {
       this.actions.push(action);
       if (action === 'load') {
+        loadStarted = true;
         loadStartedBeforeFetchResolved = !fetchResolved;
-        setTimeout(() => {
+        pendingResolvers.push(() => {
           if (this.terminated) return;
           loadResolved = true;
           this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
-        }, delayMs);
+        });
+        releaseWhenBothStarted();
         return;
       }
       queueMicrotask(() => {
@@ -533,23 +545,22 @@ test('unit: 모델 다운로드와 워커 코어 로드가 병렬로 시작되�
   };
 
   globalThis.fetch = () => {
+    fetchCalls += 1;
     fetchStartedBeforeLoadResolved = !loadResolved;
     return new Promise((resolve) => {
-      setTimeout(() => {
+      pendingResolvers.push(() => {
         fetchResolved = true;
         resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
-      }, delayMs);
+      });
+      releaseWhenBothStarted();
     });
   };
 
   try {
-    const startedAt = performance.now();
     const results = await recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng');
-    const elapsedMs = performance.now() - startedAt;
     assert.equal(results[0].text, 'parallel-ok');
     assert.equal(loadStartedBeforeFetchResolved, true);
     assert.equal(fetchStartedBeforeLoadResolved, true);
-    assert.ok(elapsedMs < delayMs * 1.85, `Expected parallel startup (< ${delayMs * 1.85}ms), got ${elapsedMs}ms`);
     assert.equal(workers.length, 1);
     assert.deepEqual(workers[0].actions, ['load', 'loadLanguage', 'initialize', 'recognize']);
   } finally {
@@ -559,7 +570,7 @@ test('unit: 모델 다운로드와 워커 코어 로드가 병렬로 시작되�
   }
 });
 
-test('unit: 워커 load 실패 또는 타임아웃 시 진행 중인 readAsset signal을 즉시 중단하고 워커를 종료한다', async (t) => {
+test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임아웃 시 진행 중인 readAsset signal을 즉시 중단하고 워커를 종료한다', async (t) => {
   const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
   const originalFetch = globalThis.fetch;
   const originalWorker = globalThis.Worker;
@@ -581,8 +592,11 @@ test('unit: 워커 load 실패 또는 타임아웃 시 진행 중인 readAsset s
             if (this.terminated) return;
             this.onmessage?.({ data: { jobId, status: 'reject', data: 'worker core load failed' } });
           });
+          return;
         }
-        return;
+        if (loadMode === 'timeout') {
+          return;
+        }
       }
       queueMicrotask(() => {
         if (this.terminated) return;
@@ -602,7 +616,9 @@ test('unit: 워커 load 실패 또는 타임아웃 시 진행 중인 readAsset s
         reject(new DOMException('Aborted', 'AbortError'));
         return;
       }
+      const keepAlive = setTimeout(() => {}, 5000);
       options.signal?.addEventListener('abort', () => {
+        clearTimeout(keepAlive);
         reject(new DOMException('Aborted', 'AbortError'));
       }, { once: true });
     });
@@ -634,6 +650,114 @@ test('unit: 워커 load 실패 또는 타임아웃 시 진행 중인 readAsset s
     }
     assert.equal(workers.length, 1);
     assert.equal(workers[0].terminated, true);
+
+    signals.clear();
+    workers.length = 0;
+    loadMode = 'resolve';
+    await assert.rejects(
+      () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { startupTimeoutMs: 30 }),
+      /문자 인식 엔진 초기화 시간이 초과되었습니다/,
+    );
+    assert.equal(signals.size, 2);
+    for (const signal of signals.values()) {
+      assert.equal(signal?.aborted, true);
+    }
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.Worker = originalWorker;
+    releaseOcrWorker?.();
+  }
+});
+
+test('unit: 초기화 단계(onProgress, load 직후, loadLanguage, initialize) 외부 취소 시 워커를 정리하고 중단한다', async (t) => {
+  const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
+  const originalFetch = globalThis.fetch;
+  const originalWorker = globalThis.Worker;
+  const fakeImage = { arrayBuffer: async () => new ArrayBuffer(4) };
+  let abortStage = null;
+  let activeController = null;
+  const workers = [];
+
+  globalThis.Worker = class StageAbortWorker {
+    constructor() {
+      this.actions = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage({ jobId, action }) {
+      this.actions.push(action);
+      if (action === 'load' && abortStage === 'after-load') {
+        setTimeout(() => {
+          if (this.terminated) return;
+          this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+          activeController?.abort();
+        }, 5);
+        return;
+      }
+      if (action === 'loadLanguage' && abortStage === 'loadLanguage') {
+        setTimeout(() => activeController?.abort(), 5);
+        return;
+      }
+      if (action === 'initialize' && abortStage === 'initialize') {
+        setTimeout(() => activeController?.abort(), 5);
+        return;
+      }
+      queueMicrotask(() => {
+        if (this.terminated) return;
+        this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+      });
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  globalThis.fetch = () => Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+
+  try {
+    workers.length = 0;
+    abortStage = null;
+    activeController = new AbortController();
+    await assert.rejects(
+      () => recognizePages([fakeImage], 'eng', () => activeController.abort(), { signal: activeController.signal }),
+      (error) => error?.name === 'AbortError' && /중단/.test(error.message),
+    );
+    assert.equal(workers.length, 0);
+
+    workers.length = 0;
+    abortStage = 'after-load';
+    activeController = new AbortController();
+    await assert.rejects(
+      () => recognizePages([fakeImage], 'eng', undefined, { signal: activeController.signal }),
+      (error) => error?.name === 'AbortError' && /중단/.test(error.message),
+    );
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+    assert.deepEqual(workers[0].actions, ['load']);
+
+    workers.length = 0;
+    abortStage = 'loadLanguage';
+    activeController = new AbortController();
+    await assert.rejects(
+      () => recognizePages([fakeImage], 'eng', undefined, { signal: activeController.signal }),
+      (error) => error?.name === 'AbortError' && /중단/.test(error.message),
+    );
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+    assert.deepEqual(workers[0].actions, ['load', 'loadLanguage']);
+
+    workers.length = 0;
+    abortStage = 'initialize';
+    activeController = new AbortController();
+    await assert.rejects(
+      () => recognizePages([fakeImage], 'eng', undefined, { signal: activeController.signal }),
+      (error) => error?.name === 'AbortError' && /중단/.test(error.message),
+    );
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+    assert.deepEqual(workers[0].actions, ['load', 'loadLanguage', 'initialize']);
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.Worker = originalWorker;

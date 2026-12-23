@@ -146,6 +146,12 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       if (signal.aborted) startupController.abort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
+    let startupTimedOut = false;
+    let timeoutSignal;
+    const onStartupTimeout = () => {
+      startupTimedOut = true;
+      startupController.abort();
+    };
     try {
       if (signal?.aborted) throw ocrAbortError();
       function reportStartup({ status, progress }) {
@@ -154,6 +160,10 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       }
       const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
       worker = createOcrWorker();
+      if (startupTimeoutMs && typeof AbortSignal.timeout === 'function') {
+        timeoutSignal = AbortSignal.timeout(startupTimeoutMs);
+        timeoutSignal.addEventListener('abort', onStartupTimeout, { once: true });
+      }
       const [langs] = await Promise.all([
         Promise.all(language.split('+').map(async (code) => ({
           code,
@@ -161,6 +171,7 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
         }))),
         worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, startupController.signal),
       ]);
+      timeoutSignal?.removeEventListener('abort', onStartupTimeout);
       if (signal?.aborted) throw ocrAbortError();
       await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
         langs.map(({ data }) => data.buffer), startupTimeoutMs, signal);
@@ -168,8 +179,12 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
     } catch (error) {
       startupController.abort();
       worker?.terminate();
+      if (startupTimedOut && !signal?.aborted) {
+        throw new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.');
+      }
       throw error;
     } finally {
+      timeoutSignal?.removeEventListener('abort', onStartupTimeout);
       signal?.removeEventListener('abort', onAbort);
     }
   }
