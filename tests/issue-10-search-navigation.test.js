@@ -124,6 +124,7 @@ test('search excerpts open the matched page for new and legacy summaries', { tim
   await legacyCard.waitFor();
 
   await page.getByRole('searchbox').fill('새 요약');
+  await legacyCard.waitFor({ state: 'detached' });
   assert.equal(await modernCard.locator('[data-page]').count(), 0);
   assert.equal(await legacyCard.count(), 0);
 
