@@ -787,6 +787,8 @@ async function loadBackupEntry(docId, signal) {
   return { doc, sources };
 }
 
+const VIEWPORT_ACTIONS = new Set(['zoom-in', 'zoom-out', 'zoom-fit', 'pan-up', 'pan-down', 'pan-left', 'pan-right']);
+
 function clearPendingWorkflow() {
   pendingWorkflowTrigger?.removeAttribute('aria-busy');
   pendingWorkflow = undefined;
@@ -803,11 +805,15 @@ async function runLazyWorkflow(actionName, checkCurrent, loadAndOpen, trigger) {
   pendingWorkflowTrigger = trigger;
   trigger?.setAttribute('aria-busy', 'true');
   try {
-    const open = await loadAndOpen(isCurrent);
+    let open;
+    try {
+      open = await loadAndOpen(isCurrent);
+    } catch (error) {
+      if (isCurrent()) throw error;
+      return;
+    }
     if (!isCurrent()) return;
     if (typeof open === 'function') open();
-  } catch (error) {
-    if (isCurrent()) throw error;
   } finally {
     if (pendingWorkflow === isCurrent) {
       clearPendingWorkflow();
@@ -1171,7 +1177,7 @@ app.addEventListener('click', async (event) => {
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
   if (action !== 'edit') pendingEditor = undefined;
-  if (action !== pendingWorkflowAction) {
+  if (action !== pendingWorkflowAction && !VIEWPORT_ACTIONS.has(action)) {
     clearPendingWorkflow();
   }
   try {

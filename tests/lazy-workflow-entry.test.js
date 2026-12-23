@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { launchChromium } from './launch-chromium.js';
 import { preview } from './test-vite.js';
 
-const ENTRY_CHUNK_MAX_BYTES = 100 * 1024;
+const ENTRY_CHUNK_MAX_BYTES = 80 * 1024;
 
 function injectedConstant(source, name) {
   const match = source.match(new RegExp(`const ${name} = ([^;]+);`));
@@ -58,21 +58,15 @@ test('production build splits lazy workflow chunks under entry size budget and p
     `entry chunk ${entryChunk} is ${entryBytes} bytes, exceeding ${ENTRY_CHUNK_MAX_BYTES}-byte budget`,
   );
 
-  const expectedSplitPrefixes = [
-    'recognition-',
-    'scanner-',
-    'export-',
-    'editor-',
-    'backup-',
-    'detect-',
-    'render-',
-    'mode-change-',
-  ];
-  for (const prefix of expectedSplitPrefixes) {
-    assert.ok(
-      assets.some((file) => file.startsWith(prefix) && file.endsWith('.js')),
-      `expected separate lazy chunk starting with ${prefix}`,
-    );
+  const entrySource = readFileSync(new URL(entryChunk, assetsDir), 'utf8');
+  const lazyChunks = [...new Set(
+    [...entrySource.matchAll(/\bimport\s*\(\s*(['"`])(\.\/[^'"`]+\.js)\1\s*\)/g)]
+      .map((match) => match[2].slice(2)),
+  )];
+  assert.ok(lazyChunks.length > 0, 'entry chunk should dynamically import split workflow chunks');
+  for (const chunk of lazyChunks) {
+    assert.notEqual(chunk, entryChunk, 'lazy workflow chunk should be split out of the entry chunk');
+    assert.ok(assets.includes(chunk), `expected emitted lazy chunk ${chunk} in dist/assets/`);
   }
 
   const swSource = readFileSync(new URL('../dist/sw.js', import.meta.url), 'utf8');
@@ -81,19 +75,18 @@ test('production build splits lazy workflow chunks under entry size budget and p
   const optionalGroups = injectedConstant(swSource, 'OPTIONAL_GROUPS');
   const hashes = injectedConstant(swSource, 'HASHES');
 
-  for (const prefix of expectedSplitPrefixes) {
-    const matched = files.filter((file) => file.startsWith(`assets/${prefix}`) && file.endsWith('.js'));
-    assert.ok(matched.length > 0, `expected core precache FILES to include assets/${prefix}*.js`);
-    for (const file of matched) {
-      assert.match(hashes[file] ?? '', /^[0-9a-f]{64}$/, `${file} should have a SHA-256 hash in dist/sw.js`);
-    }
+  for (const chunk of lazyChunks) {
+    const assetPath = `assets/${chunk}`;
+    assert.ok(files.includes(assetPath), `expected core precache FILES to include ${assetPath}`);
+    assert.match(hashes[assetPath] ?? '', /^[0-9a-f]{64}$/, `${assetPath} should have a SHA-256 hash in dist/sw.js`);
   }
 
+  const coreChunkPaths = new Set([`assets/${entryChunk}`, ...lazyChunks.map((chunk) => `assets/${chunk}`)]);
   for (const group of ['ocr-kor', 'ocr-eng', 'pdf', 'pdf-font', 'pdf-searchable']) {
     assert.ok(Array.isArray(optionalGroups[group]) && optionalGroups[group].length > 0, `OPTIONAL_GROUPS["${group}"] must be non-empty`);
     for (const file of optionalGroups[group]) {
       assert.equal(
-        expectedSplitPrefixes.some((prefix) => file.startsWith(`assets/${prefix}`)) || /^assets\/index-/.test(file),
+        coreChunkPaths.has(file),
         false,
         `OPTIONAL_GROUPS["${group}"] must not include core chunk ${file}`,
       );
@@ -198,8 +191,12 @@ test('lazy workflows defer chunk fetches until triggered, guard duplicate or sta
   const exportResponsePromise = page.waitForResponse(
     (response) => /\/assets\/export-[^/]+\.js$/.test(new URL(response.url()).pathname),
   );
-  await page.getByRole('button', { name: '내보내기' }).click();
+  const exportButton = page.getByRole('button', { name: '내보내기' });
+  await exportButton.click();
   await exportRequestPromise;
+  assert.equal(await exportButton.getAttribute('aria-busy'), 'true');
+  await page.getByRole('button', { name: '확대' }).click();
+  assert.equal(await exportButton.getAttribute('aria-busy'), 'true');
   await page.locator('.back-link').click();
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
   releaseExport();
