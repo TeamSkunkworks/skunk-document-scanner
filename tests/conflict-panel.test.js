@@ -53,6 +53,13 @@ test('conflictPanelMarkup renders default dialog conflict panel markup', () => {
   assert.equal(html.includes('aria-labelledby='), false);
 });
 
+test('conflictPanelMarkup rejects invalid messageAttr names', () => {
+  assert.throws(() => conflictPanelMarkup({ messageAttr: '' }), TypeError);
+  assert.throws(() => conflictPanelMarkup({ messageAttr: 'data-conflict-message><script>' }), TypeError);
+  assert.throws(() => conflictPanelMarkup({ messageAttr: 'Data-Conflict' }), TypeError);
+  assert.throws(() => conflictPanelMarkup({ messageAttr: null }), TypeError);
+});
+
 test('editorMarkup renders editor conflict panel attributes and button classes', () => {
   const html = editorMarkup({
     book: false,
@@ -108,6 +115,12 @@ test('createConflictController manages visibility, payload, focus, and hooks', (
   assert.equal(conflict.current(), null);
   assert.equal(dialog.messageEl.textContent, '');
   assert.deepEqual(events[2], ['clear', false]);
+
+  conflict.show(changedError);
+  conflict.clear();
+  assert.equal(conflict.isOpen(), false);
+  assert.equal(conflict.current(), null);
+  assert.deepEqual(events[4], ['clear', true]);
 });
 
 test('createConflictController hides actions when reload or saveAsNew is absent', () => {
@@ -132,4 +145,16 @@ test('createConflictController hides actions when reload or saveAsNew is absent'
   assert.equal(noPreserveDialog.reapplyButton.hidden, false);
   assert.equal(noPreserveDialog.preserveButton.hidden, true);
   assert.deepEqual(noPreserveDialog.reapplyButton.focusCalls, [{ preventScroll: true }]);
+
+  const noActionsDialog = createFakeDialog();
+  const noActions = createConflictController(noActionsDialog, {
+    reload: null,
+    saveAsNew: null,
+  });
+  noActions.show({ code: 'deleted', message: '다른 탭에서 문서가 삭제됐어요.' });
+  assert.equal(noActionsDialog.reapplyButton.hidden, true);
+  assert.equal(noActionsDialog.preserveButton.hidden, true);
+  assert.deepEqual(noActionsDialog.reapplyButton.focusCalls, []);
+  assert.deepEqual(noActionsDialog.preserveButton.focusCalls, []);
+  assert.deepEqual(noActionsDialog.cancelButton.focusCalls, [{ preventScroll: true }]);
 });

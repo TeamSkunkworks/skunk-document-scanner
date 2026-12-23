@@ -211,6 +211,9 @@ export function conflictPanelMarkup({
   preserveClass = 'button secondary',
   cancelClass = 'button quiet',
 } = {}) {
+  if (typeof messageAttr !== 'string' || !/^[a-z][a-z0-9-]*$/.test(messageAttr)) {
+    throw new TypeError(`Invalid conflict message attribute: ${messageAttr}`);
+  }
   const panelAttrs = [
     `class="${escape(className)}"`,
     'data-conflict-panel',
@@ -236,19 +239,23 @@ export function createConflictController(dialog, {
   reload,
   saveAsNew,
   fallbackMessage = '다른 탭에서 문서가 변경됐어요.',
-  messageSelector = '[data-conflict-message], [data-conflict-text]',
   onShow,
   onClear,
 } = {}) {
   const panel = dialog.querySelector('[data-conflict-panel]');
-  const messageElement = panel.querySelector(messageSelector);
+  const messageElement = panel.querySelector('[data-conflict-message], [data-conflict-text]');
   const reapplyButton = panel.querySelector('[data-conflict-reapply]');
   const preserveButton = panel.querySelector('[data-conflict-preserve]');
   const cancelButton = panel.querySelector('[data-conflict-cancel]');
   let active = null;
 
   function focusAction() {
-    (reapplyButton.hidden ? preserveButton : reapplyButton).focus({ preventScroll: true });
+    const target = !reapplyButton.hidden
+      ? reapplyButton
+      : !preserveButton.hidden
+        ? preserveButton
+        : cancelButton;
+    target.focus({ preventScroll: true });
   }
 
   function show(error, payload = error) {
@@ -269,8 +276,6 @@ export function createConflictController(dialog, {
   }
 
   return {
-    panel,
-    messageElement,
     reapplyButton,
     preserveButton,
     cancelButton,
