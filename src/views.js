@@ -137,11 +137,18 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
 export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const allHits = Array.isArray(doc.matches) ? doc.matches : [];
   const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
-  const extraHits = allHits.length > SEARCH_EXCERPT_LIMIT
-    ? allHits.slice(SEARCH_EXCERPT_LIMIT)
-    : (Array.isArray(allHits.extraHits) ? allHits.extraHits : []);
-  const omitted = Math.max(0, allHits.omittedCount ?? 0, extraHits.length);
   const expanded = expandedIds?.has?.(doc.id) ?? false;
+  const inlineExtraCount = Math.max(0, allHits.length - SEARCH_EXCERPT_LIMIT);
+  let extraHits = null;
+  if (expanded) {
+    if (inlineExtraCount > 0) {
+      extraHits = allHits.slice(SEARCH_EXCERPT_LIMIT);
+    } else {
+      const candidate = allHits.extraHits;
+      extraHits = Array.isArray(candidate) ? candidate : [];
+    }
+  }
+  const omitted = Math.max(0, allHits.omittedCount ?? 0, expanded ? extraHits.length : inlineExtraCount);
   const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
   if (!shownHits.length) return '';
   const toggleText = expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`;

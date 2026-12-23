@@ -49,6 +49,8 @@ let pageBackfillDoc = null;
 let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
+const SEARCH_DEBOUNCE_MS = 150;
+let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
 const legacyLoads = new Map();
 const expandedSearchDocs = new Set();
@@ -166,14 +168,19 @@ function libraryCardStaticKey(doc) {
   ]);
 }
 
+function cancelSearchDebounce() {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+}
+
 function libraryCardHitsKey(doc) {
   const hits = Array.isArray(doc.matches) ? doc.matches : [];
-  return JSON.stringify([
-    expandedSearchDocs.has(doc.id),
-    hits,
-    Array.isArray(hits.extraHits) ? hits.extraHits : [],
-    hits.omittedCount ?? 0,
-  ]);
+  const expanded = expandedSearchDocs.has(doc.id);
+  if (!expanded) return JSON.stringify([false, hits, hits.omittedCount ?? 0]);
+  const extraHits = hits.extraHits;
+  return JSON.stringify([true, hits, Array.isArray(extraHits) ? extraHits : [], hits.omittedCount ?? 0]);
 }
 
 function createLibraryCard(doc, needle) {
@@ -310,6 +317,7 @@ function scheduleLegacyExcerpts(doc) {
 }
 
 function refreshResults() {
+  cancelSearchDebounce();
   const needle = normalize(query.trim());
   const visible = [];
   for (const doc of summaries.values()) {
@@ -366,9 +374,9 @@ function refreshResults() {
     grid.className = 'document-grid';
     container.append(grid);
   }
-  const visibleIds = new Set();
+  const entries = [];
+  const visibleNodes = new Set();
   for (const doc of visible) {
-    visibleIds.add(doc.id);
     const staticKey = libraryCardStaticKey(doc);
     let entry = libraryCards.get(doc.id);
     if (!entry || entry.staticKey !== staticKey) {
@@ -385,10 +393,18 @@ function refreshResults() {
         entry.hitsKey = hitsKey;
       }
     }
-    grid.appendChild(entry.node);
+    entries.push(entry);
+    visibleNodes.add(entry.node);
   }
   for (const child of [...grid.children]) {
-    if (!visibleIds.has(child.dataset.docId)) child.remove();
+    if (!visibleNodes.has(child)) child.remove();
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    const node = entries[index].node;
+    const currentNode = grid.children[index];
+    if (currentNode === node) continue;
+    if (currentNode) grid.insertBefore(node, currentNode);
+    else grid.appendChild(node);
   }
 }
 
@@ -486,6 +502,7 @@ function setRoute(next, replace = false, selectedPageId) {
 }
 
 function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
+  cancelSearchDebounce();
   ++navigation;
   readingPositionPersistSuppressed = !persistReadingPosition;
   const previousDocId = activeDoc?.id;
@@ -510,6 +527,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
 }
 
 async function openDocument(docId, replace = false, page) {
+  cancelSearchDebounce();
   const request = ++navigation;
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = doc
@@ -1150,6 +1168,7 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'clear-search': {
+        cancelSearchDebounce();
         query = '';
         expandedSearchDocs.clear();
         const input = app.querySelector('#document-search');
@@ -1366,7 +1385,15 @@ app.addEventListener('input', (event) => {
   if (event.target.id === 'document-search') {
     query = event.target.value;
     expandedSearchDocs.clear();
-    refreshResults();
+    cancelSearchDebounce();
+    if (!query.trim()) {
+      refreshResults();
+    } else {
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        if (!activeDoc) refreshResults();
+      }, SEARCH_DEBOUNCE_MS);
+    }
     return;
   }
   if (event.target.matches('[data-page-move] input[name="position"]') && event.target.validity.valid) {
@@ -1376,6 +1403,7 @@ app.addEventListener('input', (event) => {
 });
 app.addEventListener('change', (event) => {
   if (event.target.id === 'document-sort') {
+    cancelSearchDebounce();
     sort = event.target.value;
     refreshResults();
   }
