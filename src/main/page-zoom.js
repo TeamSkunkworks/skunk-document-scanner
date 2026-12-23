@@ -73,7 +73,6 @@ export function createPageZoomController({ app, getCurrentPage }) {
 
   return {
     applyPageZoom,
-    setPageZoom: (scale) => controller.setScale(scale),
     panPageZoom: (dx, dy) => controller.panBy(dx, dy),
     zoomIn: () => controller.stepZoom(1),
     zoomOut: () => controller.stepZoom(-1),

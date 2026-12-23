@@ -23,11 +23,3 @@ export function resolveExportBasename(customName, extension = '') {
   }
   return safeName(base);
 }
-
-export function resolveExportFilename(generatedFilename, customName = '') {
-  const trimmed = String(customName ?? '').trim();
-  if (!trimmed) return generatedFilename;
-  const dotIndex = generatedFilename.lastIndexOf('.');
-  const extension = dotIndex >= 0 ? generatedFilename.slice(dotIndex) : '';
-  return `${resolveExportBasename(customName, extension)}${extension}`;
-}

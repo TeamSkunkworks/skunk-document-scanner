@@ -302,7 +302,7 @@ test('E2E: incomplete waiting worker is not shown as ready to apply and applies 
   assert.equal(await page.evaluate(() => window.__skipWaitingCalls), 0);
 
   await Promise.all([
-    page.waitForNavigation(),
+    page.waitForEvent('load'),
     page.getByRole('button', { name: '새 버전 적용하기' }).click(),
   ]);
 });

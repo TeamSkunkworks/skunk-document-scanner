@@ -27,7 +27,7 @@ export function eraseCoordsValid(eraseXInput, eraseYInput) {
   return erasePercent(eraseXInput) != null && erasePercent(eraseYInput) != null;
 }
 
-export function coordLabel(input) {
+function coordLabel(input) {
   const percent = erasePercent(input);
   if (percent != null) return `${percent}%`;
   if (input.value.trim() === '') return '비어 있음';

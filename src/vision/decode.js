@@ -315,7 +315,7 @@ export function imageCanvas(source, maxSide = 2048) {
   return canvas;
 }
 
-export const THUMBNAIL_MAX_SIDE = 320;
+const THUMBNAIL_MAX_SIDE = 320;
 
 export function canvasBlob(canvas, quality = 0.92) {
   return new Promise((resolve, reject) => {
@@ -326,7 +326,7 @@ export function canvasBlob(canvas, quality = 0.92) {
   });
 }
 
-export function thumbnailCanvas(source, maxSide = THUMBNAIL_MAX_SIDE) {
+function thumbnailCanvas(source, maxSide = THUMBNAIL_MAX_SIDE) {
   const [width, height] = dimensions(source);
   if (!(width > 0 && height > 0)) throw new Error('이미지가 아직 준비되지 않았습니다.');
   const canvas = makeCanvas(...fit(width, height, clamp(maxSide, 1, MAX_SOURCE_SIDE)));

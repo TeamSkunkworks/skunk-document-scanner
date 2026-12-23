@@ -108,7 +108,7 @@ export function quarterTurns(value) {
   return value === 1 || value === 2 || value === 3 ? value : 0;
 }
 
-export function rotateImageData(source, turns) {
+function rotateImageData(source, turns) {
   if (!turns) return source;
   const [output, start, dx, dy] = rotatedRaster(source.width, source.height, turns);
   const inputPixels = new Uint32Array(source.data.buffer, source.data.byteOffset, source.width * source.height);
