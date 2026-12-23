@@ -77,8 +77,18 @@ export function openBackupDialog({ heading, description, createBackup }) {
     status.textContent = '이 기기에서 백업 파일을 만드는 중…';
     progress.textContent = '';
     try {
-      const result = await createBackup(({ completed, total }) => {
-        if (dialog.open) progress.textContent = `${completed}/${total}개 파일`;
+      const result = await createBackup(({ completed, total, completedDocuments, totalDocuments }) => {
+        if (!dialog.open) return;
+        if (Number.isInteger(total) && total > 0) {
+          progress.textContent = `${completed}/${total}개 파일`;
+        } else if (Number.isInteger(totalDocuments) && totalDocuments > 0) {
+          const safeCompletedDocuments = Number.isInteger(completedDocuments)
+            ? Math.min(Math.max(completedDocuments, 0), totalDocuments)
+            : 0;
+          progress.textContent = `문서 ${safeCompletedDocuments}/${totalDocuments}개 · ${completed}개 파일`;
+        } else {
+          progress.textContent = `${completed}개 파일 처리 중`;
+        }
       }, { signal: controller.signal });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
