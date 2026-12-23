@@ -256,6 +256,7 @@ test('library search folds OCR whitespace without changing title matches or page
   await emptyCard.waitFor();
 
   await page.getByRole('searchbox').fill('제목 문서');
+  await emptyCard.waitFor({ state: 'detached' });
   await modernCard.waitFor();
   await legacyCard.waitFor();
   assert.equal(await modernCard.locator('[data-page]').count(), 0);

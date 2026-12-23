@@ -134,14 +134,37 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
     <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
+function eagerExtraHitsCount(allHits) {
+  const descriptor = Object.getOwnPropertyDescriptor(allHits, 'extraHits');
+  return descriptor && !descriptor.get && Array.isArray(descriptor.value) ? descriptor.value.length : 0;
+}
+
+function resolvedExtraHits(allHits) {
+  if (allHits.length > SEARCH_EXCERPT_LIMIT) return allHits.slice(SEARCH_EXCERPT_LIMIT);
+  const candidate = allHits.extraHits;
+  return Array.isArray(candidate) ? candidate : [];
+}
+
+export function searchHitsKey(doc, expandedIds = new Set()) {
+  const hits = Array.isArray(doc.matches) ? doc.matches : [];
+  const expanded = expandedIds?.has?.(doc.id) ?? false;
+  if (!expanded) {
+    return JSON.stringify([false, hits, hits.omittedCount ?? 0, eagerExtraHitsCount(hits)]);
+  }
+  return JSON.stringify([true, hits, resolvedExtraHits(hits), hits.omittedCount ?? 0]);
+}
+
 export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const allHits = Array.isArray(doc.matches) ? doc.matches : [];
   const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
-  const extraHits = allHits.length > SEARCH_EXCERPT_LIMIT
-    ? allHits.slice(SEARCH_EXCERPT_LIMIT)
-    : (Array.isArray(allHits.extraHits) ? allHits.extraHits : []);
-  const omitted = Math.max(0, allHits.omittedCount ?? 0, extraHits.length);
   const expanded = expandedIds?.has?.(doc.id) ?? false;
+  const inlineExtraCount = Math.max(0, allHits.length - SEARCH_EXCERPT_LIMIT);
+  const extraHits = expanded ? resolvedExtraHits(allHits) : null;
+  const omitted = Math.max(
+    0,
+    allHits.omittedCount ?? 0,
+    expanded ? extraHits.length : Math.max(inlineExtraCount, eagerExtraHitsCount(allHits)),
+  );
   const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
   if (!shownHits.length) return '';
   const toggleText = expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`;
