@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PDFDocument, PDFFont } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFPage } from 'pdf-lib';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { resolve as resolveAsset } from './partial-export-asset-loader.js';
 
@@ -42,14 +42,21 @@ function makePage(id, lines) {
 }
 
 test('makePdf measures each run once at size 1 and preserves extracted text and textReport across primary, symbol, and unsupported lines', async (t) => {
-  const calls = [];
+  const widthCalls = [];
+  const drawCalls = [];
   const originalWidthOfTextAtSize = PDFFont.prototype.widthOfTextAtSize;
+  const originalDrawText = PDFPage.prototype.drawText;
   PDFFont.prototype.widthOfTextAtSize = function wrappedWidthOfTextAtSize(text, size) {
-    calls.push({ text, size });
+    widthCalls.push({ font: this, text, size });
     return originalWidthOfTextAtSize.call(this, text, size);
+  };
+  PDFPage.prototype.drawText = function wrappedDrawText(text, options) {
+    drawCalls.push({ font: options?.font, text });
+    return originalDrawText.call(this, text, options);
   };
   t.after(() => {
     PDFFont.prototype.widthOfTextAtSize = originalWidthOfTextAtSize;
+    PDFPage.prototype.drawText = originalDrawText;
   });
 
   const primaryLine = '한글 English 2026';
@@ -70,19 +77,14 @@ test('makePdf measures each run once at size 1 and preserves extracted text and 
 
   const { blob, textReport } = await makePdf(doc, true);
 
-  assert.ok(calls.length > 0);
-  assert.ok(calls.every((call) => call.size === 1));
-  assert.equal(calls.filter((call) => call.text === primaryLine).length, 1);
-
-  const countsByRun = new Map();
-  for (const call of calls) {
-    countsByRun.set(call.text, (countsByRun.get(call.text) ?? 0) + 1);
-  }
-  assert.equal(countsByRun.get(primaryLine), 1);
-  assert.equal(countsByRun.get('α'), 2);
-  assert.equal(countsByRun.get('β'), 1);
-  assert.equal(countsByRun.get('시작 '), 1);
-  assert.equal(countsByRun.get(' 끝'), 1);
+  assert.ok(widthCalls.length > 0);
+  assert.ok(widthCalls.every((call) => call.size === 1));
+  assert.deepEqual(
+    widthCalls.map(({ font, text }) => ({ font, text })),
+    drawCalls,
+  );
+  assert.equal(widthCalls.filter((call) => call.text === primaryLine).length, 1);
+  assert.equal(new Set(widthCalls.map((call) => call.font)).size, 2);
 
   assert.equal(textReport.hasSearchableText, true);
   assert.equal(textReport.imageOnly, false);
