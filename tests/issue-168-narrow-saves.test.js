@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
-import { ocrMatches, openLibrary, searchExcerpts } from '../src/store.js';
+import { LibraryConflictError, ocrMatches, openLibrary, searchExcerpts } from '../src/store.js';
 
 function createIndexedDbMock() {
   const stores = new Map([
@@ -530,6 +530,124 @@ test('narrow saves keep inline, hybrid, and legacy layouts readable', async (t) 
   assert.equal(documents.get(orderKey('legacy-doc', 0)).page.id, 'page-3');
   assert.equal(documents.get(orderKey('legacy-doc', 1)).page.id, 'page-1');
   assert.equal(documents.get(orderKey('legacy-doc', 2)).page.id, 'page-2');
+});
+
+test('updatePageTexts and reorderPages reject with deleted conflict when summary is missing', async (t) => {
+  const { stores } = installMock(t);
+  const library = await openLibrary();
+  const pages = Array.from({ length: 3 }, (_, index) => makePage(index + 1, `검색어-${index + 1}`));
+  const doc = await createIncrementalDoc(library, 'deleted-summary-doc', '삭제 충돌 문서', pages);
+  const docsBefore = recordSnapshot(stores, () => true);
+
+  stores.get('summaries').delete('deleted-summary-doc');
+
+  const editedPage = { ...doc.pages[0], ocr: { text: '수정 시도', lines: [], edited: true } };
+  const reorderedIds = ['page-2', 'page-1', 'page-3'];
+  const isDeletedConflict = (error) => error instanceof LibraryConflictError && error.code === 'deleted';
+
+  await assert.rejects(() => library.updatePageTexts(doc, [editedPage], 2000), isDeletedConflict);
+  await assert.rejects(() => library.reorderPages(doc, reorderedIds, 2100), isDeletedConflict);
+
+  const withoutRevision = { ...doc, revision: undefined };
+  await assert.rejects(() => library.updatePageTexts(withoutRevision, [editedPage], 2200), isDeletedConflict);
+  await assert.rejects(() => library.reorderPages(withoutRevision, reorderedIds, 2300), isDeletedConflict);
+
+  assert.deepEqual(recordSnapshot(stores, () => true), docsBefore);
+  assert.equal(stores.get('summaries').has('deleted-summary-doc'), false);
+});
+
+test('updatePageTexts and reorderPages reject layout mismatch and roll back writes', async (t) => {
+  const { stores } = installMock(t);
+  const library = await openLibrary();
+  const pages = Array.from({ length: 4 }, (_, index) => makePage(index + 1, `페이지-${index + 1}`));
+  const doc = await createIncrementalDoc(library, 'corrupt-layout-doc', '손상 레이아웃 문서', pages);
+
+  const tailRecord = stores.get('documents').get('corrupt-layout-doc\0tail');
+  tailRecord.count = 2;
+  const docsBefore = recordSnapshot(stores, () => true);
+  const summaryBefore = structuredClone(stores.get('summaries').get('corrupt-layout-doc'));
+
+  const editedPage = { ...doc.pages[0], ocr: { text: '교정 시도', lines: [], edited: true } };
+  await assert.rejects(
+    () => library.updatePageTexts(doc, [editedPage], 3000),
+    /문서 형식을 확인할 수 없어요/,
+  );
+  await assert.rejects(
+    () => library.reorderPages(doc, ['page-2', 'page-1', 'page-3', 'page-4'], 3100),
+    /문서 형식을 확인할 수 없어요/,
+  );
+
+  assert.deepEqual(recordSnapshot(stores, () => true), docsBefore);
+  assert.deepEqual(stores.get('summaries').get('corrupt-layout-doc'), summaryBefore);
+});
+
+test('dual document read failures abort the transaction only once', async (t) => {
+  const previousIndexedDb = globalThis.indexedDB;
+  t.after(() => {
+    globalThis.indexedDB = previousIndexedDb;
+  });
+
+  const firstError = new Error('main read failed');
+  const secondError = new Error('tail read failed');
+  let abortCalls = 0;
+
+  const db = {
+    version: 3,
+    onversionchange: null,
+    close() {},
+    transaction() {
+      let aborted = false;
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onabort: null,
+        abort() {
+          abortCalls += 1;
+          if (aborted) {
+            const invalidState = new Error('transaction already aborted');
+            invalidState.name = 'InvalidStateError';
+            throw invalidState;
+          }
+          aborted = true;
+          queueMicrotask(() => tx.onabort?.());
+        },
+        objectStore(name) {
+          return {
+            get(key) {
+              const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+              queueMicrotask(() => {
+                if (name === 'summaries') {
+                  req.result = { id: key, title: '오류 문서', revision: 1, pageCount: 1, ocrPages: [] };
+                  req.onsuccess?.();
+                  return;
+                }
+                req.error = key.includes('\0tail') ? secondError : firstError;
+                req.onerror?.();
+              });
+              return req;
+            },
+          };
+        },
+      };
+      return tx;
+    },
+  };
+
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: db, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+
+  const library = await openLibrary();
+  const doc = { id: 'err-doc', title: '오류 문서', revision: 1, pages: [makePage(1)] };
+  await assert.rejects(
+    () => library.updatePageTexts(doc, [{ ...doc.pages[0], ocr: { text: '수정', lines: [], edited: true } }], 4000),
+    (error) => error === firstError,
+  );
+  assert.equal(abortCalls, 1);
 });
 
 test('app rename, one-page text save, and reorder rewrite only touched records', { timeout: 60_000 }, async (t) => {

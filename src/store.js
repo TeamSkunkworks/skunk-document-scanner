@@ -324,30 +324,37 @@ function readMainAndTail(docs, docId, onReady, onError) {
   let mainRecord;
   let tailRecord;
   let remaining = 2;
+  let failed = false;
+  const reportError = (error) => {
+    if (failed) return;
+    failed = true;
+    onError(error);
+  };
   const finishRead = () => {
+    if (failed) return;
     remaining -= 1;
     if (remaining !== 0) return;
     try {
       onReady(mainRecord, tailRecord);
     } catch (error) {
-      onError(error);
+      reportError(error);
     }
   };
   const mainReq = docs.get(docId);
-  mainReq.onerror = () => onError(mainReq.error);
+  mainReq.onerror = () => reportError(mainReq.error);
   mainReq.onsuccess = () => {
     mainRecord = mainReq.result;
     finishRead();
   };
   const tailReq = docs.get(tailKey(docId));
-  tailReq.onerror = () => onError(tailReq.error);
+  tailReq.onerror = () => reportError(tailReq.error);
   tailReq.onsuccess = () => {
     tailRecord = tailReq.result;
     finishRead();
   };
 }
 
-function assertStoredPageLayout(doc, current, mainRecord, tailRecord) {
+function readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord) {
   if (!current) {
     throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
   }
@@ -451,9 +458,14 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       ensureOpen();
       const tx = db.transaction(stores, 'readwrite');
       let failure;
+      let failed = false;
       const fail = (error) => {
+        if (failed) return;
+        failed = true;
         failure = error;
-        tx.abort();
+        try {
+          tx.abort();
+        } catch {}
       };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
@@ -659,7 +671,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       await write(['documents', 'summaries'], doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
         readMainAndTail(docs, doc.id, (mainRecord, tailRecord) => {
-          const { layout, prefixLength } = assertStoredPageLayout(doc, current, mainRecord, tailRecord);
+          const { layout, prefixLength } = readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord);
           let nextInline = null;
           for (const page of updatedById.values()) {
             const index = indexById.get(page.id);
@@ -703,7 +715,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       await write(['documents', 'summaries'], doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
         readMainAndTail(docs, doc.id, (mainRecord, tailRecord) => {
-          const { layout, prefixLength } = assertStoredPageLayout(doc, current, mainRecord, tailRecord);
+          const { layout, prefixLength } = readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord);
           const oldOrderIds = doc.pages.slice(prefixLength).map((page) => page.id);
           const newInlineIds = pageIds.slice(0, layout.inlineIds.length);
           const newLegacyIds = pageIds.slice(layout.inlineIds.length, prefixLength);
