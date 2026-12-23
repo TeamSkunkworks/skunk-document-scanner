@@ -45,9 +45,13 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
-  if (settings.mode === 'book' && settings.erasures.length) {
+  const isBook = () => settings.mode === 'book';
+  let autoSplit;
+  const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
+  const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
+  if (isBook() && settings.erasures.length) {
     try {
-      settings.erasures = rebindSpreadErasures(pixels, settings);
+      settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
     } catch {
     }
   }
@@ -56,7 +60,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const hasChanges = () => canonicalSettingsKey(settings) !== initial;
   const book = settings.mode === 'book';
   const originalMode = settings.mode;
-  const isBook = () => settings.mode === 'book';
   const modeChanged = () => settings.mode !== originalMode;
   const initialSide = book ? normalizeSide(side) : 0;
   let activeSide = initialSide;
@@ -71,7 +74,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let confirmingDiscard = false;
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
-  let autoSplit;
   const bookKeys = ['split', 'spreadTurns', 'straighten'];
   let bookDraft;
   const renderCache = createRenderCache();
@@ -161,8 +163,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     onCropPinchStart: () => handleDragController?.cancelActiveDrag(),
   });
 
-  const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
-  const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
   const renderEditedPages = (maxSide, onlySide) => renderPages(pixels, effectiveSettings(), maxSide, { onlySide, cache: renderCache });
   let legacyChecked = false;
   function upgradeLegacyErasures() {
@@ -266,7 +266,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           settings.spreadTurns ??= 0;
           settings.straighten ??= true;
         }
-        settings.erasures = rebindSpreadErasures(pixels, settings);
+        if (settings.erasures.length) {
+          settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
+        }
         straightenInput.checked = Boolean(settings.straighten);
       } else {
         for (const key of bookKeys) {
@@ -557,7 +559,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
           settings.split = null;
           autoSplit = undefined;
-          settings.erasures = rebindSpreadErasures(pixels, settings);
+          if (settings.erasures.length) {
+            settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
+          }
           applied = true;
         } catch (error) {
           restoreSettingsSnapshot(settingsSnapshot);
