@@ -1,5 +1,5 @@
 import { safeName } from './filename.js';
-import { isSafeId } from './store.js';
+import { isSafeId } from './ids.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
 export const BACKUP_VERSION = 1;

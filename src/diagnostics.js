@@ -4,7 +4,7 @@ import { dialogHeader, openDialog } from './ui.js';
 const recentFailures = [];
 let deploymentRevision = 'unknown';
 
-export const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
+const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
 const storageWriteSteps = new Set(['save', 'append', 'rename', 'update-texts', 'reorder', 'restore']);
 const backupCodes = new Set(['corrupt', 'unsupported-version', 'too-large', 'quota', 'connection', 'unknown']);
 const backupSteps = new Set(['create', 'restore']);
@@ -51,6 +51,10 @@ const operationGuidance = {
   backup: '백업 파일을 확인한 뒤 다시 시도해 주세요.',
 };
 const maxRecords = 12;
+
+export function isOfflineCode(code) {
+  return offlineCodes.has(code);
+}
 
 export function validRevision(revision) {
   return typeof revision === 'string' && revision.length === 16 && /^[a-f0-9]+$/i.test(revision) ? revision.toLowerCase() : undefined;

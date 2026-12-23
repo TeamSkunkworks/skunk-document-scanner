@@ -1,4 +1,4 @@
-import { offlineCodes, recordOfflineFailure, setDiagnosticRevision, validRevision } from '../diagnostics.js';
+import { isOfflineCode, recordOfflineFailure, setDiagnosticRevision, validRevision } from '../diagnostics.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
 import { storagePanel } from '../views.js';
 
@@ -80,7 +80,7 @@ export function createStorageUI({ app, getNavigation }) {
         finish({
           complete: data?.[statusKey] === true,
           revision: validRevision(data?.revision),
-          code: offlineCodes.has(data?.code) ? data.code : undefined,
+          code: isOfflineCode(data?.code) ? data.code : undefined,
         });
       };
       try {
@@ -391,7 +391,7 @@ export function createStorageUI({ app, getNavigation }) {
         || !event.isTrusted || event.origin !== scriptUrl.origin
         || event.source !== attempt.worker || event.source.scriptURL !== scriptUrl.href) return;
       const { data } = event;
-      if (data?.type !== 'skunk:install-failed' || !offlineCodes.has(data.code)) return;
+      if (data?.type !== 'skunk:install-failed' || !isOfflineCode(data.code)) return;
       const revision = validRevision(data.revision);
       if (!revision) return;
       attempt.reported = true;
