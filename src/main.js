@@ -418,10 +418,19 @@ function ensurePageRowVisible(row) {
   if (!list) return;
   const listRect = list.getBoundingClientRect();
   const rowRect = row.getBoundingClientRect();
-  if (rowRect.right > listRect.right) list.scrollLeft += rowRect.right - listRect.right;
-  else if (rowRect.left < listRect.left) list.scrollLeft -= listRect.left - rowRect.left;
-  if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
-  else if (rowRect.top < listRect.top) list.scrollTop -= listRect.top - rowRect.top;
+  const style = getComputedStyle(list);
+  const padLeft = parseFloat(style.scrollPaddingLeft) || parseFloat(style.paddingLeft) || 0;
+  const padRight = parseFloat(style.scrollPaddingRight) || parseFloat(style.paddingRight) || 0;
+  const padTop = parseFloat(style.scrollPaddingTop) || parseFloat(style.paddingTop) || 0;
+  const padBottom = parseFloat(style.scrollPaddingBottom) || parseFloat(style.paddingBottom) || 0;
+  const innerLeft = listRect.left + list.clientLeft + padLeft;
+  const innerRight = listRect.left + list.clientLeft + list.clientWidth - padRight;
+  const innerTop = listRect.top + list.clientTop + padTop;
+  const innerBottom = listRect.top + list.clientTop + list.clientHeight - padBottom;
+  if (rowRect.right > innerRight) list.scrollLeft += rowRect.right - innerRight;
+  else if (rowRect.left < innerLeft) list.scrollLeft -= innerLeft - rowRect.left;
+  if (rowRect.bottom > innerBottom) list.scrollTop += rowRect.bottom - innerBottom;
+  else if (rowRect.top < innerTop) list.scrollTop -= innerTop - rowRect.top;
 }
 
 function focusPageRow() {

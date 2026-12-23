@@ -310,7 +310,8 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .document-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 232px); align-items: start; gap: 14px; }
 .page-view, .page-stack { min-width: 0; background: var(--white); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .page-view > .empty-state { border: 0; }
-.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; overflow: hidden; background: var(--preview-bg); touch-action: pan-y; }
+.page-preview { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 290px; height: min(57dvh, 600px); padding: 17px; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; overflow: hidden; background: var(--preview-bg); touch-action: pan-y; }
+.page-preview:focus-visible { outline-offset: -3px; }
 .page-preview.zoomed { cursor: grab; touch-action: none; }
 .page-preview.dragging { cursor: grabbing; }
 .page-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 3px 15px #192e2338; }
@@ -327,7 +328,7 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .page-toolbar .icon-button { width: 38px; min-width: 38px; }
 .stack-title { padding: 14px 13px 8px; }
 .stack-title h2 { font-size: 15px; }
-.page-list { max-height: min(54dvh, 540px); overflow: auto; display: grid; gap: 4px; padding: 0 8px; }
+.page-list { max-height: min(54dvh, 540px); overflow: auto; display: grid; gap: 4px; padding: 6px 8px; scroll-padding-block: 6px; }
 .page-row { display: flex; align-items: center; gap: 9px; padding: 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
 .page-row:hover { background: var(--soft); }
 .page-row[aria-current] { background: var(--mint); border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
@@ -530,6 +531,7 @@ dialog::backdrop { background: var(--backdrop); }
 @media (forced-colors: active) {
   :focus-visible, .erase-target:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .page-row[aria-current] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  .page-row[aria-current]:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: Highlight; background: Highlight; color: HighlightText; }
   .export-mode-option:has(input:checked), .export-page-chip:has(input:checked) { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .corner-picker .button[aria-pressed="true"] { border-color: Highlight; background: Highlight; color: HighlightText; }
@@ -594,7 +596,7 @@ dialog::backdrop { background: var(--backdrop); }
   .document-header .icon-button { min-width: 33px; padding: 5px; }
   .title-row h1 { font-size: clamp(20px, 6.5vw, 33px); }
   .page-preview { height: min(49dvh, 455px); min-height: 236px; }
-  .page-list { display: flex; max-height: none; padding: 2px 10px 6px; }
+  .page-list { display: flex; max-height: none; padding: 6px 10px; scroll-padding-inline: 10px; }
   .page-row { min-width: 92px; }
   .page-name small, .page-row > .icon { display: none; }
   .stack-buttons { display: flex; flex-wrap: wrap; }
