@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { firefox, webkit } from 'playwright-core';
+import { dismissBeforeUnload } from './beforeunload-helper.js';
 import { startSubpathApp } from './subpath-server.js';
 
 const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -108,7 +109,26 @@ async function runCompat(t, engineName, engine) {
   };
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   const dialog = page.getByRole('dialog');
+  await page.evaluate(() => {
+    const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+    window.__finishBlob = null;
+    window.__blobStarted = false;
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...rest) {
+      if (!window.__blobStarted) {
+        window.__blobStarted = true;
+        window.__finishBlob = () => {
+          HTMLCanvasElement.prototype.toBlob = originalToBlob;
+          originalToBlob.call(this, callback, ...rest);
+        };
+        return;
+      }
+      return originalToBlob.call(this, callback, ...rest);
+    };
+  });
   await dialog.locator('input[type=file]').setInputFiles(photo);
+  await page.waitForFunction(() => window.__blobStarted === true);
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
+  await page.evaluate(() => { window.__finishBlob?.(); });
   try {
     await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor({ timeout: 30_000 });
   } catch (error) {
@@ -119,6 +139,29 @@ async function runCompat(t, engineName, engine) {
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'compat' }).waitFor();
   assert.equal(await page.locator('.page-row').count(), 1);
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  const ocrDialog = page.getByRole('dialog');
+  const ocrText = ocrDialog.getByLabel('현재 페이지 텍스트');
+  await ocrText.waitFor();
+  await ocrText.click();
+  await ocrText.fill('저장하지 않은 교정');
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
+  assert.equal(await ocrText.inputValue(), '저장하지 않은 교정');
+  await ocrDialog.getByRole('button', { name: '수정 취소' }).click();
+  await ocrDialog.getByRole('button', { name: '닫기' }).click();
+  await ocrDialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const editorDialog = page.getByRole('dialog');
+  const color = editorDialog.getByLabel('색상');
+  await color.waitFor();
+  await color.selectOption('gray');
+  await dismissBeforeUnload(page, () => page.close({ runBeforeUnload: true }));
+  assert.equal(await color.inputValue(), 'gray');
+  await editorDialog.getByRole('button', { name: '닫기' }).click();
+  await editorDialog.getByRole('button', { name: '변경 버리기' }).click();
+  await editorDialog.waitFor({ state: 'hidden' });
 
   await page.reload();
   await page.getByRole('heading', { name: 'compat' }).waitFor();
