@@ -96,6 +96,7 @@ function createOcrWorker() {
 
 const OCR_IDLE_MS = 30_000;
 const OCR_PAGE_TIMEOUT_MS = 60_000;
+const OCR_DOWNLOAD_TIMEOUT_MS = 180_000;
 let cachedOcrEngine = null;
 
 export function releaseOcrWorker() {
@@ -116,6 +117,7 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
   const signal = options.signal;
   const pageTimeoutMs = options.pageTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
   const startupTimeoutMs = options.startupTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
+  const downloadTimeoutMs = options.downloadTimeoutMs ?? options.startupTimeoutMs ?? OCR_DOWNLOAD_TIMEOUT_MS;
   if (signal?.aborted) throw ocrAbortError();
   if (images.length === 0) {
     onProgress?.(1);
@@ -146,12 +148,8 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       if (signal.aborted) startupController.abort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
-    let startupTimedOut = false;
-    let timeoutSignal;
-    const onStartupTimeout = () => {
-      startupTimedOut = true;
-      startupController.abort();
-    };
+    let downloadTimedOut = false;
+    let downloadTimer;
     try {
       if (signal?.aborted) throw ocrAbortError();
       function reportStartup({ status, progress }) {
@@ -160,9 +158,12 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
       }
       const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
       worker = createOcrWorker();
-      if (startupTimeoutMs && typeof AbortSignal.timeout === 'function') {
-        timeoutSignal = AbortSignal.timeout(startupTimeoutMs);
-        timeoutSignal.addEventListener('abort', onStartupTimeout, { once: true });
+      if (downloadTimeoutMs > 0) {
+        downloadTimer = setTimeout(() => {
+          downloadTimedOut = true;
+          startupController.abort();
+        }, downloadTimeoutMs);
+        downloadTimer.unref?.();
       }
       const [langs] = await Promise.all([
         Promise.all(language.split('+').map(async (code) => ({
@@ -171,20 +172,21 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
         }))),
         worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, startupController.signal),
       ]);
-      timeoutSignal?.removeEventListener('abort', onStartupTimeout);
+      clearTimeout(downloadTimer);
       if (signal?.aborted) throw ocrAbortError();
       await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
         langs.map(({ data }) => data.buffer), startupTimeoutMs, signal);
       await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], startupTimeoutMs, signal);
     } catch (error) {
+      clearTimeout(downloadTimer);
       startupController.abort();
       worker?.terminate();
-      if (startupTimedOut && !signal?.aborted) {
-        throw new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.');
+      if (downloadTimedOut && !signal?.aborted) {
+        throw new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 네트워크 연결과 모델 다운로드를 확인한 뒤 다시 시도해 주세요.');
       }
       throw error;
     } finally {
-      timeoutSignal?.removeEventListener('abort', onStartupTimeout);
+      clearTimeout(downloadTimer);
       signal?.removeEventListener('abort', onAbort);
     }
   }

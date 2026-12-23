@@ -544,11 +544,18 @@ test('unit: 모델 다운로드와 워커 코어 로드가 서로의 완료를 �
     }
   };
 
-  globalThis.fetch = () => {
+  globalThis.fetch = (url, options = {}) => {
     fetchCalls += 1;
     fetchStartedBeforeLoadResolved = !loadResolved;
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      if (options.signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+      options.signal?.addEventListener('abort', onAbort, { once: true });
       pendingResolvers.push(() => {
+        options.signal?.removeEventListener('abort', onAbort);
         fetchResolved = true;
         resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
       });
@@ -600,7 +607,8 @@ test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임�
       }
       queueMicrotask(() => {
         if (this.terminated) return;
-        this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+        const data = action === 'recognize' ? { text: 'slow-download-ok', blocks: [] } : {};
+        this.onmessage?.({ data: { jobId, status: 'resolve', data } });
       });
     }
     terminate() {
@@ -656,7 +664,7 @@ test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임�
     loadMode = 'resolve';
     await assert.rejects(
       () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { startupTimeoutMs: 30 }),
-      /문자 인식 엔진 초기화 시간이 초과되었습니다/,
+      /문자 인식 엔진 초기화 시간이 초과되었습니다.*네트워크 연결과 모델 다운로드/,
     );
     assert.equal(signals.size, 2);
     for (const signal of signals.values()) {
@@ -664,6 +672,38 @@ test('unit: 워커 load 실패·타임아웃 또는 모델 다운로드 타임�
     }
     assert.equal(workers.length, 1);
     assert.equal(workers[0].terminated, true);
+
+    signals.clear();
+    workers.length = 0;
+    loadMode = 'resolve';
+    globalThis.fetch = (url, options = {}) => {
+      signals.set(String(url), options.signal);
+      return new Promise((resolve, reject) => {
+        if (options.signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          options.signal?.removeEventListener('abort', onAbort);
+          resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+        }, 45);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    };
+    const slowDownloadResults = await recognizePages(
+      [{ arrayBuffer: async () => new ArrayBuffer(4) }],
+      'kor+eng',
+      undefined,
+      { startupTimeoutMs: 20, downloadTimeoutMs: 300 },
+    );
+    assert.equal(slowDownloadResults.length, 1);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, false);
+    releaseOcrWorker?.();
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.Worker = originalWorker;
