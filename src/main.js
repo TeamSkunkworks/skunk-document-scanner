@@ -5,7 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, pageThumbnail, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -39,6 +39,8 @@ let navigation = 0;
 let pageId;
 let readingPositionPersistSuppressed = false;
 let urls = new Map();
+let previewBlob = null;
+let previewUrl = '';
 const libraryUrls = new Map();
 const libraryCards = new Map();
 let libraryEmptyKey = '';
@@ -84,14 +86,50 @@ function toast(text) {
   }, 3700);
 }
 
-function media(render) {
-  const next = new Map();
-  render((blob) => {
-    if (!next.has(blob)) next.set(blob, urls.get(blob) ?? URL.createObjectURL(blob));
-    return next.get(blob);
+function media(doc, page, renderMarkup) {
+  const nextUrls = new Map();
+  const resolveExisting = (blob) => urls.get(blob) ?? (blob === previewBlob && previewUrl ? previewUrl : undefined);
+  for (const item of doc.pages) {
+    const thumb = pageThumbnail(item);
+    if (thumb && !nextUrls.has(thumb)) nextUrls.set(thumb, resolveExisting(thumb) ?? URL.createObjectURL(thumb));
+  }
+  const nextPreviewBlob = page?.image ?? null;
+  const nextPreviewUrl = nextPreviewBlob
+    ? (nextUrls.get(nextPreviewBlob) ?? resolveExisting(nextPreviewBlob) ?? URL.createObjectURL(nextPreviewBlob))
+    : '';
+  renderMarkup((blob) => {
+    if (!blob) return '';
+    if (blob === nextPreviewBlob) return nextPreviewUrl;
+    if (!nextUrls.has(blob)) nextUrls.set(blob, resolveExisting(blob) ?? URL.createObjectURL(blob));
+    return nextUrls.get(blob);
   });
-  for (const [blob, url] of urls) if (!next.has(blob)) URL.revokeObjectURL(url);
-  urls = next;
+  for (const [blob, url] of urls) {
+    if (!nextUrls.has(blob) && blob !== nextPreviewBlob) URL.revokeObjectURL(url);
+  }
+  if (previewUrl && previewBlob && !urls.has(previewBlob) && !nextUrls.has(previewBlob) && previewBlob !== nextPreviewBlob) {
+    URL.revokeObjectURL(previewUrl);
+  }
+  urls = nextUrls;
+  previewBlob = nextPreviewBlob;
+  previewUrl = nextPreviewUrl;
+}
+
+function setPreviewUrl(blob) {
+  if (!blob) {
+    if (previewUrl && previewBlob && !urls.has(previewBlob)) URL.revokeObjectURL(previewUrl);
+    previewBlob = null;
+    previewUrl = '';
+    return '';
+  }
+  if (blob === previewBlob && previewUrl) return previewUrl;
+  const previousBlob = previewBlob;
+  const previousUrl = previewUrl;
+  previewBlob = blob;
+  previewUrl = urls.get(blob) ?? URL.createObjectURL(blob);
+  if (previousUrl && previousBlob && previousBlob !== previewBlob && !urls.has(previousBlob)) {
+    URL.revokeObjectURL(previousUrl);
+  }
+  return previewUrl;
 }
 
 function libraryImageURL(blob) {
@@ -102,7 +140,10 @@ function libraryImageURL(blob) {
 
 function releaseMediaUrls() {
   for (const url of urls.values()) URL.revokeObjectURL(url);
+  if (previewUrl && previewBlob && !urls.has(previewBlob)) URL.revokeObjectURL(previewUrl);
   urls.clear();
+  previewBlob = null;
+  previewUrl = '';
 }
 
 function pruneLibraryUrls() {
@@ -441,6 +482,74 @@ function focusPageRow() {
   return document.activeElement === row;
 }
 
+function updateActivePageInPlace(doc, page, clickedRow) {
+  if (!doc || !page) return false;
+  const viewport = app.querySelector('[data-page-viewport]');
+  const image = viewport?.querySelector('img');
+  const counter = viewport?.querySelector('.page-counter');
+  const toolbar = app.querySelector('.page-toolbar');
+  const targetRow = clickedRow?.matches?.('.page-row[data-action="page"]') && clickedRow.dataset.id === page.id
+    ? clickedRow
+    : app.querySelector(`.page-row[data-action="page"][data-id="${CSS.escape(page.id)}"]`);
+  if (!viewport || !image || !counter || !toolbar || !targetRow) return false;
+  const index = doc.pages.indexOf(page);
+  if (index < 0) return false;
+  const count = doc.pages.length;
+
+  readingPositionPersistSuppressed = false;
+  pageId = page.id;
+  saveReadingPageId(readingStorage(), doc.id, page.id);
+  setRoute(doc.id, true, page.id);
+
+  image.src = setPreviewUrl(page.image);
+  image.setAttribute('width', String(page.width));
+  image.setAttribute('height', String(page.height));
+  image.alt = `스캔 문서 ${index + 1}페이지`;
+  counter.textContent = `${index + 1} / ${count}`;
+
+  const ocrGroup = toolbar.querySelector('[data-action="ocr"]')?.parentElement;
+  if (ocrGroup) {
+    const existingChip = ocrGroup.querySelector('.ocr-chip');
+    if (page.ocr?.text) {
+      if (!existingChip) {
+        const chip = document.createElement('span');
+        chip.className = 'ocr-chip';
+        chip.textContent = '텍스트 있음';
+        ocrGroup.append(chip);
+      }
+    } else if (existingChip) {
+      existingChip.remove();
+    }
+  }
+
+  const moveBefore = toolbar.querySelector('[data-action="move-before"]');
+  if (moveBefore) moveBefore.disabled = index === 0;
+  const moveAfter = toolbar.querySelector('[data-action="move-after"]');
+  if (moveAfter) moveAfter.disabled = index === count - 1;
+
+  const moveForm = app.querySelector('[data-page-move]');
+  if (moveForm) {
+    const positionInput = moveForm.querySelector('input[name="position"]');
+    if (positionInput) {
+      positionInput.value = '';
+      setFieldError(positionInput, moveForm.querySelector('[data-page-move-error]'), '');
+    }
+    const moveHint = moveForm.querySelector('#page-move-hint');
+    if (moveHint) moveHint.textContent = `현재 ${index + 1}페이지`;
+  }
+
+  pageZoom.resetPinch();
+  pageZoom.applyPageZoom();
+
+  for (const activeRow of app.querySelectorAll('[data-action="page"][aria-current="true"]')) {
+    if (activeRow !== targetRow) activeRow.removeAttribute('aria-current');
+  }
+  targetRow.setAttribute('aria-current', 'true');
+  targetRow.focus({ preventScroll: true });
+  ensurePageRowVisible(targetRow);
+  return true;
+}
+
 function render(focusTarget) {
   pageZoom.resetPinch();
   const active = document.activeElement;
@@ -460,7 +569,7 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    media(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
@@ -1113,6 +1222,8 @@ app.addEventListener('click', async (event) => {
       case 'page': {
         readingPositionPersistSuppressed = false;
         pageId = selected;
+        const nextPage = selectedPage(doc);
+        if (updateActivePageInPlace(doc, nextPage, button)) break;
         const oldList = app.querySelector('.page-list');
         const oldTop = oldList?.scrollTop ?? 0;
         const oldLeft = oldList?.scrollLeft ?? 0;
