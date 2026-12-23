@@ -1,10 +1,10 @@
 import { safeName } from './filename.js';
+import { ZIP_STREAM_CHUNK_BYTES, createZipPassThroughWriter } from './zip-stream.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
 export const BACKUP_VERSION = 1;
 export const MAX_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
 
-const CHUNK_BYTES = 1024 * 1024;
 const MAX_ZIP_ENTRIES = 0xffff;
 const MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024;
 const MANIFEST_NAME = 'manifest.json';
@@ -182,8 +182,8 @@ function formatCrc32(crc) {
 async function blobChecksum(blob) {
   let crc = 0xffffffff;
   let size = 0;
-  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-    const end = Math.min(blob.size, offset + CHUNK_BYTES);
+  for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
+    const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
     const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
     crc = crc32Update(crc, bytes);
     size += bytes.length;
@@ -282,43 +282,6 @@ function prepareCreationDocuments(documents, signal) {
   return prepared;
 }
 
-async function addEntryWithChecksum(archive, entryConstructor, name, blob, signal) {
-  throwIfAborted(signal);
-  const entry = new entryConstructor(name);
-  archive.add(entry);
-  if (blob.size === 0) {
-    entry.push(new Uint8Array(0), true);
-    return { size: 0, crc32: formatCrc32(0xffffffff) };
-  }
-  let crc = 0xffffffff;
-  let size = 0;
-  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-    throwIfAborted(signal);
-    const end = Math.min(blob.size, offset + CHUNK_BYTES);
-    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-    throwIfAborted(signal);
-    crc = crc32Update(crc, bytes);
-    size += bytes.length;
-    entry.push(bytes, end >= blob.size);
-  }
-  return { size, crc32: formatCrc32(crc) };
-}
-
-async function addBytesEntry(archive, entryConstructor, name, bytes, signal) {
-  throwIfAborted(signal);
-  const entry = new entryConstructor(name);
-  archive.add(entry);
-  if (bytes.length === 0) {
-    entry.push(new Uint8Array(0), true);
-    return;
-  }
-  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
-    throwIfAborted(signal);
-    const end = Math.min(bytes.length, offset + CHUNK_BYTES);
-    entry.push(bytes.subarray(offset, end), end >= bytes.length);
-  }
-}
-
 export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress, signal } = {}) {
   throwIfAborted(signal);
   if (!isValidTimestamp(exportedAt)) throw creationError();
@@ -326,27 +289,25 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   const prepared = prepareCreationDocuments(documents, signal);
   const files = prepared.flatMap((doc) => doc.files);
   const total = files.length + 1;
-  const { Zip, ZipPassThrough } = await import('fflate');
-  throwIfAborted(signal);
-  const chunks = [];
-  let zipError;
-  const archive = new Zip((error, data) => {
-    if (error) {
-      zipError = error;
-      return;
-    }
-    if (data) chunks.push(new Blob([data]));
+  const writer = await createZipPassThroughWriter({
+    checkAborted: () => throwIfAborted(signal),
   });
   let completed = 0;
   let actualTotalBytes = 0;
   for (const file of files) {
     throwIfAborted(signal);
-    const checksum = await addEntryWithChecksum(archive, ZipPassThrough, file.name, file.blob, signal);
-    if (zipError) throw zipError;
-    actualTotalBytes += checksum.size;
+    let crc = 0xffffffff;
+    let size = 0;
+    await writer.addBlob(file.name, file.blob, {
+      onChunk(bytes) {
+        crc = crc32Update(crc, bytes);
+        size += bytes.length;
+      },
+    });
+    actualTotalBytes += size;
     if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
-    file.meta.size = checksum.size;
-    file.meta.crc32 = checksum.crc32;
+    file.meta.size = size;
+    file.meta.crc32 = formatCrc32(crc);
     completed += 1;
     onProgress?.({ completed, total });
     if (completed < total) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -361,17 +322,14 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   };
   const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
   if (manifestBytes.length > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError(true);
-  await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes, signal);
-  if (zipError) throw zipError;
-  throwIfAborted(signal);
-  archive.end();
-  if (zipError) throw zipError;
+  writer.addBytes(MANIFEST_NAME, manifestBytes);
+  const blob = writer.finish();
   completed += 1;
   onProgress?.({ completed, total });
   const resolvedFilename = filename ?? (prepared.length === 1
     ? `${safeName(prepared[0].meta.title)}-백업.zip`
     : '스컹크 스캔 전체 백업.zip');
-  return { blob: new Blob(chunks, { type: 'application/zip' }), filename: resolvedFilename };
+  return { blob, filename: resolvedFilename };
 }
 
 async function hasZipEndRecord(blob) {
@@ -435,8 +393,8 @@ async function readZipEntries(blob) {
       unzip.push(new Uint8Array(0), true);
       if (failure) throw failure;
     } else {
-      for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-        const end = Math.min(blob.size, offset + CHUNK_BYTES);
+      for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
+        const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
         unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
         if (failure) throw failure;
       }
