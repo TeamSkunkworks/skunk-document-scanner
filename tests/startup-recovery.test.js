@@ -85,6 +85,13 @@ test('shows JavaScript-disabled guidance instead of permanent loading spinner', 
 
   await page.getByRole('heading', { name: '자바스크립트가 필요해요' }).waitFor();
   assert.equal(await page.locator('.startup-loading').isVisible(), false);
+  const main = page.getByRole('main');
+  assert.equal(await main.count(), 1);
+  assert.equal(await main.getAttribute('role'), null);
+  const alert = main.locator('> [role="alert"]');
+  assert.equal(await alert.count(), 1);
+  assert.equal(await alert.getByRole('heading', { name: '자바스크립트가 필요해요' }).count(), 1);
+  assert.equal(await alert.locator('p').count(), 1);
   const retry = page.getByRole('link', { name: '다시 시도' });
   assert.equal(await retry.isVisible(), true);
   assert.equal(await retry.getAttribute('href'), './');
@@ -101,6 +108,12 @@ test('shows entry failure guidance and recovers on retry when entry module fails
 
   await page.getByRole('heading', { name: '앱을 시작하지 못했어요' }).waitFor();
   assert.equal(await page.locator('.startup-loading').count(), 0);
+  assert.equal(await page.getByRole('main').count(), 1);
+  assert.equal(await page.locator('main.startup').getAttribute('role'), null);
+  const alert = page.locator('main.startup > [role="alert"]');
+  assert.equal(await alert.count(), 1);
+  assert.equal(await alert.getByRole('heading', { name: '앱을 시작하지 못했어요' }).count(), 1);
+  assert.equal(await alert.locator('p').count(), 1);
 
   await page.unroute('**/assets/*.js');
   await page.getByRole('button', { name: '다시 시도' }).click();

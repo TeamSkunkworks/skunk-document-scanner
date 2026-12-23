@@ -22,7 +22,7 @@ export function editorMarkup({ book, settings, side }) {
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
       <div class="editor-display">
-        <div class="segmented edit-tabs" aria-label="편집 화면">
+        <div class="segmented edit-tabs" role="group" aria-label="편집 화면">
           <button type="button" data-tab="crop" aria-pressed="true">테두리</button>
           <button type="button" data-tab="result" aria-pressed="false">미리보기</button>
         </div>

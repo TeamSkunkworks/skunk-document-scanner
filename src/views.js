@@ -38,7 +38,8 @@ export function storagePanel(status, messageText = '', options = {}) {
 }
 
 export function frame(content, atHome) {
-  return `<aside class="desktop-rail">
+  return `<a class="skip-link" href="#workspace">본문으로 건너뛰기</a>
+  <aside class="desktop-rail" aria-label="보관함 도구">
     ${brand}
     <div class="rail-section"><p>작업 공간</p>
       <nav aria-label="작업 공간"><button type="button" data-action="home" class="rail-button${atHome ? ' active' : ''}"${atHome ? ' aria-current="page"' : ''}>${icon('library')}내 보관함</button>
@@ -49,7 +50,7 @@ export function frame(content, atHome) {
       <button type="button" data-action="help" class="rail-button">${icon('info')}사용 방법</button></div>
   </aside>
   <header class="mobile-header">${brand}${local}</header>
-  <main class="workspace" id="workspace">${content}</main>
+  <main class="workspace" id="workspace" tabindex="-1">${content}</main>
   <nav class="mobile-nav" aria-label="빠른 스캔">
     <button type="button" data-action="home"${atHome ? ' aria-current="page"' : ''}>${icon('library')}보관함</button>
     <button type="button" data-action="scan" class="mobile-scan" aria-label="카메라 스캔">${icon('scan')}<span>스캔</span></button>
