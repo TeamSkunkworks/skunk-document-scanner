@@ -5,13 +5,14 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, pageThumbnail, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { createDocumentMediaUrls } from './main/media-urls.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsMarkup } from './views.js';
+import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsMarkup, syncPageOcrChip } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages, thumbnailBlob, thumbnailFromBlob } from './vision.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -38,9 +39,7 @@ let activeDoc = null;
 let navigation = 0;
 let pageId;
 let readingPositionPersistSuppressed = false;
-let urls = new Map();
-let previewBlob = null;
-let previewUrl = '';
+const documentMediaUrls = createDocumentMediaUrls();
 const libraryUrls = new Map();
 const libraryCards = new Map();
 let libraryEmptyKey = '';
@@ -86,64 +85,10 @@ function toast(text) {
   }, 3700);
 }
 
-function media(doc, page, renderMarkup) {
-  const nextUrls = new Map();
-  const resolveExisting = (blob) => urls.get(blob) ?? (blob === previewBlob && previewUrl ? previewUrl : undefined);
-  for (const item of doc.pages) {
-    const thumb = pageThumbnail(item);
-    if (thumb && !nextUrls.has(thumb)) nextUrls.set(thumb, resolveExisting(thumb) ?? URL.createObjectURL(thumb));
-  }
-  const nextPreviewBlob = page?.image ?? null;
-  const nextPreviewUrl = nextPreviewBlob
-    ? (nextUrls.get(nextPreviewBlob) ?? resolveExisting(nextPreviewBlob) ?? URL.createObjectURL(nextPreviewBlob))
-    : '';
-  renderMarkup((blob) => {
-    if (!blob) return '';
-    if (blob === nextPreviewBlob) return nextPreviewUrl;
-    if (!nextUrls.has(blob)) nextUrls.set(blob, resolveExisting(blob) ?? URL.createObjectURL(blob));
-    return nextUrls.get(blob);
-  });
-  for (const [blob, url] of urls) {
-    if (!nextUrls.has(blob) && blob !== nextPreviewBlob) URL.revokeObjectURL(url);
-  }
-  if (previewUrl && previewBlob && !urls.has(previewBlob) && !nextUrls.has(previewBlob) && previewBlob !== nextPreviewBlob) {
-    URL.revokeObjectURL(previewUrl);
-  }
-  urls = nextUrls;
-  previewBlob = nextPreviewBlob;
-  previewUrl = nextPreviewUrl;
-}
-
-function setPreviewUrl(blob) {
-  if (!blob) {
-    if (previewUrl && previewBlob && !urls.has(previewBlob)) URL.revokeObjectURL(previewUrl);
-    previewBlob = null;
-    previewUrl = '';
-    return '';
-  }
-  if (blob === previewBlob && previewUrl) return previewUrl;
-  const previousBlob = previewBlob;
-  const previousUrl = previewUrl;
-  previewBlob = blob;
-  previewUrl = urls.get(blob) ?? URL.createObjectURL(blob);
-  if (previousUrl && previousBlob && previousBlob !== previewBlob && !urls.has(previousBlob)) {
-    URL.revokeObjectURL(previousUrl);
-  }
-  return previewUrl;
-}
-
 function libraryImageURL(blob) {
   if (!blob) return '';
   if (!libraryUrls.has(blob)) libraryUrls.set(blob, URL.createObjectURL(blob));
   return libraryUrls.get(blob);
-}
-
-function releaseMediaUrls() {
-  for (const url of urls.values()) URL.revokeObjectURL(url);
-  if (previewUrl && previewBlob && !urls.has(previewBlob)) URL.revokeObjectURL(previewUrl);
-  urls.clear();
-  previewBlob = null;
-  previewUrl = '';
 }
 
 function pruneLibraryUrls() {
@@ -502,26 +447,13 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   saveReadingPageId(readingStorage(), doc.id, page.id);
   setRoute(doc.id, true, page.id);
 
-  image.src = setPreviewUrl(page.image);
+  image.src = documentMediaUrls.setPreview(page.image);
   image.setAttribute('width', String(page.width));
   image.setAttribute('height', String(page.height));
   image.alt = pageState.previewAlt;
   counter.textContent = pageState.counterText;
 
-  const ocrGroup = toolbar.querySelector('[data-action="ocr"]')?.parentElement;
-  if (ocrGroup) {
-    const existingChip = ocrGroup.querySelector('.ocr-chip');
-    if (pageState.hasOcrText) {
-      if (!existingChip) {
-        const chip = document.createElement('span');
-        chip.className = 'ocr-chip';
-        chip.textContent = pageState.ocrChipText;
-        ocrGroup.append(chip);
-      }
-    } else if (existingChip) {
-      existingChip.remove();
-    }
-  }
+  syncPageOcrChip(toolbar.querySelector('[data-action="ocr"]')?.parentElement, pageState);
 
   const moveBefore = toolbar.querySelector('[data-action="move-before"]');
   if (moveBefore) moveBefore.disabled = pageState.moveBeforeDisabled;
@@ -570,11 +502,11 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    media(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
-    releaseMediaUrls();
+    documentMediaUrls.release();
     pruneLibraryUrls();
     app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');

@@ -188,6 +188,27 @@ export function documentPageState(index, count, page) {
   };
 }
 
+export function pageOcrChipMarkup(pageState) {
+  return pageState.hasOcrText ? `<span class="ocr-chip">${pageState.ocrChipText}</span>` : '';
+}
+
+export function syncPageOcrChip(container, pageState) {
+  if (!container) return;
+  const existing = container.querySelector('.ocr-chip');
+  if (pageState.hasOcrText) {
+    if (existing) {
+      existing.textContent = pageState.ocrChipText;
+    } else {
+      const chip = (container.ownerDocument ?? document).createElement('span');
+      chip.className = 'ocr-chip';
+      chip.textContent = pageState.ocrChipText;
+      container.append(chip);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
@@ -205,7 +226,7 @@ export function documentView(doc, selected, imageURL) {
         ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="${pageState.previewAlt}" draggable="false"><span class="page-counter">${pageState.counterText}</span></div>
           <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
           <div class="page-toolbar">
-            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${pageState.hasOcrText ? `<span class="ocr-chip">${pageState.ocrChipText}</span>` : ''}</div>
+            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${pageOcrChipMarkup(pageState)}</div>
             <div class="zoom-tools" role="group" aria-label="페이지 확대">
               <button type="button" class="icon-button" data-action="zoom-out" aria-label="축소" disabled>${icon('zoom-out')}</button>
               <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>

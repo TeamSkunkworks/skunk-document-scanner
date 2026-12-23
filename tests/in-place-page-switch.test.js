@@ -229,6 +229,7 @@ test('switching pages updates preview, toolbar, and row state in place without r
       const currentThumbs = currentRows.map((row) => row.querySelector('img'));
       const img = app.querySelector('.page-preview img');
       const thumbStatus = await Promise.all(probe.thumbSrcs.map(async (src) => (await fetch(src)).ok));
+      const previewOk = (await fetch(img.src)).ok;
       return {
         innerHtmlSets: probe.getInnerHtmlSets(),
         listRectCalls: probe.getListRectCalls(),
@@ -239,6 +240,8 @@ test('switching pages updates preview, toolbar, and row state in place without r
         thumbStatus,
         samePreviewImg: img === probe.previewImg,
         previewSrc: img.src,
+        previewSharesThumb2: img.src === probe.thumbSrcs[1],
+        previewOk,
         previewWidth: img.getAttribute('width'),
         previewHeight: img.getAttribute('height'),
         previewAlt: img.alt,
@@ -269,6 +272,8 @@ test('switching pages updates preview, toolbar, and row state in place without r
     assert.equal(afterSecond.sameThumbSrcs, true);
     assert.deepEqual(afterSecond.thumbStatus, [true, true, true, true, true, true]);
     assert.equal(afterSecond.samePreviewImg, true);
+    assert.equal(afterSecond.previewSharesThumb2, true);
+    assert.equal(afterSecond.previewOk, true);
     assert.equal(afterSecond.previewWidth, '400');
     assert.equal(afterSecond.previewHeight, '300');
     assert.equal(afterSecond.previewAlt, '스캔 문서 2페이지');
@@ -297,11 +302,13 @@ test('switching pages updates preview, toolbar, and row state in place without r
       const app = document.querySelector('#app');
       const img = app.querySelector('.page-preview img');
       const thumb2Ok = (await fetch(probe.thumbSrcs[1])).ok;
+      const previewOk = (await fetch(img.src)).ok;
       return {
         innerHtmlSets: probe.getInnerHtmlSets(),
         listRectCalls: probe.getListRectCalls(),
         sameList: app.querySelector('.page-list') === probe.list,
         thumb2Ok,
+        previewOk,
         revokedAnyThumb: probe.thumbSrcs.some((src) => probe.revoked.includes(src)),
         createdCount: probe.created.length,
         previewWidth: img.getAttribute('width'),
@@ -322,6 +329,7 @@ test('switching pages updates preview, toolbar, and row state in place without r
     assert.equal(afterLast.listRectCalls, 2);
     assert.equal(afterLast.sameList, true);
     assert.equal(afterLast.thumb2Ok, true);
+    assert.equal(afterLast.previewOk, true);
     assert.equal(afterLast.revokedAnyThumb, false);
     assert.equal(afterLast.createdCount, 1);
     assert.equal(afterLast.previewWidth, '340');
@@ -336,6 +344,81 @@ test('switching pages updates preview, toolbar, and row state in place without r
     assert.equal(afterLast.focusedActive, true);
     assert.equal(afterLast.hash, '#doc=in-place-doc&page=p-6');
     assert.equal(await storedReadingPage(page), 'p-6');
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('preserves valid thumbnail and preview URLs across a full render from shared preview state', async (t) => {
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto(origin);
+    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    await seedMultiPageDoc(page);
+    await page.addInitScript(() => {
+      window.__idleTasks = [];
+      window.requestIdleCallback = (callback, options) => {
+        window.__idleTasks.push({ callback, timeout: options?.timeout });
+        return window.__idleTasks.length;
+      };
+    });
+    await page.reload();
+    await page.locator('.document-card-open[data-id="in-place-doc"]').click();
+    await page.locator('.page-row').nth(5).waitFor();
+
+    await page.locator('.page-row').nth(1).click();
+    const sharedBeforeRename = await page.evaluate(async () => {
+      const previewSrc = document.querySelector('.page-preview img')?.src;
+      const thumb2Src = document.querySelectorAll('.page-row img')[1]?.src;
+      return {
+        shared: previewSrc === thumb2Src,
+        previewOk: (await fetch(previewSrc)).ok,
+      };
+    });
+    assert.equal(sharedBeforeRename.shared, true);
+    assert.equal(sharedBeforeRename.previewOk, true);
+
+    await page.getByRole('button', { name: '문서 이름 변경' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('문서 이름').fill('이름 바뀐 문서');
+    await dialog.getByRole('button', { name: '이름 저장' }).click();
+    await page.getByRole('heading', { name: '이름 바뀐 문서' }).waitFor();
+
+    const afterRename = await page.evaluate(async () => {
+      const previewImg = document.querySelector('.page-preview img');
+      const thumbSrcs = [...document.querySelectorAll('.page-row img')].map((img) => img.src);
+      return {
+        activeId: document.querySelector('.page-row[aria-current="true"]')?.dataset.id,
+        counter: document.querySelector('.page-counter')?.textContent,
+        previewSharesThumb2: previewImg.src === thumbSrcs[1],
+        previewOk: (await fetch(previewImg.src)).ok,
+        thumbStatus: await Promise.all(thumbSrcs.map(async (src) => (await fetch(src)).ok)),
+      };
+    });
+
+    assert.equal(afterRename.activeId, 'p-2');
+    assert.equal(afterRename.counter, '2 / 6');
+    assert.equal(afterRename.previewSharesThumb2, true);
+    assert.equal(afterRename.previewOk, true);
+    assert.deepEqual(afterRename.thumbStatus, [true, true, true, true, true, true]);
+
+    await page.locator('.page-row').nth(2).click();
+    const afterSwitchPostRename = await page.evaluate(async () => {
+      const previewImg = document.querySelector('.page-preview img');
+      const thumbSrcs = [...document.querySelectorAll('.page-row img')].map((img) => img.src);
+      return {
+        activeId: document.querySelector('.page-row[aria-current="true"]')?.dataset.id,
+        previewOk: (await fetch(previewImg.src)).ok,
+        thumbStatus: await Promise.all(thumbSrcs.map(async (src) => (await fetch(src)).ok)),
+      };
+    });
+
+    assert.equal(afterSwitchPostRename.activeId, 'p-3');
+    assert.equal(afterSwitchPostRename.previewOk, true);
+    assert.deepEqual(afterSwitchPostRename.thumbStatus, [true, true, true, true, true, true]);
     assert.deepEqual(errors, []);
   });
 
