@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { firefox, webkit } from 'playwright-core';
+import { dismissBeforeUnload } from './beforeunload-helper.js';
 import { startSubpathApp } from './subpath-server.js';
 
 const distRoot = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -41,17 +42,6 @@ async function gotoCompatPage(page, url) {
       await page.waitForLoadState('domcontentloaded').catch(() => {});
     }
   }
-}
-
-async function dismissBeforeUnload(page, action) {
-  const prompt = page.waitForEvent('dialog', { timeout: 10_000 });
-  await Promise.all([
-    prompt.then(async (dialog) => {
-      assert.equal(dialog.type(), 'beforeunload');
-      await dialog.dismiss();
-    }),
-    action(),
-  ]);
 }
 
 async function runCompat(t, engineName, engine) {

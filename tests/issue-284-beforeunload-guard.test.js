@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { dismissBeforeUnload } from './beforeunload-helper.js';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 
@@ -52,17 +53,6 @@ function checkBeforeUnload(page) {
     window.dispatchEvent(event);
     return event.defaultPrevented;
   });
-}
-
-async function dismissBeforeUnload(page, action) {
-  const prompt = page.waitForEvent('dialog', { timeout: 7000 });
-  await Promise.all([
-    prompt.then(async (dialog) => {
-      assert.equal(dialog.type(), 'beforeunload');
-      await dialog.dismiss();
-    }),
-    action(),
-  ]);
 }
 
 async function createPageFixtures(browser) {
