@@ -273,6 +273,19 @@ async function encodedCanvases(page) {
   return page.evaluate(() => window.__issue294Encoded.map((entry) => ({ width: entry.canvas.width, height: entry.canvas.height, encodedWidth: entry.width, encodedHeight: entry.height })));
 }
 
+async function waitForEncodedCanvasesToRelease(page, minCount) {
+  await page.waitForFunction((expectedMinCount) => {
+    const entries = window.__issue294Encoded;
+    const settled = entries.length >= expectedMinCount && entries.every((entry) => entry.canvas.width === 0 && entry.canvas.height === 0);
+    if (!settled) {
+      window.__issue294Stable = 0;
+      return false;
+    }
+    window.__issue294Stable = (window.__issue294Stable ?? 0) + 1;
+    return window.__issue294Stable >= 4;
+  }, minCount);
+}
+
 test('import and edit saves release encoded temporary canvases including on encode failure', { timeout: 120_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const fixture = await createFixture(browser);
@@ -354,18 +367,7 @@ test('import and edit saves release encoded temporary canvases including on enco
   await editor.getByRole('button', { name: '보정 저장' }).click();
   await page.waitForFunction(() => document.querySelector('.inline-message')?.textContent.includes('JPEG'));
   assert.equal(await editor.isVisible(), true);
-  // A two-page save can still be encoding the other page's thumbnail when the JPEG error appears.
-  // A canvas that is never cleared keeps this wait from succeeding.
-  await page.waitForFunction(() => {
-    const entries = window.__issue294Encoded;
-    const settled = entries.length >= 2 && entries.every((entry) => entry.canvas.width === 0 && entry.canvas.height === 0);
-    if (!settled) {
-      window.__issue294Stable = 0;
-      return false;
-    }
-    window.__issue294Stable = (window.__issue294Stable ?? 0) + 1;
-    return window.__issue294Stable >= 4;
-  });
+  await waitForEncodedCanvasesToRelease(page, 2);
   const failureEncoded = await encodedCanvases(page);
   assert.ok(failureEncoded.length >= 2, `failure encoded count ${failureEncoded.length}`);
   for (const entry of failureEncoded) assert.deepEqual([entry.width, entry.height], [0, 0]);

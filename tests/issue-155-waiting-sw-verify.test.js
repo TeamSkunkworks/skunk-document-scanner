@@ -307,7 +307,7 @@ test('E2E: incomplete waiting worker is not shown as ready to apply and applies 
   ]);
 });
 
-test('E2E: apply button re-verifies waiting worker and refuses to apply if cache becomes incomplete', { timeout: 45_000 }, async (t) => {
+test('E2E: apply button delegates verification to SKIP_WAITING and refuses to apply if cache becomes incomplete', { timeout: 45_000 }, async (t) => {
   const { browser, port } = await launchDistServer(t);
   const context = await browser.newContext();
   await context.addInitScript(() => {

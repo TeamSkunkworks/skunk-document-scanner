@@ -159,6 +159,15 @@ function createInstrumentedSwEnv(release, {
       await promise;
       return messages;
     },
+    async fetch(url, clientId) {
+      let responsePromise;
+      listeners.get('fetch')({
+        request: new Request(url),
+        clientId,
+        respondWith(p) { responsePromise = p; },
+      });
+      return responsePromise;
+    },
   };
 }
 
@@ -430,6 +439,56 @@ test('client registration writes .skunk-clients at most once per state change an
   assert.equal(afterRepeats.clientStatePuts, afterCleanup.clientStatePuts);
   assert.equal(afterRepeats.cacheKeysCalls, afterCleanup.cacheKeysCalls);
   assert.equal(afterRepeats.optionalCacheKeysCalls, afterCleanup.optionalCacheKeysCalls);
+});
+
+test('legacyCleanupDone resets after completion when a legacy tab pins via client-register or findLegacyCached', async () => {
+  const releaseB = buildRelease({
+    revision: 'rev-b',
+    files: ['index.html'],
+    optionalFiles: ['assets/model-b.gz'],
+    groups: { 'ocr-kor': ['assets/model-b.gz'] },
+    contents: { 'index.html': '<html>b</html>', 'assets/model-b.gz': 'model-b' },
+  });
+
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-b`, new Map([[`${scope}index.html`, new Response('<html>b</html>')]])],
+  ]);
+  const clientsState = { list: ['tab-b'] };
+  const env = createInstrumentedSwEnv(releaseB, { store, clientsState });
+
+  await env.sendMessage({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
+  const afterInitialCleanup = env.stats();
+
+  await env.sendMessage({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
+  assert.equal(env.stats().cacheKeysCalls, afterInitialCleanup.cacheKeysCalls);
+
+  const legacyRegCache = `skunk-scan:${scope}:rev-legacy-reg`;
+  store.set(legacyRegCache, new Map([[`${scope}index.html`, new Response('<html>legacy-reg</html>')]]));
+  clientsState.list = ['tab-b', 'tab-legacy-reg'];
+  await env.sendMessage({ type: 'skunk:client-register', revision: 'rev-legacy-reg' }, 'tab-legacy-reg');
+
+  clientsState.list = ['tab-b'];
+  const beforeRegCleanup = env.stats();
+  await env.sendMessage({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
+  assert.ok(env.stats().cacheKeysCalls > beforeRegCleanup.cacheKeysCalls);
+  assert.equal(store.has(legacyRegCache), false);
+
+  const afterRegCleanup = env.stats();
+  await env.sendMessage({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
+  assert.equal(env.stats().cacheKeysCalls, afterRegCleanup.cacheKeysCalls);
+
+  const legacyFetchCache = `skunk-scan:${scope}:rev-legacy-fetch`;
+  const legacyChunkUrl = `${scope}assets/legacy-chunk.js`;
+  store.set(legacyFetchCache, new Map([[legacyChunkUrl, new Response('legacy-chunk')]]));
+  clientsState.list = ['tab-b', 'tab-legacy-fetch'];
+  const legacyResponse = await env.fetch(legacyChunkUrl, 'tab-legacy-fetch');
+  assert.equal(await legacyResponse.text(), 'legacy-chunk');
+
+  clientsState.list = ['tab-b'];
+  const beforeFetchCleanup = env.stats();
+  await env.sendMessage({ type: 'skunk:client-register', revision: releaseB.revision }, 'tab-b');
+  assert.ok(env.stats().cacheKeysCalls > beforeFetchCleanup.cacheKeysCalls);
+  assert.equal(store.has(legacyFetchCache), false);
 });
 
 test('SKIP_WAITING runs inspectPrecache exactly once before skipWaiting', async () => {
