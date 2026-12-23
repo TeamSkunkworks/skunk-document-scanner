@@ -7,13 +7,25 @@ export function ocrResourceGroups(language) {
   return ['kor', 'eng', 'kor+eng'].includes(language) ? language.split('+').map((code) => `ocr-${code}`) : [];
 }
 
-function describeOptionalResourceStatus(subject, state, online, readySubject = subject) {
-  if (state === 'ready') return `${readySubject}을 오프라인으로 사용할 수 있어요.`;
-  if (state === 'preparing') return `${subject}을 내려받는 중이에요. 창을 닫지 마세요.`;
+function hasHangulFinalConsonant(text) {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return false;
+  const code = trimmed.charCodeAt(trimmed.length - 1);
+  if (code < 0xac00 || code > 0xd7a3) return false;
+  return (code - 0xac00) % 28 !== 0;
+}
+
+function withKoreanParticle(subject, consonantParticle, vowelParticle) {
+  return `${subject}${hasHangulFinalConsonant(subject) ? consonantParticle : vowelParticle}`;
+}
+
+export function describeOptionalResourceStatus(subject, state, online, readySubject = subject) {
+  if (state === 'ready') return `${withKoreanParticle(readySubject, '을', '를')} 오프라인으로 사용할 수 있어요.`;
+  if (state === 'preparing') return `${withKoreanParticle(subject, '을', '를')} 내려받는 중이에요. 창을 닫지 마세요.`;
   if (state === 'unavailable') return `${subject}의 오프라인 준비를 이 환경에서 사용할 수 없어요.`;
-  if (state === 'error') return `${subject}을 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.`;
-  if (!online) return `${subject}이 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.`;
-  return `${subject}을 아직 내려받지 않았어요.`;
+  if (state === 'error') return `${withKoreanParticle(subject, '을', '를')} 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.`;
+  if (!online) return `${withKoreanParticle(subject, '이', '가')} 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.`;
+  return `${withKoreanParticle(subject, '을', '를')} 아직 내려받지 않았어요.`;
 }
 
 export function describeOcrResourceStatus(language, state, online = typeof navigator === 'undefined' || navigator.onLine) {

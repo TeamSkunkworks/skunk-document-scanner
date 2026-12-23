@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
 import { describeOcrResourceStatus, describePdfResourceStatus, ocrResourceGroups, prepareOptionalResources, queryOptionalResources } from '../src/actions.js';
-import { prepareDialogOptionalResources } from '../src/actions/optional-resources.js';
+import { describeOptionalResourceStatus, prepareDialogOptionalResources } from '../src/actions/optional-resources.js';
 
 const scope = 'https://example.com/app/';
 const swSource = readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8');
@@ -242,6 +242,13 @@ test('optional resource status text describes language and searchable PDF prepar
   assert.match(describePdfResourceStatus('missing', true, false), /아직 인식된 텍스트가 없어요/);
   assert.match(describePdfResourceStatus('error', true, true), /준비하지 못했어요/);
   assert.match(describePdfResourceStatus('error', true, true), /저장 공간/);
+
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'ready', true), 'OCR 코어를 오프라인으로 사용할 수 있어요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'preparing', true), 'OCR 코어를 내려받는 중이에요. 창을 닫지 마세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'unavailable', true), 'OCR 코어의 오프라인 준비를 이 환경에서 사용할 수 없어요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'error', true), 'OCR 코어를 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'missing', false), 'OCR 코어가 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'missing', true), 'OCR 코어를 아직 내려받지 않았어요.');
 });
 
 test('service worker install precaches only core files and prepared optional files work offline', async () => {
@@ -750,7 +757,7 @@ test('OCR preparation does not count a reused file whose copy into the optional 
   assert.equal(await response.text(), 'kor-model');
 });
 
-test('prepareDialogOptionalResources guards stale requests, stops multi-step on failure, and restores focus', async () => {
+test('prepareDialogOptionalResources covers multi-step success, guards, unavailable, failure, and focus restoration', async () => {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const makeFocusTarget = (name) => ({
@@ -796,7 +803,106 @@ test('prepareDialogOptionalResources guards stale requests, stops multi-step on 
     const stepStates = [];
     const progressEvents = [];
     let completedState = null;
+    let startedCount = 0;
+    const focusTargetStates = [];
 
+    docMock.activeElement = trigger;
+    workerHandler = (message, port) => {
+      requestedGroups.push(message.groups);
+      port.postMessage({ type: 'skunk:optional-resources-progress', completed: 1, total: 1 });
+      port.postMessage({ type: 'skunk:optional-resources-status', state: 'ready' });
+    };
+    const twoStepSuccess = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [
+        { groups: ['pdf'], onStep: (state) => stepStates.push(`pdf:${state}`) },
+        { groups: ['pdf-font'], onStep: (state) => stepStates.push(`font:${state}`) },
+      ],
+      onStart: () => { startedCount++; },
+      onProgress: (data) => progressEvents.push(data),
+      onComplete: (state) => { completedState = state; },
+      focusTarget: (state) => {
+        focusTargetStates.push(state);
+        return state === 'error' ? trigger : readyTarget;
+      },
+    });
+    assert.equal(twoStepSuccess, 'ready');
+    assert.equal(startedCount, 1);
+    assert.deepEqual(requestedGroups, [['pdf'], ['pdf-font']]);
+    assert.deepEqual(stepStates, ['pdf:ready', 'font:ready']);
+    assert.equal(progressEvents.length, 2);
+    assert.equal(completedState, 'ready');
+    assert.deepEqual(focusTargetStates, ['ready']);
+    assert.equal(diagnosticsButton.hidden, true);
+    assert.equal(docMock.activeElement, readyTarget);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    completedState = null;
+    startedCount = 0;
+    docMock.activeElement = trigger;
+    const skippedWhilePreparing = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => true,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [{ groups: ['pdf'], onStep: (state) => stepStates.push(state) }],
+      onStart: () => { startedCount++; },
+      onComplete: (state) => { completedState = state; },
+      focusTarget: () => readyTarget,
+    });
+    assert.equal(skippedWhilePreparing, null);
+    assert.equal(startedCount, 0);
+    assert.deepEqual(requestedGroups, []);
+    assert.deepEqual(stepStates, []);
+    assert.equal(completedState, null);
+    assert.equal(docMock.activeElement, trigger);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    completedState = null;
+    diagnosticsButton.hidden = true;
+    docMock.activeElement = trigger;
+    workerHandler = (message, port) => {
+      requestedGroups.push(message.groups);
+      port.postMessage({ type: 'skunk:optional-resources-status', state: 'unavailable' });
+    };
+    const unavailableResult = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [
+        { groups: ['pdf'], onStep: (state) => stepStates.push(state) },
+        { groups: ['pdf-font'], onStep: (state) => stepStates.push(`font:${state}`) },
+      ],
+      onComplete: (state) => { completedState = state; },
+      focusTarget: (state) => (state === 'error' ? trigger : readyTarget),
+    });
+    assert.equal(unavailableResult, 'unavailable');
+    assert.deepEqual(requestedGroups, [['pdf']]);
+    assert.deepEqual(stepStates, ['unavailable']);
+    assert.equal(completedState, 'unavailable');
+    assert.equal(diagnosticsButton.hidden, true);
+    assert.equal(docMock.activeElement, readyTarget);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    progressEvents.length = 0;
+    completedState = null;
+    diagnosticsButton.hidden = true;
     docMock.activeElement = trigger;
     workerHandler = (message, port) => {
       requestedGroups.push(message.groups);
@@ -884,6 +990,7 @@ test('prepareDialogOptionalResources guards stale requests, stops multi-step on 
     assert.equal(docMock.activeElement, status);
   } finally {
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
     if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
     else delete globalThis.document;
   }
