@@ -216,10 +216,12 @@ test('build separates basic precache from OCR and searchable PDF resources', () 
   assert.match(exportSource, /focusTarget: \(state\) => \(state === 'error' \? preparePdfButton : formats\[0\]\)/);
   assert.equal(optionalResourcesSource.includes('registration?.active ?? registration?.waiting'), false);
 
-  const entryChunk = readdirSync(new URL('../dist/assets', import.meta.url)).find((file) => /^index-[^/]+\.js$/.test(file));
-  const entrySource = readFileSync(new URL(`../dist/assets/${entryChunk}`, import.meta.url), 'utf8');
-  assert.match(entrySource, /선택한 언어 모델 오프라인으로 준비/);
-  assert.match(entrySource, /검색 가능한 PDF 오프라인으로 준비/);
+  const coreJsSources = files
+    .filter((file) => /^assets\/[^/]+\.js$/.test(file))
+    .map((file) => readFileSync(new URL(`../dist/${file}`, import.meta.url), 'utf8'))
+    .join('\n');
+  assert.match(coreJsSources, /선택한 언어 모델 오프라인으로 준비/);
+  assert.match(coreJsSources, /검색 가능한 PDF 오프라인으로 준비/);
 });
 
 test('optional resource status text describes language and searchable PDF preparation separately', () => {

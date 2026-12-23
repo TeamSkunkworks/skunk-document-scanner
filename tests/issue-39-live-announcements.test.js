@@ -68,6 +68,7 @@ async function recordLiveRegionFromStart(page, selector) {
 }
 
 async function assertEmptyLiveRegion(page, selector) {
+  await page.locator(selector).waitFor({ state: 'attached' });
   const state = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     const rect = el.getBoundingClientRect();
@@ -243,6 +244,7 @@ test('live regions exist before the first message and announce import, OCR and e
 
     await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
     const scanDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+    await scanDialog.waitFor();
     assert.ok(await scanDialog.getByRole('status').count() >= 1);
     await recordStatus(page, '.scan-status');
     await scanDialog.locator('.drop-zone').focus();
