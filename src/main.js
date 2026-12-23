@@ -5,7 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -557,12 +557,7 @@ async function appendDoc(doc, pages, options) {
   const { doc: appended, summary } = appendResult;
   summaries.set(appended.id, summary);
   dropLegacyOcrPages(appended.id);
-  let next = appended;
-  try {
-    next = await library.get(appended.id) ?? appended;
-  } catch {
-    next = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
-  }
+  const next = await resolveAppendedDocument(appended, pages, summary, (id) => library.get(id));
   if (activeDoc?.id === next.id) activeDoc = next;
   pruneLibraryUrls();
   return next;
