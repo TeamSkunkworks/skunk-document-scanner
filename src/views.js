@@ -10,24 +10,29 @@ const originNote = '앱은 스캔과 OCR을 올리지 않습니다. 데이터는
 const footerNote = '스캔과 OCR은 올리지 않습니다. 저장은 이 브라우저 출처이며 전용 금고가 아닙니다. 신뢰하는 HTTPS 전용 주소가 안전합니다.';
 const local = `<span class="local-badge">${icon('lock')}<span data-local>이 브라우저에 저장</span></span>`;
 
-export function storagePanel(status, messageText = '') {
+export function storagePanel(status, messageText = '', options = {}) {
   const copy = storageStatusCopy(status);
+  const open = copy.needsAttention || options.open === true;
   return `<section class="storage-panel${copy.warning ? ' warning' : ''}" aria-labelledby="storage-heading" data-storage-panel>
-    <div class="storage-panel-copy">${icon(copy.warning ? 'info' : 'shield')}<div>
-      <h2 id="storage-heading">브라우저 저장 상태</h2>
-      <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
-      <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
-      <p role="status" aria-live="polite"><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
-      ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
-      <p>${escape(copy.exportGuidance)}</p>
-    </div></div>
-    <div class="storage-panel-actions">
-      ${copy.swUpdateWaiting ? '<button type="button" class="button primary" data-action="apply-sw-update">새 버전 적용하기</button>' : ''}
-      ${copy.canRetrySw ? '<button type="button" class="button secondary" data-action="retry-sw">오프라인 설치 다시 시도</button>' : ''}
-      ${copy.canRetrySwUpdate ? '<button type="button" class="button secondary" data-action="retry-sw-update">업데이트 다시 시도</button>' : ''}
-      ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
-      <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
-      <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>
+    <div class="storage-bar">
+      <details class="storage-disclosure" data-storage-details${open ? ' open' : ''}>
+        <summary class="storage-summary" id="storage-summary">${icon(copy.warning ? 'info' : 'shield')}<h2 id="storage-heading">브라우저 저장 상태</h2><span class="storage-summary-line">${escape(copy.summaryLine)}</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+        <div class="storage-panel-copy">
+          <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
+          <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
+          <p><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
+          ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
+          <p>${escape(copy.exportGuidance)}</p>
+        </div>
+      </details>
+      <div class="storage-panel-actions">
+        ${copy.swUpdateWaiting ? '<button type="button" class="button primary" data-action="apply-sw-update">새 버전 적용하기</button>' : ''}
+        ${copy.canRetrySw ? '<button type="button" class="button secondary" data-action="retry-sw">오프라인 설치 다시 시도</button>' : ''}
+        ${copy.canRetrySwUpdate ? '<button type="button" class="button secondary" data-action="retry-sw-update">업데이트 다시 시도</button>' : ''}
+        ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
+        <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
+        <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>
+      </div>
     </div>
   </section>`;
 }
@@ -83,23 +88,7 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
 </svg>`;
 
 export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true) {
-  return `<header class="workspace-header">
-      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
-      ${local}
-    </header>
-    ${storagePanel(storageStatus, storageMessage)}
-    <section class="storage-panel" aria-labelledby="backup-heading">
-      <div class="storage-panel-copy">${icon('shield')}<div>
-        <h2 id="backup-heading">백업과 복원</h2>
-        <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
-        <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
-      </div></div>
-      <div class="storage-panel-actions">
-        <button type="button" class="button primary" data-action="backup-library"${hasDocuments ? '' : ' disabled'}>${icon('download')}전체 백업 만들기</button>
-        <button type="button" class="button secondary" data-action="restore-backup">${icon('upload')}백업 복원하기</button>
-      </div>
-    </section>
-    <section class="hero" aria-label="스캔 시작">
+  const hero = `<section class="hero${hasDocuments ? ' hero-compact' : ''}" aria-label="스캔 시작">
       ${heroArt}
       <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
         <h2>종이 위의 기록,<br>한 장씩 선명하게.</h2>
@@ -109,7 +98,30 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
           <button type="button" class="button secondary" data-action="import">${icon('upload')}사진 가져오기</button>
         </div>
       </div>
+    </section>`;
+  return `<header class="workspace-header">
+      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
+      ${local}
+    </header>
+    <div class="library-manage">
+    ${storagePanel(storageStatus, storageMessage)}
+    <section class="storage-panel" aria-labelledby="backup-heading">
+      <div class="storage-bar">
+        <details class="storage-disclosure" data-backup-details>
+          <summary class="storage-summary" id="backup-summary">${icon('shield')}<h2 id="backup-heading">백업과 복원</h2><span class="storage-summary-line">편집 전 원본 사진을 담은 백업</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+          <div class="storage-panel-copy">
+            <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
+            <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
+          </div>
+        </details>
+        <div class="storage-panel-actions">
+          <button type="button" class="button primary" data-action="backup-library"${hasDocuments ? '' : ' disabled'}>${icon('download')}전체 백업 만들기</button>
+          <button type="button" class="button secondary" data-action="restore-backup">${icon('upload')}백업 복원하기</button>
+        </div>
+      </div>
     </section>
+    </div>
+    ${hasDocuments ? '' : hero}
     <section class="library-section" aria-labelledby="library-heading">
       <div class="library-tools"><div class="section-title"><h2 id="library-heading">스캔 문서</h2><span id="doc-count" class="count" aria-live="polite"></span></div>
         <div class="library-filters"><label class="search-field">${icon('search')}<input type="search" id="document-search" value="${escape(query)}" placeholder="제목 또는 텍스트 검색" aria-label="제목 또는 텍스트 검색"></label>
@@ -117,6 +129,7 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
       </div>
       <div id="library-results"></div>
     </section>
+    ${hasDocuments ? hero : ''}
     <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
