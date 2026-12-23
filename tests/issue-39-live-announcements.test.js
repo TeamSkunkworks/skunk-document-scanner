@@ -68,6 +68,7 @@ async function recordLiveRegionFromStart(page, selector) {
 }
 
 async function assertEmptyLiveRegion(page, selector) {
+  await page.locator(selector).waitFor({ state: 'attached' });
   const state = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     const rect = el.getBoundingClientRect();
