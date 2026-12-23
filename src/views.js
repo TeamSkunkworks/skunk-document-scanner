@@ -39,7 +39,7 @@ export function storagePanel(status, messageText = '', options = {}) {
 
 export function frame(content, atHome) {
   return `<a class="skip-link" href="#workspace">본문으로 건너뛰기</a>
-  <aside class="desktop-rail" aria-label="주요 탐색">
+  <aside class="desktop-rail" aria-label="보관함 도구">
     ${brand}
     <div class="rail-section"><p>작업 공간</p>
       <nav aria-label="작업 공간"><button type="button" data-action="home" class="rail-button${atHome ? ' active' : ''}"${atHome ? ' aria-current="page"' : ''}>${icon('library')}내 보관함</button>

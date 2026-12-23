@@ -96,9 +96,9 @@ test('landmarks have distinct accessible names and editor tabs expose group role
   const { page, errors } = await startBuiltApp(t, { width: 1280, height: 800 });
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
 
-  const primaryAside = page.getByRole('complementary', { name: '주요 탐색' });
+  const primaryAside = page.getByRole('complementary', { name: '보관함 도구' });
   assert.equal(await primaryAside.count(), 1);
-  assert.equal(await page.locator('aside.desktop-rail').getAttribute('aria-label'), '주요 탐색');
+  assert.equal(await page.locator('aside.desktop-rail').getAttribute('aria-label'), '보관함 도구');
   assert.equal(await page.locator('main#workspace').getAttribute('tabindex'), '-1');
 
   const photo = {
@@ -113,7 +113,7 @@ test('landmarks have distinct accessible names and editor tabs expose group role
   await importDialog.waitFor({ state: 'hidden' });
   await page.getByRole('heading', { name: 'landmark-test' }).waitFor();
 
-  assert.equal(await page.getByRole('complementary', { name: '주요 탐색' }).count(), 1);
+  assert.equal(await page.getByRole('complementary', { name: '보관함 도구' }).count(), 1);
   assert.equal(await page.getByRole('complementary', { name: '페이지 목록' }).count(), 1);
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
