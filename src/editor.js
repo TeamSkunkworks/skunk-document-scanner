@@ -100,6 +100,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const eraseTarget = dialog.querySelector('[data-erase-target]');
   const eraseXInput = dialog.querySelector('[data-erase-x]');
   const eraseYInput = dialog.querySelector('[data-erase-y]');
+  const eraseError = dialog.querySelector('[data-erase-error]');
   const applyEraseButton = dialog.querySelector('[data-apply-erase]');
   const editorStatus = dialog.querySelector('[data-editor-status]');
   const crop = dialog.querySelector('.crop-stage');
@@ -353,6 +354,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       eraseTarget,
       eraseXInput,
       eraseYInput,
+      eraseError,
       applyEraseButton,
       eraserPos,
       editable: erase && previewIsCurrent() && !working,

@@ -186,6 +186,48 @@ export function announce(text, options = {}) {
   writeAnnouncer(region, messageText);
 }
 
+function describedByTokens(element) {
+  return (element?.getAttribute?.('aria-describedby') ?? '').trim().split(/\s+/).filter(Boolean);
+}
+
+function errorReferencedElsewhere(errorEl, excludedInput) {
+  const errorId = errorEl?.id;
+  const root = errorEl?.getRootNode?.();
+  if (!errorId || typeof root?.querySelectorAll !== 'function') return false;
+  for (const field of root.querySelectorAll('[aria-invalid="true"]')) {
+    if (field !== excludedInput && describedByTokens(field).includes(errorId)) return true;
+  }
+  return false;
+}
+
+export function setFieldError(input, errorEl, errorMessage = '') {
+  const text = String(errorMessage ?? '');
+  const errorId = errorEl?.id ?? '';
+  if (text) {
+    if (input) {
+      input.setAttribute('aria-invalid', 'true');
+      if (errorId) {
+        const tokens = describedByTokens(input);
+        if (!tokens.includes(errorId)) tokens.push(errorId);
+        input.setAttribute('aria-describedby', tokens.join(' '));
+      }
+    }
+    if (errorEl && errorEl.textContent !== text) errorEl.textContent = text;
+    return;
+  }
+  if (input) {
+    input.removeAttribute('aria-invalid');
+    if (errorId) {
+      const tokens = describedByTokens(input).filter((token) => token !== errorId);
+      if (tokens.length) input.setAttribute('aria-describedby', tokens.join(' '));
+      else input.removeAttribute('aria-describedby');
+    }
+  }
+  if (errorEl && errorEl.textContent !== '' && !errorReferencedElsewhere(errorEl, input)) {
+    errorEl.textContent = '';
+  }
+}
+
 export function isBusy(dialog) {
   return dialog?.hasAttribute('data-busy') ?? false;
 }

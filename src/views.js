@@ -205,9 +205,11 @@ export function documentView(doc, selected, imageURL) {
               <button type="button" class="button secondary page-order-button" data-action="move-after" aria-label="페이지를 뒤로 이동" title="페이지를 뒤로 이동"${index === count - 1 ? ' disabled' : ''}>${icon('page-after')}<span>뒤로</span></button></span>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
           </div>
-          ${count > 1 ? `<form class="page-toolbar" data-page-move novalidate>
-            <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required></label>
+          ${count > 1 ? `<form class="page-toolbar page-move-form" data-page-move novalidate>
+            <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required aria-describedby="page-move-hint"></label>
               <button type="submit" class="button secondary">이동</button></div>
+            <p id="page-move-hint" class="field-hint">1부터 ${count}까지의 정수를 입력하세요.</p>
+            <p id="page-move-error" class="field-error" data-page-move-error role="alert"></p>
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
       <aside class="page-stack" aria-label="페이지 목록">

@@ -6,7 +6,7 @@ import { canonicalSettingsKey, openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
-import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
+import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
@@ -1329,11 +1329,13 @@ app.addEventListener('submit', async (event) => {
   const { doc, page } = current();
   if (!page) return;
   const input = form.elements.position;
+  const errorEl = form.querySelector('[data-page-move-error]');
   if (!input.validity.valid) {
+    setFieldError(input, errorEl, `1부터 ${doc.pages.length}까지의 정수를 입력해 주세요.`);
     input.focus();
-    toast(`1부터 ${doc.pages.length}까지의 정수를 입력해 주세요.`);
     return;
   }
+  setFieldError(input, errorEl, '');
   pendingEditor = undefined;
   const position = input.valueAsNumber;
   try {
@@ -1348,6 +1350,11 @@ app.addEventListener('input', (event) => {
     query = event.target.value;
     expandedSearchDocs.clear();
     refreshResults();
+    return;
+  }
+  if (event.target.matches('[data-page-move] input[name="position"]') && event.target.validity.valid) {
+    const errorEl = event.target.closest('[data-page-move]')?.querySelector('[data-page-move-error]');
+    setFieldError(event.target, errorEl, '');
   }
 });
 app.addEventListener('change', (event) => {
