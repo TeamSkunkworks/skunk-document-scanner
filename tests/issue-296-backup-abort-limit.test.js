@@ -264,6 +264,104 @@ test('parseBackupBlob stays compatible with legacy v1 backups that store manifes
   assert.deepEqual(new Uint8Array(await parsed.documents[0].doc.pages[0].image.arrayBuffer()), pageBytes);
 });
 
+test('parseBackupBlob validates empty and multi-chunk entries in one pass, yields between chunks, and rejects corruption', async () => {
+  const emptySource = new Blob([], { type: 'image/png' });
+  const multiChunkBytes = new Uint8Array(2 * 1024 * 1024 + 512 * 1024);
+  for (let index = 0; index < multiChunkBytes.length; index += 1) {
+    multiChunkBytes[index] = (index * 31 + 7) & 0xff;
+  }
+  const multiChunkPage = new Blob([multiChunkBytes], { type: 'image/jpeg' });
+  const { blob } = await createBackupBlob([makeEntry(emptySource, multiChunkPage, 'doc-stream')], {
+    exportedAt: 1700000002000,
+  });
+
+  let sliceReads = 0;
+  let yieldedBetweenSlices = false;
+  let timerFired = false;
+  const wrappedBlob = {
+    size: blob.size,
+    type: blob.type,
+    slice(start, end, contentType) {
+      const part = blob.slice(start, end, contentType);
+      return {
+        size: part.size,
+        type: part.type,
+        slice: (...args) => part.slice(...args),
+        async arrayBuffer() {
+          sliceReads += 1;
+          if (sliceReads === 1) {
+            setTimeout(() => {
+              timerFired = true;
+            }, 0);
+          } else if (sliceReads === 2 && timerFired) {
+            yieldedBetweenSlices = true;
+          }
+          return part.arrayBuffer();
+        },
+      };
+    },
+  };
+
+  const parsed = await parseBackupBlob(wrappedBlob);
+  assert.equal(parsed.documents.length, 1);
+  assert.equal(parsed.documents[0].sources[0].blob.size, 0);
+  assert.deepEqual(new Uint8Array(await parsed.documents[0].doc.pages[0].image.arrayBuffer()), multiChunkBytes);
+  assert.equal(yieldedBetweenSlices, true);
+
+  const rawBytes = new Uint8Array(await blob.arrayBuffer());
+  const corruptedPayload = rawBytes.slice();
+  const markerOffset = Math.floor(corruptedPayload.length / 2);
+  corruptedPayload[markerOffset] ^= 0x01;
+  await assert.rejects(
+    parseBackupBlob(new Blob([corruptedPayload], { type: 'application/zip' })),
+    (error) => error?.backupKind === 'corrupt',
+  );
+
+  const manifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: 1700000002000,
+    includesOriginals: true,
+    documents: [{
+      id: 'empty-check-doc',
+      title: '빈 파일 검증 문서',
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+      revision: 1,
+      sources: [{
+        id: 'empty-source',
+        file: 'documents/0/sources/0.png',
+        type: 'image/png',
+        size: 0,
+        crc32: '00000000',
+        settings: defaultSettings(),
+      }],
+      pages: [{
+        id: 'empty-page',
+        sourceId: 'empty-source',
+        side: 0,
+        width: 100,
+        height: 100,
+        file: 'documents/0/pages/0.jpg',
+        type: 'image/jpeg',
+        size: 0,
+        crc32: '11111111',
+        ocr: null,
+        preservedOcr: null,
+      }],
+    }],
+  };
+  const badEmptyZip = zipSync({
+    'manifest.json': new TextEncoder().encode(JSON.stringify(manifest)),
+    'documents/0/sources/0.png': new Uint8Array(0),
+    'documents/0/pages/0.jpg': new Uint8Array(0),
+  }, { level: 0 });
+  await assert.rejects(
+    parseBackupBlob(new Blob([badEmptyZip], { type: 'application/zip' })),
+    (error) => error?.backupKind === 'corrupt',
+  );
+});
+
 test('app document and library backups stop reading after cancellation', { timeout: 60_000 }, async (t) => {
   const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
   await server.listen();

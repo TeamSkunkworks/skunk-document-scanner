@@ -19,7 +19,7 @@ const EXTENSIONS = {
   'image/heif': '.heif',
 };
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, value) => {
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
   for (let bit = 0; bit < 8; bit += 1) {
     crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
@@ -166,26 +166,14 @@ function extensionForType(type) {
 
 function crc32Update(crc, bytes) {
   let value = crc;
-  for (const byte of bytes) {
-    value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  for (let index = 0; index < bytes.length; index += 1) {
+    value = CRC_TABLE[(value ^ bytes[index]) & 0xff] ^ (value >>> 8);
   }
   return value >>> 0;
 }
 
 function formatCrc32(crc) {
   return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
-}
-
-async function blobChecksum(blob) {
-  let crc = 0xffffffff;
-  let size = 0;
-  for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
-    const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
-    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-    crc = crc32Update(crc, bytes);
-    size += bytes.length;
-  }
-  return { size, crc32: formatCrc32(crc) };
 }
 
 function prepareCreationDocuments(documents, signal) {
@@ -354,7 +342,7 @@ async function readZipEntries(blob) {
       fail(corruptError());
       return;
     }
-    const record = { name: stream.name, parts: [], size: 0, finished: false };
+    const record = { name: stream.name, parts: [], size: 0, crc: 0xffffffff, crc32: '', finished: false };
     entries.set(stream.name, record);
     stream.ondata = (error, chunk, final) => {
       if (error) {
@@ -373,9 +361,17 @@ async function readZipEntries(blob) {
           fail(tooLargeError());
           return;
         }
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc = crc32Update(record.crc, chunk);
+        }
         record.parts.push(chunk.slice());
       }
-      if (final) record.finished = true;
+      if (final) {
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc32 = formatCrc32(record.crc);
+        }
+        record.finished = true;
+      }
     };
     try {
       stream.start();
@@ -394,6 +390,7 @@ async function readZipEntries(blob) {
         const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
         unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
         if (failure) throw failure;
+        if (end < blob.size) await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
   } catch (error) {
@@ -514,8 +511,7 @@ export async function parseBackupBlob(blob) {
   for (const [file, meta] of normalized.expectedFiles) {
     const record = entries.get(file);
     if (!record) throw corruptError();
-    const checksum = await blobChecksum(new Blob(record.parts));
-    if (checksum.size !== meta.size || checksum.crc32 !== meta.crc32) throw corruptError();
+    if (record.size !== meta.size || record.crc32 !== meta.crc32) throw corruptError();
   }
   const documents = normalized.documents.map((doc) => ({
     doc: {

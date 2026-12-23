@@ -804,43 +804,63 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
           resolve(prepared.map((item) => item.summary));
         };
         tx.onabort = () => reject(failure ?? tx.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-        const summariesReq = tx.objectStore('summaries').getAllKeys();
-        summariesReq.onerror = () => fail(summariesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-        summariesReq.onsuccess = () => {
-          const existingIds = new Set((summariesReq.result ?? []).map(String));
-          const docsReq = tx.objectStore('documents').getAllKeys();
-          docsReq.onerror = () => fail(docsReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-          docsReq.onsuccess = () => {
-            const docKeys = (docsReq.result ?? []).map(String);
-            const sourcesReq = tx.objectStore('sources').getAllKeys();
-            sourcesReq.onerror = () => fail(sourcesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-            sourcesReq.onsuccess = () => {
-              try {
-                const existingSourceIds = new Set((sourcesReq.result ?? []).map(String));
-                for (const item of prepared) {
-                  if (existingIds.has(item.doc.id) || docKeys.some((key) => key === item.doc.id || key.startsWith(`${item.doc.id}\0`))) {
-                    throw new Error(`이미 보관함에 있는 문서라 복원하지 않았어요. ‘${item.doc.title}’은(는) 기존 문서 그대로 있어요.`);
-                  }
-                }
-                for (const sourceId of sourcesById.keys()) {
-                  if (existingSourceIds.has(sourceId)) {
-                    throw new Error('이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요. 기존 문서는 그대로 있어요.');
-                  }
-                }
-                const docs = tx.objectStore('documents');
-                const summariesStore = tx.objectStore('summaries');
-                for (const item of prepared) {
-                  docs.put(item.doc);
-                  summariesStore.put(storedSummary(item.summary));
-                }
-                const originals = tx.objectStore('sources');
-                for (const source of sourcesById.values()) originals.put(source);
-              } catch (error) {
-                fail(error);
+        const docs = tx.objectStore('documents');
+        const summariesStore = tx.objectStore('summaries');
+        const originals = tx.objectStore('sources');
+        const sourceIds = [...sourcesById.keys()];
+        const docConflicts = new Array(prepared.length).fill(false);
+        const sourceConflicts = new Array(sourceIds.length).fill(false);
+        let pending = prepared.length * 3 + sourceIds.length;
+        const finishCheck = () => {
+          if (failure) return;
+          pending -= 1;
+          if (pending > 0) return;
+          try {
+            for (let index = 0; index < prepared.length; index += 1) {
+              if (docConflicts[index]) {
+                throw new Error(`이미 보관함에 있는 문서라 복원하지 않았어요. ‘${prepared[index].doc.title}’은(는) 기존 문서 그대로 있어요.`);
               }
-            };
+            }
+            for (let index = 0; index < sourceIds.length; index += 1) {
+              if (sourceConflicts[index]) {
+                throw new Error('이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요. 기존 문서는 그대로 있어요.');
+              }
+            }
+            for (const item of prepared) {
+              docs.put(item.doc);
+              summariesStore.put(storedSummary(item.summary));
+            }
+            for (const source of sourcesById.values()) originals.put(source);
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const watchKey = (request, onFound) => {
+          request.onerror = () => fail(request.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+          request.onsuccess = () => {
+            if (failure) return;
+            if (request.result !== undefined) onFound();
+            finishCheck();
           };
         };
+        try {
+          for (let index = 0; index < prepared.length; index += 1) {
+            const docId = prepared[index].doc.id;
+            const markDocConflict = () => {
+              docConflicts[index] = true;
+            };
+            watchKey(summariesStore.getKey(docId), markDocConflict);
+            watchKey(docs.getKey(docId), markDocConflict);
+            watchKey(docs.getKey(IDBKeyRange.bound(`${docId}\0`, `${docId}\u0001`, false, true)), markDocConflict);
+          }
+          for (let index = 0; index < sourceIds.length; index += 1) {
+            watchKey(originals.getKey(sourceIds[index]), () => {
+              sourceConflicts[index] = true;
+            });
+          }
+        } catch (error) {
+          fail(error);
+        }
       });
     },
     setCoverThumbnail(id, revision, thumbnail) {
