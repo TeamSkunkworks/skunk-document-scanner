@@ -20,6 +20,7 @@ const registeredClients = new Set();
 const clientCaches = new Map();
 let clientStateLoaded = null;
 let lastSavedClientState = null;
+let clientStateSaveQueue = Promise.resolve();
 let legacyCleanupDone = false;
 
 function serializeClientState() {
@@ -37,14 +38,25 @@ async function mapWithConcurrency(items, concurrency, worker) {
   const results = new Array(list.length);
   if (!list.length) return results;
   let nextIndex = 0;
+  let failed = false;
+  let firstError;
   const workerCount = Math.min(concurrency, list.length);
   await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (nextIndex < list.length) {
+    while (!failed && nextIndex < list.length) {
       const index = nextIndex;
       nextIndex += 1;
-      results[index] = await worker(list[index], index);
+      try {
+        results[index] = await worker(list[index], index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
     }
   }));
+  if (failed) throw firstError;
   return results;
 }
 
@@ -76,15 +88,19 @@ async function loadClientState() {
   return clientStateLoaded;
 }
 
-async function saveClientState() {
-  if (typeof caches.open !== 'function' || typeof Response !== 'function') return;
-  const serialized = serializeClientState();
-  if (serialized === lastSavedClientState) return;
-  const cache = await caches.open(clientStateCacheName);
-  await cachePut(cache, clientStateUrl, new Response(serialized, {
-    headers: { 'content-type': 'application/json' },
-  }));
-  lastSavedClientState = serialized;
+function saveClientState() {
+  if (typeof caches.open !== 'function' || typeof Response !== 'function') return Promise.resolve();
+  const task = clientStateSaveQueue.then(async () => {
+    const serialized = serializeClientState();
+    if (serialized === lastSavedClientState) return;
+    const cache = await caches.open(clientStateCacheName);
+    await cachePut(cache, clientStateUrl, new Response(serialized, {
+      headers: { 'content-type': 'application/json' },
+    }));
+    lastSavedClientState = serialized;
+  });
+  clientStateSaveQueue = task.catch(() => {});
+  return task;
 }
 
 function expectedHashValues(url) {

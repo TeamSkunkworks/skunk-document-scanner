@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
 import vm from 'node:vm';
 
 const scope = 'https://example.com/app/';
@@ -42,6 +41,8 @@ function createInstrumentedSwEnv(release, {
   clientsState = { list: [] },
   fetchImpl,
   digestHook,
+  clientStatePutHook,
+  cacheMatchHook,
 } = {}) {
   const listeners = new Map();
   let skipWaitingCalls = 0;
@@ -58,11 +59,16 @@ function createInstrumentedSwEnv(release, {
       return {
         async put(key, response) {
           const url = requestUrl(key);
-          if (name === clientStateCacheName) clientStatePuts += 1;
+          if (name === clientStateCacheName) {
+            clientStatePuts += 1;
+            if (clientStatePutHook) await clientStatePutHook(url, response, clientStatePuts);
+          }
           map.set(url, response);
         },
         async match(key) {
-          const response = map.get(requestUrl(key));
+          const url = requestUrl(key);
+          if (cacheMatchHook) await cacheMatchHook(name, url);
+          const response = map.get(url);
           return response?.clone ? response.clone() : response ?? null;
         },
         async keys() {
@@ -279,7 +285,7 @@ test('optional status and prepare run with bounded concurrency, deterministic or
   assert.ok(maxFetchInFlight >= 2 && maxFetchInFlight <= 4, `expected bounded prepare concurrency in [2, 4], got ${maxFetchInFlight}`);
 });
 
-test('benchmark: concurrent optional status verification achieves wall-clock speedup over sequential hashing and stays well under 5000 ms', async () => {
+test('concurrent optional status verification hashes multi-MiB assets and saturates concurrency bound 4 deterministically', async () => {
   const optionalFiles = Array.from({ length: 8 }, (_, index) => `assets/heavy-${index}.bin`);
   const sizes = [7_580_000, 4_090_000, 1_900_000, 1_100_000, 900_000, 650_000, 450_000, 230_000];
   const buffers = sizes.map((size, index) => {
@@ -292,63 +298,78 @@ test('benchmark: concurrent optional status verification achieves wall-clock spe
     ...Object.fromEntries(optionalFiles.map((file, index) => [file, buffers[index]])),
   };
   const release = buildRelease({
-    revision: 'rev-bench',
+    revision: 'rev-heavy',
     files: ['index.html'],
     optionalFiles,
     groups: { all: optionalFiles },
     contents,
   });
 
-  const buildStore = () => new Map([
+  const realStore = new Map([
     [`skunk-scan:${scope}:optional`, new Map(optionalFiles.map((file) => [`${scope}${file}`, new Response(contents[file])]))],
   ]);
-
-  const realStart = performance.now();
-  const realEnv = createInstrumentedSwEnv(release, { store: buildStore() });
+  const realEnv = createInstrumentedSwEnv(release, { store: realStore });
   const [realReply] = await realEnv.sendMessage({ type: 'skunk:optional-resources-status', groups: ['all'] });
-  const realElapsedMs = performance.now() - realStart;
   assert.equal(realReply.state, 'ready');
   assert.equal(realReply.completed, 8);
-  assert.ok(realElapsedMs < 5000, `real 16.12 MiB verification took ${realElapsedMs.toFixed(1)} ms`);
-
-  const simulatedDigestMs = 25;
-  const sequentialStart = performance.now();
-  for (const file of optionalFiles) {
-    await delay(simulatedDigestMs);
-    await globalThis.crypto.subtle.digest('SHA-256', Buffer.from(file));
-  }
-  const sequentialMs = performance.now() - sequentialStart;
+  assert.deepEqual([...realReply.missing], []);
 
   const smallContents = {
     'index.html': '<html>ok</html>',
     ...Object.fromEntries(optionalFiles.map((file) => [file, file])),
   };
   const smallRelease = buildRelease({
-    revision: 'rev-bench-sim',
+    revision: 'rev-barrier',
     files: ['index.html'],
     optionalFiles,
     groups: { all: optionalFiles },
     contents: smallContents,
   });
-  const simStore = new Map([
+  const barrierStore = new Map([
     [`skunk-scan:${scope}:optional`, new Map(optionalFiles.map((file) => [`${scope}${file}`, new Response(file)]))],
   ]);
-  const simEnv = createInstrumentedSwEnv(smallRelease, {
-    store: simStore,
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let digestCalls = 0;
+  let barrierReleased = false;
+  let releaseBarrier;
+  const barrier = new Promise((resolve) => {
+    releaseBarrier = () => {
+      if (barrierReleased) return;
+      barrierReleased = true;
+      resolve();
+    };
+  });
+  const fallbackTimer = setTimeout(releaseBarrier, 100);
+
+  const barrierEnv = createInstrumentedSwEnv(smallRelease, {
+    store: barrierStore,
     async digestHook(algorithm, buffer) {
-      await delay(simulatedDigestMs);
-      return globalThis.crypto.subtle.digest(algorithm, buffer);
+      digestCalls += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (!barrierReleased) {
+        if (inFlight === 4) {
+          clearTimeout(fallbackTimer);
+          releaseBarrier();
+        }
+        await barrier;
+      }
+      try {
+        return await globalThis.crypto.subtle.digest(algorithm, buffer);
+      } finally {
+        inFlight -= 1;
+      }
     },
   });
-  const parallelStart = performance.now();
-  const [simReply] = await simEnv.sendMessage({ type: 'skunk:optional-resources-status', groups: ['all'] });
-  const parallelMs = performance.now() - parallelStart;
 
-  assert.equal(simReply.state, 'ready');
-  assert.ok(
-    parallelMs < sequentialMs * 0.6,
-    `expected concurrent verification (${parallelMs.toFixed(1)} ms) to be significantly faster than sequential (${sequentialMs.toFixed(1)} ms)`,
-  );
+  const [barrierReply] = await barrierEnv.sendMessage({ type: 'skunk:optional-resources-status', groups: ['all'] });
+  clearTimeout(fallbackTimer);
+  assert.equal(barrierReply.state, 'ready');
+  assert.equal(barrierReply.completed, 8);
+  assert.equal(digestCalls, 8);
+  assert.equal(maxInFlight, 4);
 });
 
 test('client registration writes .skunk-clients at most once per state change and skips redundant legacy cache scans', async () => {
@@ -433,4 +454,90 @@ test('SKIP_WAITING runs inspectPrecache exactly once before skipWaiting', async 
   assert.deepEqual([...reply.missing], []);
   assert.equal(env.stats().skipWaitingCalls, 1);
   assert.equal(digestCalls, files.length);
+});
+
+test('overlapping saveClientState writes are serialized and persist the latest client state', async () => {
+  const release = buildRelease({
+    revision: 'rev-serial',
+    files: ['index.html'],
+    contents: { 'index.html': '<html>ok</html>' },
+  });
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-serial`, new Map([[`${scope}index.html`, new Response('<html>ok</html>')]])],
+  ]);
+  const clientsState = { list: ['tab-1', 'tab-2'] };
+  let activePuts = 0;
+  let maxConcurrentPuts = 0;
+  let releaseFirstPut;
+  const firstPutStarted = new Promise((resolve) => {
+    releaseFirstPut = resolve;
+  });
+  let unblockFirstPut;
+  const firstPutGate = new Promise((resolve) => {
+    unblockFirstPut = resolve;
+  });
+
+  const env = createInstrumentedSwEnv(release, {
+    store,
+    clientsState,
+    async clientStatePutHook(_url, _response, count) {
+      activePuts += 1;
+      maxConcurrentPuts = Math.max(maxConcurrentPuts, activePuts);
+      try {
+        if (count === 1) {
+          releaseFirstPut();
+          await firstPutGate;
+        }
+      } finally {
+        activePuts -= 1;
+      }
+    },
+  });
+
+  const first = env.sendMessage({ type: 'skunk:client-register', revision: 'rev-serial' }, 'tab-1');
+  await firstPutStarted;
+  const second = env.sendMessage({ type: 'skunk:client-register', revision: 'rev-serial' }, 'tab-2');
+  unblockFirstPut();
+  await Promise.all([first, second]);
+
+  assert.equal(maxConcurrentPuts, 1);
+  const persisted = store.get(`skunk-scan:${scope}:clients`).get(`${scope}.skunk-clients`);
+  assert.deepEqual(await persisted.json(), {
+    'tab-1': `skunk-scan:${scope}:rev-serial`,
+    'tab-2': `skunk-scan:${scope}:rev-serial`,
+  });
+});
+
+test('mapWithConcurrency stops scheduling remaining work and settles in-flight workers before rejecting', async () => {
+  const files = Array.from({ length: 8 }, (_, index) => `assets/part-${index}.js`);
+  const contents = Object.fromEntries(files.map((file, index) => [file, `body-${index}`]));
+  const release = buildRelease({ revision: 'rev-abort', files, contents });
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-abort`, new Map(files.map((file) => [`${scope}${file}`, new Response(contents[file])]))],
+  ]);
+
+  let inFlightMatches = 0;
+  let startedMatches = 0;
+  const env = createInstrumentedSwEnv(release, {
+    store,
+    async cacheMatchHook(cacheName, url) {
+      if (cacheName !== `skunk-scan:${scope}:rev-abort`) return;
+      startedMatches += 1;
+      inFlightMatches += 1;
+      try {
+        if (url.endsWith('part-1.js')) {
+          throw new DOMException('storage unavailable', 'InvalidStateError');
+        }
+        await delay(20);
+      } finally {
+        inFlightMatches -= 1;
+      }
+    },
+  });
+
+  const [reply] = await env.sendMessage({ type: 'skunk:repair-precache' });
+  assert.equal(reply.complete, false);
+  assert.equal(reply.code, 'unavailable');
+  assert.equal(inFlightMatches, 0);
+  assert.ok(startedMatches < files.length, `expected remaining items not to start after failure, started ${startedMatches}/${files.length}`);
 });
