@@ -77,12 +77,29 @@ async function waitFocused(locator) {
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.fail('기대한 요소에 포커스가 이동하지 않았어요');
+  let detail = '상태를 읽지 못했어요';
+  try {
+    detail = await locator.evaluate((element) => {
+      const describe = (node) => {
+        if (!node || node === document.body) return 'body';
+        const action = node.getAttribute?.('data-action') || '';
+        const id = node.getAttribute?.('data-id') || '';
+        const current = node.getAttribute?.('aria-current') || '';
+        const name = (node.getAttribute?.('aria-label') || node.textContent || '').trim().slice(0, 40);
+        return `${node.tagName} action=${action} id=${id} current=${current} name=${name}`;
+      };
+      const active = document.activeElement;
+      return `active=${describe(active)} expected=${describe(element)} connected=${element.isConnected}`;
+    });
+  } catch (error) {
+    detail = error instanceof Error ? error.message : String(error);
+  }
+  assert.fail(`기대한 요소에 포커스가 이동하지 않았어요 (${detail})`);
 }
 
-async function activate(page, locator) {
-  await locator.focus();
-  await page.keyboard.press('Enter');
+async function activate(_page, locator) {
+  // One locator action retries when a re-render detaches the row between focus and Enter.
+  await locator.press('Enter');
 }
 
 function pageRows(page) {
