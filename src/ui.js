@@ -200,3 +200,89 @@ export function message(error, fallback = '작업을 완료하지 못했어요.'
   if (isQuotaError(error)) return quotaFailureGuidance('save');
   return /[가-힣]/.test(error?.message ?? '') ? error.message : fallback;
 }
+
+export function conflictPanelMarkup({
+  className = 'ocr-guard',
+  messageAttr = 'data-conflict-message',
+  messageId = '',
+  role = '',
+  labelledBy = '',
+  reapplyClass = 'button primary',
+  preserveClass = 'button secondary',
+  cancelClass = 'button quiet',
+} = {}) {
+  if (typeof messageAttr !== 'string' || !/^[a-z][a-z0-9-]*$/.test(messageAttr)) {
+    throw new TypeError(`Invalid conflict message attribute: ${messageAttr}`);
+  }
+  const panelAttrs = [
+    `class="${escape(className)}"`,
+    'data-conflict-panel',
+    role ? `role="${escape(role)}"` : '',
+    labelledBy ? `aria-labelledby="${escape(labelledBy)}"` : '',
+    'hidden',
+  ].filter(Boolean).join(' ');
+  const messageAttrs = [
+    messageId ? `id="${escape(messageId)}"` : '',
+    messageAttr,
+  ].filter(Boolean).join(' ');
+  return `<div ${panelAttrs}>
+      <p ${messageAttrs}></p>
+      <div class="actions-row">
+        <button type="button" class="${escape(reapplyClass)}" data-conflict-reapply>최신 버전에 다시 적용</button>
+        <button type="button" class="${escape(preserveClass)}" data-conflict-preserve>새 문서로 따로 보관</button>
+        <button type="button" class="${escape(cancelClass)}" data-conflict-cancel>계속 편집</button>
+      </div>
+    </div>`;
+}
+
+export function createConflictController(dialog, {
+  reload,
+  saveAsNew,
+  fallbackMessage = '다른 탭에서 문서가 변경됐어요.',
+  onShow,
+  onClear,
+} = {}) {
+  const panel = dialog.querySelector('[data-conflict-panel]');
+  const messageElement = panel.querySelector('[data-conflict-message], [data-conflict-text]');
+  const reapplyButton = panel.querySelector('[data-conflict-reapply]');
+  const preserveButton = panel.querySelector('[data-conflict-preserve]');
+  const cancelButton = panel.querySelector('[data-conflict-cancel]');
+  let active = null;
+
+  function focusAction() {
+    const target = !reapplyButton.hidden
+      ? reapplyButton
+      : !preserveButton.hidden
+        ? preserveButton
+        : cancelButton;
+    target.focus({ preventScroll: true });
+  }
+
+  function show(error, payload = error) {
+    active = payload;
+    messageElement.textContent = message(error, fallbackMessage);
+    panel.hidden = false;
+    reapplyButton.hidden = error.code !== 'changed' || typeof reload !== 'function';
+    preserveButton.hidden = typeof saveAsNew !== 'function';
+    onShow?.(error, active);
+    focusAction();
+  }
+
+  function clear(...args) {
+    active = null;
+    panel.hidden = true;
+    messageElement.textContent = '';
+    onClear?.(...args);
+  }
+
+  return {
+    reapplyButton,
+    preserveButton,
+    cancelButton,
+    show,
+    clear,
+    focusAction,
+    isOpen: () => !panel.hidden,
+    current: () => active,
+  };
+}
