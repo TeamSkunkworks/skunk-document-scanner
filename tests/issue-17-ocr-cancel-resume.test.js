@@ -77,12 +77,23 @@ test('unit: recognizePages keeps length 4, aborts fetch cleanly, times out unres
 
   const fakeImage = { arrayBuffer: async () => new ArrayBuffer(4) };
 
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => recognizePages([fakeImage], 'eng', undefined, { signal: preAborted.signal }),
+    (error) => error?.name === 'AbortError' && /중단/.test(error.message),
+  );
+  assert.equal(workers.length, 0);
+
   hangFetch = true;
   const fetchAbort = new AbortController();
   const fetchPromise = recognizePages([fakeImage], 'eng', undefined, { signal: fetchAbort.signal });
   setTimeout(() => fetchAbort.abort(), 15);
   await assert.rejects(fetchPromise, (error) => error?.name === 'AbortError' && /중단/.test(error.message));
-  assert.equal(workers.length, 0);
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, true);
+
+  workers.length = 0;
 
   hangFetch = false;
   hangRecognizeAt = 1;
@@ -430,7 +441,27 @@ test('E2E: cancel mid-run, unresponsive timeout, partial apply, and resume witho
 test('unit: kor+eng 모델 로드 중 한 요청이 실패하면 나머지 readAsset signal을 즉시 중단한다', async (t) => {
   const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
   const originalFetch = globalThis.fetch;
+  const originalWorker = globalThis.Worker;
   const signals = new Map();
+  const workers = [];
+  globalThis.Worker = class MockWorker {
+    constructor() {
+      this.actions = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage({ jobId, action }) {
+      this.actions.push(action);
+      if (action === 'load') return;
+      queueMicrotask(() => {
+        if (this.terminated) return;
+        this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+      });
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
   globalThis.fetch = async (url, options = {}) => {
     const key = String(url);
     signals.set(key, options.signal);
@@ -451,8 +482,161 @@ test('unit: kor+eng 모델 로드 중 한 요청이 실패하면 나머지 readA
     const engEntry = [...signals.entries()].find(([url]) => url.includes('eng'));
     assert.ok(engEntry, 'eng model fetch가 시작되어야 합니다');
     assert.equal(engEntry[1]?.aborted, true);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
   } finally {
     globalThis.fetch = originalFetch;
+    globalThis.Worker = originalWorker;
+    releaseOcrWorker?.();
+  }
+});
+
+test('unit: 모델 다운로드와 워커 코어 로드가 병렬로 시작되어 최대 지연 시간 내에 완료된다', async (t) => {
+  const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
+  const originalFetch = globalThis.fetch;
+  const originalWorker = globalThis.Worker;
+  const delayMs = 120;
+  let fetchResolved = false;
+  let loadResolved = false;
+  let loadStartedBeforeFetchResolved = false;
+  let fetchStartedBeforeLoadResolved = false;
+  const workers = [];
+
+  globalThis.Worker = class DelayedLoadWorker {
+    constructor() {
+      this.actions = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage({ jobId, action }) {
+      this.actions.push(action);
+      if (action === 'load') {
+        loadStartedBeforeFetchResolved = !fetchResolved;
+        setTimeout(() => {
+          if (this.terminated) return;
+          loadResolved = true;
+          this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+        }, delayMs);
+        return;
+      }
+      queueMicrotask(() => {
+        if (this.terminated) return;
+        const data = action === 'recognize'
+          ? { text: 'parallel-ok', blocks: [{ paragraphs: [{ lines: [{ text: 'parallel-ok', bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } }] }] }] }
+          : {};
+        this.onmessage?.({ data: { jobId, status: 'resolve', data } });
+      });
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  globalThis.fetch = () => {
+    fetchStartedBeforeLoadResolved = !loadResolved;
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        fetchResolved = true;
+        resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+      }, delayMs);
+    });
+  };
+
+  try {
+    const startedAt = performance.now();
+    const results = await recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng');
+    const elapsedMs = performance.now() - startedAt;
+    assert.equal(results[0].text, 'parallel-ok');
+    assert.equal(loadStartedBeforeFetchResolved, true);
+    assert.equal(fetchStartedBeforeLoadResolved, true);
+    assert.ok(elapsedMs < delayMs * 1.85, `Expected parallel startup (< ${delayMs * 1.85}ms), got ${elapsedMs}ms`);
+    assert.equal(workers.length, 1);
+    assert.deepEqual(workers[0].actions, ['load', 'loadLanguage', 'initialize', 'recognize']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.Worker = originalWorker;
+    releaseOcrWorker?.();
+  }
+});
+
+test('unit: 워커 load 실패 또는 타임아웃 시 진행 중인 readAsset signal을 즉시 중단하고 워커를 종료한다', async (t) => {
+  const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
+  const originalFetch = globalThis.fetch;
+  const originalWorker = globalThis.Worker;
+  let loadMode = 'reject';
+  const signals = new Map();
+  const workers = [];
+
+  globalThis.Worker = class FailingLoadWorker {
+    constructor() {
+      this.actions = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage({ jobId, action }) {
+      this.actions.push(action);
+      if (action === 'load') {
+        if (loadMode === 'reject') {
+          queueMicrotask(() => {
+            if (this.terminated) return;
+            this.onmessage?.({ data: { jobId, status: 'reject', data: 'worker core load failed' } });
+          });
+        }
+        return;
+      }
+      queueMicrotask(() => {
+        if (this.terminated) return;
+        this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+      });
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  globalThis.fetch = (url, options = {}) => {
+    const key = String(url);
+    signals.set(key, options.signal);
+    return new Promise((_, reject) => {
+      if (options.signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      options.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      }, { once: true });
+    });
+  };
+
+  try {
+    loadMode = 'reject';
+    await assert.rejects(
+      () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng'),
+      /worker core load failed/,
+    );
+    assert.equal(signals.size, 2);
+    for (const signal of signals.values()) {
+      assert.equal(signal?.aborted, true);
+    }
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+
+    signals.clear();
+    workers.length = 0;
+    loadMode = 'timeout';
+    await assert.rejects(
+      () => recognizePages([{ arrayBuffer: async () => new ArrayBuffer(4) }], 'kor+eng', undefined, { startupTimeoutMs: 30 }),
+      /문자 인식 엔진 초기화 시간이 초과되었습니다/,
+    );
+    assert.equal(signals.size, 2);
+    for (const signal of signals.values()) {
+      assert.equal(signal?.aborted, true);
+    }
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].terminated, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.Worker = originalWorker;
     releaseOcrWorker?.();
   }
 });

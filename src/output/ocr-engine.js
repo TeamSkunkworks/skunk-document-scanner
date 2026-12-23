@@ -140,39 +140,37 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
     reused = true;
   } else {
     releaseOcrWorker();
-    const assetController = new AbortController();
-    const onAbort = () => assetController.abort();
+    const startupController = new AbortController();
+    const onAbort = () => startupController.abort();
     if (signal) {
-      if (signal.aborted) assetController.abort();
+      if (signal.aborted) startupController.abort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
-    let langs;
     try {
-      langs = await Promise.all(language.split('+').map(async (code) => ({
-        code,
-        data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', assetController.signal)),
-      })));
-    } catch (error) {
-      assetController.abort();
-      throw error;
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-    }
-    if (signal?.aborted) throw ocrAbortError();
-    worker = createOcrWorker();
-    try {
+      if (signal?.aborted) throw ocrAbortError();
       function reportStartup({ status, progress }) {
         const range = startupProgress[status];
         if (range) report(range[0] + range[1] * progress);
       }
       const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
-      await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, signal);
+      worker = createOcrWorker();
+      const [langs] = await Promise.all([
+        Promise.all(language.split('+').map(async (code) => ({
+          code,
+          data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', startupController.signal)),
+        }))),
+        worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, startupController.signal),
+      ]);
+      if (signal?.aborted) throw ocrAbortError();
       await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
         langs.map(({ data }) => data.buffer), startupTimeoutMs, signal);
       await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], startupTimeoutMs, signal);
     } catch (error) {
-      worker.terminate();
+      startupController.abort();
+      worker?.terminate();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
