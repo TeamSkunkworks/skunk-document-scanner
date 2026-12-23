@@ -198,9 +198,44 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
 
 const pageTool = (name, label, action) => `<button type="button" class="button secondary" data-action="${action}">${icon(name)}${label}</button>`;
 
+export function documentPageState(index, count, page) {
+  const number = index + 1;
+  return {
+    previewAlt: `스캔 문서 ${number}페이지`,
+    counterText: `${number} / ${count}`,
+    hasOcrText: Boolean(page?.ocr?.text),
+    ocrChipText: '텍스트 있음',
+    moveBeforeDisabled: index === 0,
+    moveAfterDisabled: index === count - 1,
+    moveHintText: `현재 ${number}페이지`,
+  };
+}
+
+export function pageOcrChipMarkup(pageState) {
+  return pageState.hasOcrText ? `<span class="ocr-chip">${pageState.ocrChipText}</span>` : '';
+}
+
+export function syncPageOcrChip(container, pageState) {
+  if (!container) return;
+  const existing = container.querySelector('.ocr-chip');
+  if (pageState.hasOcrText) {
+    if (existing) {
+      existing.textContent = pageState.ocrChipText;
+    } else {
+      const chip = (container.ownerDocument ?? document).createElement('span');
+      chip.className = 'ocr-chip';
+      chip.textContent = pageState.ocrChipText;
+      container.append(chip);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
+  const pageState = selected ? documentPageState(index, count, selected) : null;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
@@ -211,10 +246,10 @@ export function documentView(doc, selected, imageURL) {
     </header>
     <div class="document-layout">
       <section class="page-view" aria-label="선택한 페이지">
-        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지" draggable="false"><span class="page-counter">${index + 1} / ${count}</span></div>
+        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="${pageState.previewAlt}" draggable="false"><span class="page-counter">${pageState.counterText}</span></div>
           <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
           <div class="page-toolbar">
-            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${selected.ocr?.text ? '<span class="ocr-chip">텍스트 있음</span>' : ''}</div>
+            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${pageOcrChipMarkup(pageState)}</div>
             <div class="zoom-tools" role="group" aria-label="페이지 확대">
               <button type="button" class="icon-button" data-action="zoom-out" aria-label="축소" disabled>${icon('zoom-out')}</button>
               <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
@@ -227,14 +262,14 @@ export function documentView(doc, selected, imageURL) {
               <button type="button" class="icon-button" data-action="pan-left" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>
               <button type="button" class="icon-button" data-action="pan-right" aria-label="오른쪽으로 이동" disabled>${icon('right')}</button>
             </div>
-            <div><span class="page-order-tools" role="group" aria-label="페이지 순서 이동"><button type="button" class="button secondary page-order-button" data-action="move-before" aria-label="페이지를 앞으로 이동" title="페이지를 앞으로 이동"${index === 0 ? ' disabled' : ''}>${icon('page-before')}<span>앞으로</span></button>
-              <button type="button" class="button secondary page-order-button" data-action="move-after" aria-label="페이지를 뒤로 이동" title="페이지를 뒤로 이동"${index === count - 1 ? ' disabled' : ''}>${icon('page-after')}<span>뒤로</span></button></span>
+            <div><span class="page-order-tools" role="group" aria-label="페이지 순서 이동"><button type="button" class="button secondary page-order-button" data-action="move-before" aria-label="페이지를 앞으로 이동" title="페이지를 앞으로 이동"${pageState.moveBeforeDisabled ? ' disabled' : ''}>${icon('page-before')}<span>앞으로</span></button>
+              <button type="button" class="button secondary page-order-button" data-action="move-after" aria-label="페이지를 뒤로 이동" title="페이지를 뒤로 이동"${pageState.moveAfterDisabled ? ' disabled' : ''}>${icon('page-after')}<span>뒤로</span></button></span>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
           </div>
           ${count > 1 ? `<form class="page-toolbar page-move-form" data-page-move novalidate>
             <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required aria-describedby="page-move-hint"></label>
               <button type="submit" class="button secondary">이동</button></div>
-            <p id="page-move-hint" class="field-hint">현재 ${index + 1}페이지</p>
+            <p id="page-move-hint" class="field-hint">${pageState.moveHintText}</p>
             <p id="page-move-error" class="field-error" data-page-move-error role="alert"></p>
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
