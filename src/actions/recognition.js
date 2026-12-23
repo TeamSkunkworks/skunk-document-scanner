@@ -12,7 +12,7 @@ import {
 import { formatPageRanges } from './export.js';
 import { openDiagnostics, recordOcrFailure } from '../diagnostics.js';
 import { isLibraryConflict } from '../store.js';
-import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
+import { createViewportZoomController, defaultPanStep, formatZoom, maxZoom } from '../zoom.js';
 
 function normalizeCorrection(text) {
   return text.trimEnd().replace(/^\s*[\r\n]/, '');
@@ -173,24 +173,32 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   let photoSource = undefined;
   let photoBlob = null;
   let photoUrl = '';
-  let photoZoom = { scale: 1, x: 0, y: 0 };
-  let photoPanDrag = null;
   let lastTextareaSelection = null;
   let textareaWasLastFocusedControl = false;
   let photoReturnFocus = false;
   let photoReturnSelection = null;
-  const photoPanStep = 56;
-  const photoPinch = createPinchController({
-    getState: () => photoZoom,
-    getCenter: () => {
-      const rect = photoViewport?.getBoundingClientRect();
-      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
-    },
-    apply: ({ scale, x, y }) => {
-      photoZoom.scale = scale;
-      photoZoom.x = x;
-      photoZoom.y = y;
-      applyPhotoZoom();
+  const photoZoom = createViewportZoomController({
+    getViewport: () => photoViewport,
+    getContent: () => photoImage,
+    canInteract: () => !operationBusy(),
+    shouldClamp: () => photoOpen,
+    onPinchEnd: () => applyPhotoZoom(),
+    onApply: ({ state }) => {
+      photoZoomLevel.textContent = formatZoom(state.scale);
+      const busy = operationBusy();
+      const activeElement = document.activeElement;
+      const shouldRelocateFocus = !busy && state.scale <= 1 && activeElement
+        && (photoPanTools?.contains(activeElement) || activeElement === photoZoomOutButton || activeElement === photoZoomFitButton);
+      if (photoPanTools && !photoZoom.pinchActive()) photoPanTools.hidden = state.scale <= 1;
+      photoToggle.disabled = busy || !photoBlob;
+      photoZoomOutButton.disabled = busy || state.scale <= 1;
+      photoZoomInButton.disabled = busy || state.scale >= maxZoom;
+      photoZoomFitButton.disabled = busy || state.scale <= 1;
+      for (const button of photoPanButtons) button.disabled = busy || state.scale <= 1;
+      if (shouldRelocateFocus) {
+        const target = !photoZoomInButton.disabled ? photoZoomInButton : photoViewport;
+        target.focus?.({ preventScroll: true });
+      }
     },
   });
 
@@ -214,41 +222,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   }
 
   function applyPhotoZoom() {
-    if (!photoImage || !photoViewport) return;
-    photoZoom.scale = clampZoom(photoZoom.scale);
-    if (photoZoom.scale <= 1) {
-      photoZoom.scale = 1;
-      photoZoom.x = 0;
-      photoZoom.y = 0;
-    } else if (photoOpen && photoImage.offsetWidth && photoImage.offsetHeight && photoViewport.clientWidth && photoViewport.clientHeight) {
-      const style = getComputedStyle(photoViewport);
-      const pan = clampedPan(photoZoom, {
-        contentWidth: photoImage.offsetWidth,
-        contentHeight: photoImage.offsetHeight,
-        viewportWidth: photoViewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-        viewportHeight: photoViewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
-        scale: photoZoom.scale,
-      });
-      photoZoom.x = pan.x;
-      photoZoom.y = pan.y;
-    }
-    photoImage.style.transform = photoZoom.scale === 1 ? '' : `translate(${photoZoom.x}px, ${photoZoom.y}px) scale(${photoZoom.scale})`;
-    photoViewport.classList.toggle('zoomed', photoZoom.scale > 1);
-    photoZoomLevel.textContent = formatZoom(photoZoom.scale);
-    const busy = operationBusy();
-    const activeElement = document.activeElement;
-    const shouldRelocateFocus = !busy && photoZoom.scale <= 1 && activeElement
-      && (photoPanTools?.contains(activeElement) || activeElement === photoZoomOutButton || activeElement === photoZoomFitButton);
-    if (photoPanTools && !photoPinch.active()) photoPanTools.hidden = photoZoom.scale <= 1;
-    photoToggle.disabled = busy || !photoBlob;
-    photoZoomOutButton.disabled = busy || photoZoom.scale <= 1;
-    photoZoomInButton.disabled = busy || photoZoom.scale >= maxZoom;
-    photoZoomFitButton.disabled = busy || photoZoom.scale <= 1;
-    for (const button of photoPanButtons) button.disabled = busy || photoZoom.scale <= 1;
-    if (shouldRelocateFocus) {
-      const target = !photoZoomInButton.disabled ? photoZoomInButton : photoViewport;
-      target.focus?.({ preventScroll: true });
-    }
+    photoZoom.apply();
   }
 
   function syncPhotoImage() {
@@ -259,10 +233,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoBlob = source instanceof Blob ? source : null;
       photoUrl = photoBlob ? URL.createObjectURL(photoBlob) : '';
-      photoZoom = { scale: 1, x: 0, y: 0 };
-      photoPinch.reset();
-      photoPanDrag = null;
-      photoViewport.classList.remove('dragging');
+      photoZoom.reset({ apply: false });
     }
     if (photoUrl) photoImage.src = photoUrl;
     else photoImage.removeAttribute('src');
@@ -280,8 +251,8 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   function cleanupPhotoView() {
     window.removeEventListener('resize', handlePhotoResize);
     document.removeEventListener('selectionchange', handleTextareaSelectionChange);
-    photoPinch.reset();
-    photoPanDrag = null;
+    unbindPhotoZoom();
+    photoZoom.resetGestures();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoUrl = '';
     photoBlob = null;
@@ -319,9 +290,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     dialog.classList.remove('ocr-photo-open');
     photoToggle.setAttribute('aria-expanded', 'false');
     photoToggleLabel.textContent = '현재 페이지 사진 보기';
-    photoPinch.reset();
-    photoPanDrag = null;
-    photoViewport.classList.remove('dragging');
+    photoZoom.resetGestures();
     photoReturnFocus = false;
     photoReturnSelection = null;
     if (restoreFocus && dialog.open) {
@@ -343,95 +312,25 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
   }
 
-  function setPhotoZoom(scale) {
-    photoZoom.scale = clampZoom(scale);
-    applyPhotoZoom();
-  }
-
-  function panPhotoZoom(dx, dy) {
-    if (photoZoom.scale <= 1) return;
-    photoZoom.x += dx;
-    photoZoom.y += dy;
-    applyPhotoZoom();
-  }
-
   function handlePhotoResize() {
     if (photoOpen) applyPhotoZoom();
-  }
-
-  function handlePhotoKeydown(event) {
-    if (event.target !== event.currentTarget || operationBusy()) return;
-    const directions = { ArrowUp: [0, -photoPanStep], ArrowDown: [0, photoPanStep], ArrowLeft: [-photoPanStep, 0], ArrowRight: [photoPanStep, 0] };
-    const direction = directions[event.key];
-    if (direction) {
-      event.preventDefault();
-      panPhotoZoom(direction[0], direction[1]);
-    } else if (event.key === '+' || event.key === '=') {
-      event.preventDefault();
-      setPhotoZoom(nextZoom(photoZoom.scale, 1));
-    } else if (event.key === '-' || event.key === '_') {
-      event.preventDefault();
-      setPhotoZoom(nextZoom(photoZoom.scale, -1));
-    } else if (event.key === '0') {
-      event.preventDefault();
-      setPhotoZoom(1);
-    }
-  }
-
-  function startPhotoPan(event) {
-    if (operationBusy() || event.target.closest?.('button')) return;
-    if (photoPinch.down(event)) {
-      photoPanDrag = null;
-      photoViewport.classList.remove('dragging');
-      return;
-    }
-    if (photoPinch.active() || photoZoom.scale <= 1 || event.button !== 0) return;
-    photoPanDrag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: photoZoom.x, originY: photoZoom.y };
-    photoViewport.setPointerCapture?.(event.pointerId);
-    photoViewport.classList.add('dragging');
-  }
-
-  function movePhotoPan(event) {
-    if (photoPinch.move(event)) return;
-    if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
-    photoZoom.x = photoPanDrag.originX + event.clientX - photoPanDrag.startX;
-    photoZoom.y = photoPanDrag.originY + event.clientY - photoPanDrag.startY;
-    applyPhotoZoom();
-  }
-
-  function endPhotoPan(event) {
-    photoPinch.up(event);
-    if (!photoPinch.pointerCount()) applyPhotoZoom();
-    if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
-    photoViewport.classList.remove('dragging');
-    photoPanDrag = null;
   }
 
   photoToggle.addEventListener('click', () => {
     if (photoOpen) closePhotoPanel();
     else openPhotoPanel();
   });
-  photoZoomInButton.addEventListener('click', () => setPhotoZoom(nextZoom(photoZoom.scale, 1)));
-  photoZoomOutButton.addEventListener('click', () => setPhotoZoom(nextZoom(photoZoom.scale, -1)));
-  photoZoomFitButton.addEventListener('click', () => setPhotoZoom(1));
+  photoZoomInButton.addEventListener('click', () => photoZoom.stepZoom(1));
+  photoZoomOutButton.addEventListener('click', () => photoZoom.stepZoom(-1));
+  photoZoomFitButton.addEventListener('click', () => photoZoom.reset());
   for (const button of photoPanButtons) {
     button.addEventListener('click', () => {
-      const directions = { up: [0, -photoPanStep], down: [0, photoPanStep], left: [-photoPanStep, 0], right: [photoPanStep, 0] };
+      const directions = { up: [0, -defaultPanStep], down: [0, defaultPanStep], left: [-defaultPanStep, 0], right: [defaultPanStep, 0] };
       const direction = directions[button.dataset.photoPan];
-      if (direction) panPhotoZoom(direction[0], direction[1]);
+      if (direction) photoZoom.panBy(direction[0], direction[1]);
     });
   }
-  photoViewport.addEventListener('keydown', handlePhotoKeydown);
-  photoViewport.addEventListener('pointerdown', startPhotoPan);
-  photoViewport.addEventListener('pointermove', movePhotoPan);
-  photoViewport.addEventListener('pointerup', endPhotoPan);
-  photoViewport.addEventListener('pointercancel', endPhotoPan);
-  photoViewport.addEventListener('wheel', (event) => {
-    if (operationBusy() || !(event.ctrlKey || event.metaKey)) return;
-    event.preventDefault();
-    const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
-    setPhotoZoom(photoZoom.scale * Math.exp(-deltaY * 0.0015));
-  }, { passive: false });
+  const unbindPhotoZoom = photoZoom.bind(photoViewport);
   photoImage.addEventListener('load', () => {
     if (photoOpen) applyPhotoZoom();
   });
