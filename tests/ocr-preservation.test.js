@@ -559,6 +559,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await dialog.getByRole('button', { name: '닫기' }).click();
     await page.reload();
     await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    await dialog.waitFor();
     assert.equal(await preservedPanel.isVisible(), false);
     assert.deepEqual(externalRequests, []);
     assert.deepEqual(errors, []);
