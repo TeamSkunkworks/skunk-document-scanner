@@ -108,7 +108,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function scheduleAutoSplitRefresh() {
     cancelPendingAutoSplit();
-    if (!isBook() || tab === 'result' || settings.split != null || autoSplit != null) return;
+    if (!isBook() || tab === 'result' || settings.split != null || hasAutoSplit()) return;
     autoSplitTimer = setTimeout(() => {
       autoSplitTimer = null;
       if (!dialog.open || working || confirmingDiscard) return;
@@ -384,7 +384,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (next.x !== current.x || next.y !== current.y) {
       upgradeLegacyErasures();
       settings.corners[index] = next;
-      autoSplit = undefined;
       refresh({ deferAutoSplit: true });
       scheduleAutoSplitRefresh();
     }
@@ -471,7 +470,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     frame = requestAnimationFrame(() => {
       if (working || generation !== previewGeneration) return;
       try {
-        const shouldSkipAutoSplit = deferAutoSplit && tab !== 'result' && settings.split == null && autoSplit == null;
+        const shouldSkipAutoSplit = deferAutoSplit && tab !== 'result' && settings.split == null && !hasAutoSplit();
         if (isBook() && !shouldSkipAutoSplit) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previewSide = isBook() ? normalizeSide(activeSide) : 0;
@@ -514,7 +513,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function setPoint(event, index) {
     upgradeLegacyErasures();
     settings.corners[index] = pointerToNormalized(event, sourceSheet.getBoundingClientRect());
-    autoSplit = undefined;
     cancelPendingAutoSplit();
     refresh({ deferAutoSplit: true });
   }
