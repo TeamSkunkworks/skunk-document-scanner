@@ -128,13 +128,17 @@ export function createStorageUI({ app, getNavigation }) {
     storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
   }
 
+  function announceOfflineStatus() {
+    if (!app.querySelector('[data-storage-panel]')) return;
+    const copy = storageStatusCopy(storageStatus);
+    if (copy.offlineLabel === lastOfflineAnnouncement) return;
+    lastOfflineAnnouncement = copy.offlineLabel;
+    announce(copy.offlineLabel);
+  }
+
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
-    const copy = storageStatusCopy(storageStatus);
-    if (copy.offlineLabel !== lastOfflineAnnouncement) {
-      lastOfflineAnnouncement = copy.offlineLabel;
-      announce(copy.offlineLabel);
-    }
+    announceOfflineStatus();
     updatePanel();
   }
 
