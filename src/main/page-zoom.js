@@ -5,9 +5,17 @@ export function createPageZoomController({ app, getCurrentPage }) {
   const controller = createViewportZoomController({
     getViewport: () => app.querySelector('[data-page-viewport]'),
     getContent: (viewport) => viewport?.querySelector('img'),
-    onApply: ({ state }) => {
+    onApply: ({ state, viewport }) => {
       const level = app.querySelector('[data-zoom-level]');
       if (level) level.textContent = formatZoom(state.scale);
+      const panTools = app.querySelector('[data-pan-tools]');
+      const zoomInButton = app.querySelector('[data-action="zoom-in"]');
+      const zoomOutButton = app.querySelector('[data-action="zoom-out"]');
+      const zoomFitButton = app.querySelector('[data-action="zoom-fit"]');
+      const activeElement = document.activeElement;
+      const shouldRelocateFocus = state.scale <= 1 && activeElement
+        && (panTools?.contains(activeElement) || activeElement === zoomOutButton || activeElement === zoomFitButton);
+      if (panTools) panTools.hidden = state.scale <= 1;
       const states = [
         ['zoom-out', state.scale > 1],
         ['zoom-fit', state.scale > 1],
@@ -20,6 +28,10 @@ export function createPageZoomController({ app, getCurrentPage }) {
       for (const [action, enabled] of states) {
         const button = app.querySelector(`[data-action="${action}"]`);
         if (button) button.disabled = !enabled;
+      }
+      if (shouldRelocateFocus) {
+        const target = zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport;
+        target.focus?.({ preventScroll: true });
       }
     },
   });

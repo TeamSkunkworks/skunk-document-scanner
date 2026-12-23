@@ -321,3 +321,88 @@ test('createViewportZoomController supports pointer drag, pinch handoff, custom 
   assert.equal(viewport.listenerCount('pointerup'), 0);
   assert.equal(viewport.listenerCount('pointercancel'), 0);
 });
+
+test('createViewportZoomController enforces canPan and canInteract on pointerdown and dispatches bound keydown and wheel events', (t) => {
+  withMockBrowserGlobals(t, { innerHeight: 500 });
+  const viewport = createFakeViewport({
+    clientWidth: 200,
+    clientHeight: 200,
+    rect: { left: 0, top: 0, width: 200, height: 200 },
+    padding: { paddingLeft: '0px', paddingRight: '0px', paddingTop: '0px', paddingBottom: '0px' },
+  });
+  const content = createFakeContent({ offsetWidth: 200, offsetHeight: 200 });
+  let interactive = true;
+  let allowPan = true;
+  let pinchStarts = 0;
+  let pinchEnds = 0;
+
+  const controller = createViewportZoomController({
+    getViewport: () => viewport,
+    getContent: () => content,
+    canInteract: () => interactive,
+    canPan: (event) => allowPan && !event.target?.closest?.('button'),
+    onPinchStart: () => {
+      pinchStarts += 1;
+    },
+    onPinchEnd: () => {
+      pinchEnds += 1;
+    },
+  });
+
+  const unbind = controller.bind(viewport);
+  const stageTarget = { closest: () => null };
+
+  const keyZoomIn = createEvent({ key: '+', target: viewport });
+  viewport.dispatch('keydown', keyZoomIn);
+  assert.equal(keyZoomIn.defaultPrevented, true);
+  assert.equal(controller.getState().scale, 1.5);
+
+  const keyPan = createEvent({ key: 'ArrowRight', target: viewport });
+  viewport.dispatch('keydown', keyPan);
+  assert.equal(keyPan.defaultPrevented, true);
+  assert.deepEqual(controller.getState(), { scale: 1.5, x: 50, y: 0 });
+
+  const wheelZoomIn = createEvent({ deltaY: -100, deltaMode: 0, ctrlKey: true, metaKey: false });
+  viewport.dispatch('wheel', wheelZoomIn);
+  assert.equal(wheelZoomIn.defaultPrevented, true);
+  assert.ok(controller.getState().scale > 1.5);
+
+  controller.setScale(2);
+  allowPan = false;
+  viewport.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100, target: stageTarget });
+  assert.equal(viewport.classList.contains('dragging'), false);
+  assert.deepEqual(viewport.captured, []);
+  viewport.dispatch('pointerup', { pointerId: 1 });
+  assert.equal(pinchEnds, 0);
+
+  interactive = false;
+  allowPan = true;
+  viewport.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 80, clientY: 100, target: stageTarget });
+  viewport.dispatch('pointerdown', { pointerId: 3, button: 0, clientX: 120, clientY: 100, target: stageTarget });
+  assert.equal(viewport.classList.contains('dragging'), false);
+  assert.equal(pinchStarts, 0);
+  assert.equal(controller.pinchActive(), false);
+  assert.equal(controller.pointerCount(), 0);
+
+  interactive = true;
+  viewport.dispatch('pointerdown', { pointerId: 4, button: 0, clientX: 80, clientY: 100, target: stageTarget });
+  assert.equal(controller.pointerCount(), 1);
+  viewport.dispatch('pointerdown', { pointerId: 5, button: 0, clientX: 120, clientY: 100, target: stageTarget });
+  assert.equal(pinchStarts, 1);
+  assert.equal(controller.pointerCount(), 2);
+  assert.equal(pinchEnds, 0);
+
+  viewport.dispatch('pointerup', { pointerId: 4 });
+  assert.equal(controller.pointerCount(), 1);
+  assert.equal(pinchEnds, 0);
+
+  viewport.dispatch('pointerup', { pointerId: 5 });
+  assert.equal(controller.pointerCount(), 0);
+  assert.equal(pinchEnds, 1);
+
+  unbind();
+  const afterUnbindKey = createEvent({ key: '0', target: viewport });
+  viewport.dispatch('keydown', afterUnbindKey);
+  assert.equal(afterUnbindKey.defaultPrevented, false);
+  assert.equal(controller.getState().scale, 2);
+});

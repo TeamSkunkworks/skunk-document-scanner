@@ -1,9 +1,10 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
 import { message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi, zoomPanStep } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
+import { defaultPanStep } from './zoom.js';
 
 function canonicalValue(value) {
   if (Array.isArray(value)) return value.map(canonicalValue);
@@ -499,7 +500,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     else if (button.hasAttribute('data-zoom-fit')) zoomPan.fitEditorZoom(tab);
     else if (button.dataset.pan) {
       const [dx, dy] = button.dataset.pan.split(',').map(Number);
-      zoomPan.panEditorZoom(tab, dx * zoomPanStep, dy * zoomPanStep);
+      zoomPan.panEditorZoom(tab, dx * defaultPanStep, dy * defaultPanStep);
     }
     else if (button.dataset.selectCorner != null) selectCorner(Number(button.dataset.selectCorner), true);
     else if (button.dataset.nudge) {

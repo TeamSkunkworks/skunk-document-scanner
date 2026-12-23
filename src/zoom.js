@@ -114,6 +114,7 @@ export function createPinchController({ getState, getCenter, apply }) {
     up,
     reset,
     active: () => pointers.size >= 2,
+    pointerCount: () => pointers.size,
   };
 }
 
@@ -126,10 +127,12 @@ export function createViewportZoomController({
   canPan = (event) => !event.target?.closest?.('button'),
   shouldClamp = () => true,
   onPinchStart,
+  onPinchEnd,
   onApply,
 }) {
   let state = { scale: minZoom, x: 0, y: 0 };
   let panDrag = null;
+  let pinchSession = false;
 
   const pinch = createPinchController({
     getState: () => state,
@@ -197,6 +200,7 @@ export function createViewportZoomController({
   }
 
   function resetGestures() {
+    pinchSession = false;
     pinch.reset();
     clearDrag();
   }
@@ -250,6 +254,7 @@ export function createViewportZoomController({
   function handlePointerDown(event, viewport = getViewport?.()) {
     if (!viewport || !canInteract(event)) return false;
     if (canPinch(event) && pinch.down(event)) {
+      pinchSession = true;
       clearDrag();
       onPinchStart?.();
       return true;
@@ -279,6 +284,10 @@ export function createViewportZoomController({
 
   function handlePointerUp(event) {
     pinch.up(event);
+    if (pinchSession && pinch.pointerCount() === 0) {
+      pinchSession = false;
+      onPinchEnd?.();
+    }
     if (!panDrag || event.pointerId !== panDrag.pointerId) return false;
     clearDrag();
     return true;
@@ -314,6 +323,7 @@ export function createViewportZoomController({
     reset,
     resetGestures,
     pinchActive: () => pinch.active(),
+    pointerCount: () => pinch.pointerCount(),
     panStep,
     handleKeyDown,
     handleWheel,

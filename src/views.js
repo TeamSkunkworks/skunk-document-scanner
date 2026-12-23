@@ -182,14 +182,14 @@ export function documentView(doc, selected, imageURL) {
               <button type="button" class="icon-button" data-action="zoom-in" aria-label="확대">${icon('zoom-in')}</button>
               <button type="button" class="button secondary zoom-fit-button" data-action="zoom-fit" disabled>${icon('fit')}화면 맞춤</button>
             </div>
-            <div class="zoom-tools" role="group" aria-label="확대한 페이지 이동">
+            <div class="zoom-tools" role="group" aria-label="확대한 페이지 이동" data-pan-tools hidden>
               <button type="button" class="icon-button" data-action="pan-up" aria-label="위로 이동" disabled>${icon('up')}</button>
               <button type="button" class="icon-button" data-action="pan-down" aria-label="아래로 이동" disabled>${icon('down')}</button>
               <button type="button" class="icon-button" data-action="pan-left" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>
               <button type="button" class="icon-button" data-action="pan-right" aria-label="오른쪽으로 이동" disabled>${icon('right')}</button>
             </div>
-            <div><button type="button" class="icon-button" aria-label="페이지를 앞으로 이동" data-action="move-before"${index === 0 ? ' disabled' : ''}>${icon('up')}</button>
-              <button type="button" class="icon-button" aria-label="페이지를 뒤로 이동" data-action="move-after"${index === count - 1 ? ' disabled' : ''}>${icon('down')}</button>
+            <div><span class="page-order-tools" role="group" aria-label="페이지 순서 이동"><button type="button" class="button secondary page-order-button" data-action="move-before" aria-label="페이지를 앞으로 이동" title="페이지를 앞으로 이동"${index === 0 ? ' disabled' : ''}>${icon('page-before')}<span>앞으로</span></button>
+              <button type="button" class="button secondary page-order-button" data-action="move-after" aria-label="페이지를 뒤로 이동" title="페이지를 뒤로 이동"${index === count - 1 ? ' disabled' : ''}>${icon('page-after')}<span>뒤로</span></button></span>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
           </div>
           ${count > 1 ? `<form class="page-toolbar" data-page-move novalidate>
