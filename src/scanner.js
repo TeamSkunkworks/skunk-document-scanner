@@ -345,7 +345,6 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   function warnBeforeUnload(event) {
     if (!dialog.open || ended) return;
     event.preventDefault();
-    event.returnValue = true;
   }
 
   function syncBeforeUnload() {

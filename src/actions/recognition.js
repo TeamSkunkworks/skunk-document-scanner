@@ -34,7 +34,6 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   function warnBeforeUnload(event) {
     if (!dialog.open) return;
     event.preventDefault();
-    event.returnValue = true;
   }
 
   const dialog = openDialog('action-dialog ocr-dialog', `

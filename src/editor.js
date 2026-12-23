@@ -85,7 +85,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function warnBeforeUnload(event) {
     if (!dialog.open) return;
     event.preventDefault();
-    event.returnValue = true;
   }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
