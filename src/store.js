@@ -46,6 +46,7 @@ export function isLibraryConflict(error) {
 
 export const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
 export const LIBRARY_CONFLICT_DELETED_MESSAGE = '다른 탭에서 문서가 삭제됐어요. 수정 내용을 새 문서로 따로 보관할 수 있어요.';
+export const LIBRARY_CLOSED_MESSAGE = '다른 탭에서 보관함이 업그레이드됐어요. 새로고침한 뒤 다시 시도해 주세요. 기존 문서는 그대로 있어요.';
 
 export function collectOcrPages(pages) {
   const ocrTexts = [];
@@ -341,7 +342,7 @@ function refreshedSummary(current, { title, updatedAt, revision, pages, rebuildC
   return storedSummary(summary);
 }
 
-export async function openLibrary({ onBlocked, onChange } = {}) {
+export async function openLibrary({ onBlocked, onChange, onVersionChange } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
     if (oldVersion >= 2) return;
@@ -375,18 +376,35 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
   channel?.addEventListener('message', ({ data }) => {
     if (data?.type === 'library-changed') onChange?.(data);
   });
+  let closed = false;
+
+  function ensureOpen() {
+    if (!closed) return;
+    const error = new Error(LIBRARY_CLOSED_MESSAGE);
+    error.name = 'InvalidStateError';
+    throw error;
+  }
+
   db.onversionchange = () => {
+    if (closed) return;
+    closed = true;
     channel?.close();
     db.close();
+    try {
+      onVersionChange?.();
+    } catch {
+    }
   };
 
   function read(store, key) {
+    ensureOpen();
     const data = db.transaction(store).objectStore(store);
     return result(data.get(key));
   }
 
   function write(stores, doc, enqueue) {
     return new Promise((resolve, reject) => {
+      ensureOpen();
       const tx = db.transaction(stores, 'readwrite');
       let failure;
       const fail = (error) => {
@@ -416,8 +434,12 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
   }
 
   return {
-    list: () => result(db.transaction('summaries').objectStore('summaries').getAll()),
+    list: () => {
+      ensureOpen();
+      return result(db.transaction('summaries').objectStore('summaries').getAll());
+    },
     async get(id) {
+      ensureOpen();
       const tx = db.transaction(['documents', 'summaries']);
       const docs = tx.objectStore('documents');
       const [doc, tail, summary] = await Promise.all([
@@ -761,6 +783,7 @@ export async function openLibrary({ onBlocked, onChange } = {}) {
       return { doc: { ...doc, pages: orderedPages, updatedAt, revision: nextRevision }, summary };
     },
     async restore(entries) {
+      ensureOpen();
       for (const entry of entries ?? []) {
         const doc = entry?.doc;
         if (!isSafeId(doc?.id)) throw new Error('백업 파일이 손상되어 복원할 수 없어요. 기존 문서는 그대로 있어요.');

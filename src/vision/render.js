@@ -537,7 +537,13 @@ function finishPage(raster, settings, side, resolve) {
     if (resolved) eraseSpot(raster, resolved);
   }
   const canvas = makeCanvas(raster.width, raster.height);
-  canvas.getContext('2d', { alpha: false }).putImageData(raster, 0, 0);
+  try {
+    canvas.getContext('2d', { alpha: false }).putImageData(raster, 0, 0);
+  } catch (error) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw error;
+  }
   return canvas;
 }
 
@@ -568,12 +574,22 @@ export function renderPages(source, settings, maxSide = 2048, option) {
   }
   const actualSplit = seam / orientedWidth;
   const pages = new Array(2);
-  for (const side of onlySide === 0 || onlySide === 1 ? [onlySide] : [0, 1]) {
-    const left = side === 0 ? 0 : seam;
-    const right = side === 0 ? seam : orientedWidth;
-    const curve = settings.straighten ? curvatureForRender(renderCache, spread.key, spread.image, left, right) : null;
-    const raster = bookPage(spread.image, left, right, pageLimit, turns, curve);
-    pages[side] = finishPage(raster, settings, side, (spot) => resolveSpot(geometry, inverse, actualSplit, side, curve, turns, spreadTurns, raster.width, raster.height, spot));
+  try {
+    for (const side of onlySide === 0 || onlySide === 1 ? [onlySide] : [0, 1]) {
+      const left = side === 0 ? 0 : seam;
+      const right = side === 0 ? seam : orientedWidth;
+      const curve = settings.straighten ? curvatureForRender(renderCache, spread.key, spread.image, left, right) : null;
+      const raster = bookPage(spread.image, left, right, pageLimit, turns, curve);
+      pages[side] = finishPage(raster, settings, side, (spot) => resolveSpot(geometry, inverse, actualSplit, side, curve, turns, spreadTurns, raster.width, raster.height, spot));
+    }
+  } catch (error) {
+    for (const page of pages) {
+      if (page) {
+        page.width = 0;
+        page.height = 0;
+      }
+    }
+    throw error;
   }
   return pages;
 }

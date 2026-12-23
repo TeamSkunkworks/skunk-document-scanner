@@ -102,6 +102,10 @@ export function recordStorageBlocked() {
   addFailure('storage', 'open', 'blocked');
 }
 
+export function recordStorageVersionChange() {
+  addFailure('storage', 'versionchange', 'version');
+}
+
 export function recordStorageOpenFailure(error) {
   if (isAbortError(error)) return;
   addFailure('storage', 'open', storageCode(error));

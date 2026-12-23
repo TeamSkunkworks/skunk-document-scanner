@@ -305,7 +305,13 @@ export function imageCanvas(source, maxSide = 2048) {
   const [width, height] = dimensions(source);
   if (!(width > 0 && height > 0)) throw new Error('이미지가 아직 준비되지 않았습니다.');
   const canvas = makeCanvas(...fit(width, height, clamp(maxSide, 1, MAX_SOURCE_SIDE), MAX_PIXELS));
-  drawSource(source, canvas);
+  try {
+    drawSource(source, canvas);
+  } catch (error) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw error;
+  }
   return canvas;
 }
 
@@ -324,12 +330,24 @@ export function thumbnailCanvas(source, maxSide = THUMBNAIL_MAX_SIDE) {
   const [width, height] = dimensions(source);
   if (!(width > 0 && height > 0)) throw new Error('이미지가 아직 준비되지 않았습니다.');
   const canvas = makeCanvas(...fit(width, height, clamp(maxSide, 1, MAX_SOURCE_SIDE)));
-  drawSource(source, canvas);
+  try {
+    drawSource(source, canvas);
+  } catch (error) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw error;
+  }
   return canvas;
 }
 
-export function thumbnailBlob(source, maxSide = THUMBNAIL_MAX_SIDE) {
-  return canvasBlob(thumbnailCanvas(source, maxSide), 0.75);
+export async function thumbnailBlob(source, maxSide = THUMBNAIL_MAX_SIDE) {
+  const canvas = thumbnailCanvas(source, maxSide);
+  try {
+    return await canvasBlob(canvas, 0.75);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function thumbnailFromBlob(blob, maxSide = THUMBNAIL_MAX_SIDE) {

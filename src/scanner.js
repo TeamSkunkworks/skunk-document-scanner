@@ -682,9 +682,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     say('스캔을 보정하는 중…');
     let blob;
     let observation;
+    let pixels;
     let shootSerial = 0;
     try {
-      const pixels = imageCanvas(video);
+      pixels = imageCanvas(video);
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
       shootSerial = ++captureSerial;
@@ -707,6 +708,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         say(message(error, '촬영한 사진을 저장하지 못했어요.'));
       }
     } finally {
+      if (pixels) {
+        pixels.width = 0;
+        pixels.height = 0;
+      }
       lock(false);
     }
   }
