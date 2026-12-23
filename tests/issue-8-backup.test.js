@@ -511,6 +511,214 @@ test('library restore rejects IDs containing a null character before saving', as
   assert.deepEqual(transactions, []);
 });
 
+function installMockIndexedDb(t, initialStores = {}) {
+  const previousIndexedDb = globalThis.indexedDB;
+  const previousKeyRange = globalThis.IDBKeyRange;
+  let stores = {
+    summaries: new Set(initialStores.summaries ?? []),
+    documents: new Set(initialStores.documents ?? []),
+    sources: new Set(initialStores.sources ?? []),
+  };
+  let getAllKeysCalls = 0;
+  const getKeyCalls = [];
+  const putCalls = [];
+
+  globalThis.IDBKeyRange = {
+    bound(lower, upper, lowerOpen = false, upperOpen = false) {
+      return { lower, upper, lowerOpen, upperOpen };
+    },
+  };
+
+  function matchKey(storeSet, query) {
+    const sorted = [...storeSet].sort();
+    if (query && typeof query === 'object' && 'lower' in query && 'upper' in query) {
+      return sorted.find((key) => {
+        const aboveLower = query.lowerOpen ? key > query.lower : key >= query.lower;
+        const belowUpper = query.upperOpen ? key < query.upper : key <= query.upper;
+        return aboveLower && belowUpper;
+      });
+    }
+    return storeSet.has(query) ? query : undefined;
+  }
+
+  globalThis.indexedDB = {
+    open() {
+      const openReq = { result: null, error: null };
+      const db = {
+        close() {},
+        transaction() {
+          let aborted = false;
+          let pending = 0;
+          let completionScheduled = false;
+          const tx = {
+            error: null,
+            oncomplete: null,
+            onabort: null,
+            abort() {
+              if (aborted) return;
+              aborted = true;
+              queueMicrotask(() => tx.onabort?.());
+            },
+            objectStore(name) {
+              const storeSet = stores[name];
+              return {
+                getAllKeys() {
+                  getAllKeysCalls += 1;
+                  throw new Error('getAllKeys must not be called');
+                },
+                getKey(query) {
+                  getKeyCalls.push({ store: name, query });
+                  const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+                  pending += 1;
+                  queueMicrotask(() => {
+                    pending -= 1;
+                    if (aborted) return;
+                    req.result = matchKey(storeSet, query);
+                    req.onsuccess?.();
+                    if (!aborted && pending === 0 && !completionScheduled) {
+                      completionScheduled = true;
+                      queueMicrotask(() => {
+                        if (!aborted) tx.oncomplete?.();
+                      });
+                    }
+                  });
+                  return req;
+                },
+                put(value) {
+                  putCalls.push({ store: name, value });
+                  if (value?.id !== undefined) storeSet.add(value.id);
+                },
+              };
+            },
+          };
+          return tx;
+        },
+      };
+      queueMicrotask(() => {
+        openReq.result = db;
+        openReq.onsuccess?.();
+      });
+      return openReq;
+    },
+  };
+
+  t.after(() => {
+    globalThis.indexedDB = previousIndexedDb;
+    globalThis.IDBKeyRange = previousKeyRange;
+  });
+
+  return {
+    reset(nextStores = {}) {
+      stores = {
+        summaries: new Set(nextStores.summaries ?? []),
+        documents: new Set(nextStores.documents ?? []),
+        sources: new Set(nextStores.sources ?? []),
+      };
+      getAllKeysCalls = 0;
+      getKeyCalls.length = 0;
+      putCalls.length = 0;
+    },
+    getAllKeysCalls: () => getAllKeysCalls,
+    getKeyCalls,
+    putCalls,
+  };
+}
+
+test('library restore uses targeted getKey lookups without calling getAllKeys and ignores unrelated prefixes', async (t) => {
+  const extraDocs = Array.from({ length: 50 }, (_, index) => `existing-doc-${index}`);
+  const extraSources = Array.from({ length: 50 }, (_, index) => `existing-source-${index}`);
+  const mock = installMockIndexedDb(t, {
+    summaries: [...extraDocs, 'doc-book-other'],
+    documents: [...extraDocs, 'doc-book-other', 'doc-book\u0001'],
+    sources: [...extraSources, 'source-book-other'],
+  });
+  const library = await openLibrary();
+  const entries = sampleEntries();
+  const summaries = await library.restore(entries);
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].id, 'doc-book');
+  assert.equal(mock.getAllKeysCalls(), 0);
+  assert.equal(mock.getKeyCalls.length, 5);
+  assert.equal(mock.putCalls.length, 4);
+});
+
+test('library restore rejects exact document, null-prefix incremental, and source conflicts in original order without getAllKeys', async (t) => {
+  const [first] = sampleEntries();
+  const second = {
+    doc: {
+      ...first.doc,
+      id: 'doc-second',
+      title: '두 번째 문서',
+      pages: [{
+        ...first.doc.pages[2],
+        id: 'page-second',
+        sourceId: 'source-second',
+      }],
+    },
+    sources: [{ ...documentSource(), id: 'source-second' }],
+  };
+
+  const cases = [
+    {
+      name: 'exact summary conflict',
+      initial: { summaries: ['doc-book'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+    {
+      name: 'exact document conflict',
+      initial: { documents: ['doc-book'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+    {
+      name: 'incremental tail key prefix conflict',
+      initial: { documents: ['doc-book\0tail'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+    {
+      name: 'incremental page key prefix conflict',
+      initial: { documents: ['doc-book\0page\0p1'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+    {
+      name: 'incremental order key prefix conflict',
+      initial: { documents: ['doc-book\0ord\u000000000000'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+    {
+      name: 'source ID conflict',
+      initial: { sources: ['source-doc'] },
+      input: [first],
+      pattern: /이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요/,
+    },
+    {
+      name: 'document conflict takes precedence over source conflict',
+      initial: { documents: ['doc-second\0tail'], sources: ['source-book'] },
+      input: [first, second],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*두 번째 문서/,
+    },
+    {
+      name: 'earlier document conflict takes precedence over later document conflict',
+      initial: { summaries: ['doc-book'], documents: ['doc-second'] },
+      input: [first, second],
+      pattern: /이미 보관함에 있는 문서라 복원하지 않았어요.*펼친 책 문서/,
+    },
+  ];
+
+  const mock = installMockIndexedDb(t);
+  for (const scenario of cases) {
+    mock.reset(scenario.initial);
+    const library = await openLibrary();
+    await assert.rejects(library.restore(scenario.input), scenario.pattern, scenario.name);
+    assert.equal(mock.getAllKeysCalls(), 0, scenario.name);
+    assert.equal(mock.putCalls.length, 0, scenario.name);
+  }
+});
+
 function isAllowedRequestUrl(url, origin) {
   try {
     const parsed = new URL(url);
