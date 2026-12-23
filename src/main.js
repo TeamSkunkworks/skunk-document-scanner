@@ -633,13 +633,22 @@ async function saveAsNewDocument(doc, options = {}) {
   const copiedSources = [];
   const remappedSources = new Map();
   const pageSources = new Map();
+  const unprovidedSourceIds = [];
+  const requestedSourceIds = new Set();
+  for (const page of doc.pages) {
+    const sourceId = page.sourceId;
+    if (!sourceId || providedIds.has(sourceId) || requestedSourceIds.has(sourceId)) continue;
+    requestedSourceIds.add(sourceId);
+    unprovidedSourceIds.push(sourceId);
+  }
+  const originals = unprovidedSourceIds.length ? await library.sources(unprovidedSourceIds) : new Map();
   const checkedSources = new Set();
   for (const page of doc.pages) {
     const sourceId = page.sourceId;
     if (!sourceId || providedIds.has(sourceId) || remappedSources.has(sourceId) || pageSources.has(page.id)) continue;
     if (!checkedSources.has(sourceId)) {
       checkedSources.add(sourceId);
-      const original = await library.source(sourceId);
+      const original = originals.get(sourceId);
       if (original) {
         const copyId = id();
         remappedSources.set(sourceId, copyId);
@@ -777,10 +786,12 @@ async function loadBackupEntry(docId, signal) {
   const doc = await library.get(docId);
   throwIfBackupAborted(signal);
   if (!doc) throw new Error('백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  const sourceIds = [...new Set(doc.pages.map((page) => page.sourceId))];
+  const loadedSources = await library.sources(sourceIds);
+  throwIfBackupAborted(signal);
   const sources = [];
-  for (const sourceId of new Set(doc.pages.map((page) => page.sourceId))) {
-    const source = await library.source(sourceId);
-    throwIfBackupAborted(signal);
+  for (const sourceId of sourceIds) {
+    const source = loadedSources.get(sourceId);
     if (!source) throw new Error(`‘${doc.title}’의 원본 사진을 찾지 못해 백업을 만들 수 없어요. 기존 문서는 그대로 있어요.`);
     sources.push(source);
   }
@@ -802,9 +813,18 @@ function openLibraryBackup() {
     heading: '전체 백업',
     description: `보관함의 문서 ${summaries.size}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
     async createBackup(onProgress, { signal }) {
-      const entries = [];
-      for (const docId of summaries.keys()) entries.push(await loadBackupEntry(docId, signal));
-      return createBackupBlob(entries, { filename: '스컹크 스캔 전체 백업.zip', onProgress, signal });
+      const docIds = [...summaries.keys()];
+      async function* streamEntries() {
+        for (const docId of docIds) {
+          yield await loadBackupEntry(docId, signal);
+        }
+      }
+      return createBackupBlob(streamEntries(), {
+        filename: '스컹크 스캔 전체 백업.zip',
+        totalDocuments: docIds.length,
+        onProgress,
+        signal,
+      });
     },
   });
 }
