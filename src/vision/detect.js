@@ -2,9 +2,7 @@ import { clamp, luma, cross, distance, dimensions, fit, makeCanvas, drawSource }
 
 export const ANALYSIS_SIDE = 224;
 
-export function fullCorners() {
-  return [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }];
-}
+export { fullCorners } from './decode.js';
 
 let analysisCanvas;
 const liveGray = new Uint8Array(ANALYSIS_SIDE ** 2);
