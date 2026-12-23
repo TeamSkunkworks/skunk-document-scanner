@@ -39,7 +39,7 @@ export function editorMarkup({ book, settings, side }) {
           </span>
         </div>
         <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
-          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg>
+          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
         </div></div>
         <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>

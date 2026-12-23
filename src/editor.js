@@ -94,7 +94,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   sourceCanvas.setAttribute('role', 'img');
   sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   sourceSheet.prepend(sourceCanvas);
-  const polygon = sourceSheet.querySelector('polygon');
+  const polygons = [...sourceSheet.querySelectorAll('.crop-outline polygon')];
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
   const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
   const cropControls = dialog.querySelector('[data-crop-controls]');
@@ -405,7 +405,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
-    drawOutline({ polygon, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
+    drawOutline({ polygons, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
     if (settings.erasures.length && !(isBook() && settings.split == null && autoSplit == null)) {
       try {
         settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
