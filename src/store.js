@@ -309,6 +309,12 @@ export function pageIdsAfterMove(pages, pageId, position) {
   return ids;
 }
 
+export function mergeAppendedPages(appended, pages, summary) {
+  const mergedPages = [...(appended.pages ?? []), ...pages];
+  if (Number.isInteger(summary?.pageCount) && mergedPages.length !== summary.pageCount) return null;
+  return { ...appended, pages: mergedPages };
+}
+
 function storedLayout(main, tail) {
   return {
     inlineIds: Array.isArray(main?.pages) ? main.pages.map((page) => page.id) : [],
