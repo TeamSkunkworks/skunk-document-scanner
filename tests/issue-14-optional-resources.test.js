@@ -492,12 +492,12 @@ test('optional resources ignore the root worker until the subpath worker is avai
       'skunk:prepare-optional-resources',
       'skunk:optional-resources-status',
     ]);
-    assert.deepEqual(requests, [
+    assert.deepEqual([...requests].sort(), [
       `${appScope}assets/kor.traineddata-test.gz`,
       `${appScope}assets/tesseract-core-lstm-test.js`,
       `${appScope}assets/worker.min-test.js`,
       `${appScope}assets/GowunDodum-test.ttf`,
-    ]);
+    ].sort());
   });
 });
 

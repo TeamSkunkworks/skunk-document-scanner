@@ -21,6 +21,8 @@ export function createStorageUI({ app, getNavigation }) {
   let swApplyTimer = null;
   let swSyncGeneration = 0;
   let swInstallAttempt = null;
+  let lastRegisteredController = null;
+  let lastRegisteredRevision = '';
 
   function clearSwApplyTimer() {
     if (swApplyTimer === null) return;
@@ -426,48 +428,38 @@ export function createStorageUI({ app, getNavigation }) {
     let handedToTimer = false;
     let superseded = false;
     try {
-      const verification = await verifyPrecache(waiting);
-      if (generation !== swSyncGeneration) { superseded = true; return; }
-      const sameWaiting = swRegistration?.waiting === waiting;
-      let reply = verification;
-      let applyAttempted = false;
-      if (verification?.complete && sameWaiting) {
-        clearSwApplyTimer();
-        applyingSwGeneration = generation;
-        reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
-        if (reply?.complete) {
-          if (applyingSwGeneration !== generation) { superseded = true; return; }
-          handedToTimer = true;
-          swApplyTimer = setTimeout(() => {
-            if (applyingSwGeneration !== generation) {
-              actionFocus?.cancel();
-              return;
-            }
-            swApplyTimer = null;
-            applyingSwGeneration = null;
-            storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
-            updatePanel(!actionFocus);
-            actionFocus?.restore(true);
-            if (swRegistration) void syncSwState(swRegistration);
-          }, SW_CONTROLLER_CHANGE_TIMEOUT_MS);
-          return;
-        }
-        if (applyingSwGeneration === generation) {
-          clearSwApplyTimer();
+      clearSwApplyTimer();
+      applyingSwGeneration = generation;
+      const reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
+      if (reply?.complete) {
+        if (applyingSwGeneration !== generation) { superseded = true; return; }
+        handedToTimer = true;
+        swApplyTimer = setTimeout(() => {
+          if (applyingSwGeneration !== generation) {
+            actionFocus?.cancel();
+            return;
+          }
+          swApplyTimer = null;
           applyingSwGeneration = null;
-        }
-        if (generation !== swSyncGeneration) { superseded = true; return; }
-        applyAttempted = true;
+          storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
+          updatePanel(!actionFocus);
+          actionFocus?.restore(true);
+          if (swRegistration) void syncSwState(swRegistration);
+        }, SW_CONTROLLER_CHANGE_TIMEOUT_MS);
+        return;
       }
+      if (applyingSwGeneration === generation) {
+        clearSwApplyTimer();
+        applyingSwGeneration = null;
+      }
+      if (generation !== swSyncGeneration) { superseded = true; return; }
       const active = swRegistration?.active;
       const activeReply = await verifyPrecache(active);
       if (generation !== swSyncGeneration) { superseded = true; return; }
       const activeComplete = observePrecache(active, activeReply);
       if (swRegistration?.waiting === waiting) observePrecache(waiting, reply);
       storageMessage = reply === null
-        ? applyAttempted
-          ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
-          : '새 버전의 오프라인 파일 상태를 확인하지 못해 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
+        ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
         : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
       setSwStatus('failed', activeComplete);
       updatePanel(!actionFocus);
@@ -483,8 +475,11 @@ export function createStorageUI({ app, getNavigation }) {
     const controller = navigator.serviceWorker?.controller;
     const revision = document.querySelector('meta[name="skunk-release"]')?.content;
     if (!revision || !controller || typeof controller.postMessage !== 'function') return;
+    if (controller === lastRegisteredController && revision === lastRegisteredRevision) return;
     try {
       controller.postMessage({ type: 'skunk:client-register', revision });
+      lastRegisteredController = controller;
+      lastRegisteredRevision = revision;
     } catch {}
   }
 

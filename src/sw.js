@@ -15,9 +15,50 @@ const scopeUrl = new URL(scope);
 const entryUrl = new URL('index.html', scope);
 const expectedHashes = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, allHashes[file]]));
 const fileByUrl = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, file]));
+const CACHE_CONCURRENCY = 4;
 const registeredClients = new Set();
 const clientCaches = new Map();
 let clientStateLoaded = null;
+let lastSavedClientState = null;
+let clientStateSaveQueue = Promise.resolve();
+let legacyCleanupDone = false;
+
+function serializeClientState() {
+  const entries = [];
+  for (const [clientId, key] of clientCaches.entries()) {
+    if (!registeredClients.has(clientId)) entries.push([clientId, key]);
+  }
+  for (const clientId of registeredClients) entries.push([clientId, cacheName]);
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  const list = [...items];
+  const results = new Array(list.length);
+  if (!list.length) return results;
+  let nextIndex = 0;
+  let failed = false;
+  let firstError;
+  const workerCount = Math.min(concurrency, list.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (!failed && nextIndex < list.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        results[index] = await worker(list[index], index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (failed) throw firstError;
+  return results;
+}
 
 async function loadClientState() {
   if (clientStateLoaded) return clientStateLoaded;
@@ -25,9 +66,15 @@ async function loadClientState() {
     if (typeof caches.open !== 'function') return;
     const cache = await caches.open(clientStateCacheName);
     const cached = await cacheMatch(cache, clientStateUrl);
-    if (!cached || typeof cached.json !== 'function') return;
+    if (!cached || typeof cached.json !== 'function') {
+      lastSavedClientState = serializeClientState();
+      return;
+    }
     const data = await cached.json();
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object') {
+      lastSavedClientState = serializeClientState();
+      return;
+    }
     for (const [clientId, key] of Object.entries(data)) {
       if (typeof key !== 'string' || !key.startsWith(prefix) || key === optionalCacheName || key === clientStateCacheName) continue;
       if (key === cacheName) {
@@ -36,19 +83,24 @@ async function loadClientState() {
         clientCaches.set(clientId, key);
       }
     }
+    lastSavedClientState = serializeClientState();
   })().catch(() => {});
   return clientStateLoaded;
 }
 
-async function saveClientState() {
-  if (typeof caches.open !== 'function' || typeof Response !== 'function') return;
-  const payload = {};
-  for (const [clientId, key] of clientCaches.entries()) payload[clientId] = key;
-  for (const clientId of registeredClients) payload[clientId] = cacheName;
-  const cache = await caches.open(clientStateCacheName);
-  await cachePut(cache, clientStateUrl, new Response(JSON.stringify(payload), {
-    headers: { 'content-type': 'application/json' },
-  }));
+function saveClientState() {
+  if (typeof caches.open !== 'function' || typeof Response !== 'function') return Promise.resolve();
+  const task = clientStateSaveQueue.then(async () => {
+    const serialized = serializeClientState();
+    if (serialized === lastSavedClientState) return;
+    const cache = await caches.open(clientStateCacheName);
+    await cachePut(cache, clientStateUrl, new Response(serialized, {
+      headers: { 'content-type': 'application/json' },
+    }));
+    lastSavedClientState = serialized;
+  });
+  clientStateSaveQueue = task.catch(() => {});
+  return task;
 }
 
 function expectedHashValues(url) {
@@ -88,12 +140,19 @@ async function cachePutBestEffort(cache, url, response) {
 
 async function cleanupLegacyCaches() {
   await loadClientState();
-  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  let clients;
+  try {
+    clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  } catch (error) {
+    await saveClientState();
+    throw error;
+  }
   const ids = new Set(clients.map((client) => client.id));
   for (const clientId of registeredClients) if (!ids.has(clientId)) registeredClients.delete(clientId);
   for (const clientId of clientCaches.keys()) if (!ids.has(clientId)) clientCaches.delete(clientId);
   await saveClientState();
   for (const clientId of ids) if (!registeredClients.has(clientId)) return false;
+  if (legacyCleanupDone && clientCaches.size === 0) return true;
   if (typeof caches.keys === 'function') {
     const keys = await caches.keys();
     await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName && key !== clientStateCacheName).map((key) => caches.delete(key)));
@@ -109,6 +168,7 @@ async function cleanupLegacyCaches() {
       }
     }
   }
+  legacyCleanupDone = true;
   return true;
 }
 
@@ -134,6 +194,7 @@ async function findLegacyCached(url, clientId) {
   }
   if (revision && !urls.has(url) && !optionalUrls.has(url)) {
     clientCaches.set(clientId, revision);
+    legacyCleanupDone = false;
     await saveClientState();
   }
   return response;
@@ -332,25 +393,29 @@ self.addEventListener('fetch', (event) => {
 
 async function inspectPrecache(repair = false) {
   const cache = await caches.open(cacheName);
-  const missing = [];
-  let code;
-  for (const url of urls) {
+  const outcomes = await mapWithConcurrency(urls, CACHE_CONCURRENCY, async (url) => {
     const cached = await cacheMatch(cache, url);
     const expected = expectedHashValues(url);
     const canVerify = expected.length && globalThis.crypto?.subtle;
-    if (cached && canVerify && await matchesPrecacheHash(cached, expected)) continue;
+    if (cached && canVerify && await matchesPrecacheHash(cached, expected)) return null;
     let failure = cached && canVerify ? 'integrity' : 'unavailable';
     if (repair && canVerify) {
       try {
         const response = await fetchPrecacheFile(url, 'no-store', expected);
         await cache.put(url, response);
-        continue;
+        return null;
       } catch (error) {
         failure = precacheErrorCode(error);
       }
     }
-    missing.push(fileByUrl.get(url));
-    if (!code || code === 'unknown' || (code === 'unavailable' && failure !== 'unknown')) code = failure;
+    return { file: fileByUrl.get(url), failure };
+  });
+  const missing = [];
+  let code;
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    missing.push(outcome.file);
+    if (!code || code === 'unknown' || (code === 'unavailable' && outcome.failure !== 'unknown')) code = outcome.failure;
   }
   return { missing, code };
 }
@@ -387,16 +452,17 @@ self.addEventListener('message', (event) => {
       await loadClientState();
       if (data.revision !== REVISION) {
         const key = prefix + data.revision;
+        if (clientCaches.get(clientId) === key && !registeredClients.has(clientId)) return;
         if (key !== optionalCacheName && key !== clientStateCacheName && (await caches.keys()).includes(key)) {
           clientCaches.set(clientId, key);
           registeredClients.delete(clientId);
+          legacyCleanupDone = false;
           await saveClientState();
         }
         return;
       }
       registeredClients.add(clientId);
       clientCaches.delete(clientId);
-      await saveClientState();
       await cleanupLegacyCaches();
     })().catch(() => {});
     if (typeof event.waitUntil === 'function') event.waitUntil(task);
@@ -434,11 +500,11 @@ self.addEventListener('message', (event) => {
     }
     if (data.type === 'skunk:optional-resources-status') {
       const optionalCache = await caches.open(optionalCacheName);
-      const missing = [];
-      for (const url of optionalUrlsForRequest) {
+      const outcomes = await mapWithConcurrency(optionalUrlsForRequest, CACHE_CONCURRENCY, async (url) => {
         const cached = await cacheMatch(optionalCache, url);
-        if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(relativeFor(url));
-      }
+        return cached && await hasExpectedHash(cached, expectedHashValues(url)) ? null : relativeFor(url);
+      });
+      const missing = outcomes.filter(Boolean);
       reply({
         type: 'skunk:optional-resources-status',
         state: missing.length ? 'missing' : 'ready',
@@ -455,15 +521,11 @@ self.addEventListener('message', (event) => {
       total: optionalUrlsForRequest.length,
     });
     let completed = 0;
-    let failureCode;
-    const missing = [];
-    for (const url of optionalUrlsForRequest) {
+    const outcomes = await mapWithConcurrency(optionalUrlsForRequest, CACHE_CONCURRENCY, async (url) => {
       try {
         await ensureOptional(url);
       } catch (error) {
-        failureCode ??= precacheErrorCode(error);
-        missing.push(relativeFor(url));
-        continue;
+        return { file: relativeFor(url), code: precacheErrorCode(error) };
       }
       completed += 1;
       reply({
@@ -472,6 +534,14 @@ self.addEventListener('message', (event) => {
         completed,
         total: optionalUrlsForRequest.length,
       });
+      return null;
+    });
+    const missing = [];
+    let failureCode;
+    for (const outcome of outcomes) {
+      if (!outcome) continue;
+      missing.push(outcome.file);
+      failureCode ??= outcome.code;
     }
     reply({
       type: 'skunk:optional-resources-status',
