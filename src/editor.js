@@ -462,6 +462,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     for (const button of dialog.querySelectorAll('[data-tab]')) button.setAttribute('aria-pressed', String(button.dataset.tab === next));
     zoomPan.updateZoomToolbar();
     refresh();
+    if (next === 'result') result.scrollIntoView({ block: 'start', inline: 'nearest' });
   }
 
   function setPoint(event, index) {
