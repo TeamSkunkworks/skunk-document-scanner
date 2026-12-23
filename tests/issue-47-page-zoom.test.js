@@ -120,7 +120,7 @@ async function countCanvasColors(page, selector) {
 function rectOf(page, selector) {
   return page.locator(selector).evaluate((el) => {
     const rect = el.getBoundingClientRect();
-    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    return { x: rect.x, y: rect.y, pageY: rect.y + window.scrollY, width: rect.width, height: rect.height };
   });
 }
 
@@ -183,7 +183,7 @@ test('selected page can be zoomed, panned by drag buttons and keyboard, and rese
 
   await page.getByRole('button', { name: '아래로 이동', exact: true }).click();
   const afterPanButton = await rectOf(page, '.page-preview img');
-  assert.ok(Math.abs(afterPanButton.y - (afterDrag.y + 56)) < 6);
+  assert.ok(Math.abs(afterPanButton.pageY - (afterDrag.pageY + 56)) < 6);
 
   await page.locator('[data-page-viewport]').focus();
   await page.keyboard.press('ArrowLeft');

@@ -555,15 +555,17 @@ dialog::backdrop { background: var(--backdrop); }
   .document-layout { grid-template-columns: minmax(0, 1fr) minmax(145px, 180px); }
 }
 @media (max-width: 730px) {
-  #app { display: block; padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+  :root { --mobile-nav-height: 65px; }
+  html { scroll-padding-bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom) + 12px); }
+  #app { display: block; padding-bottom: calc(var(--mobile-nav-height) + 3px + env(safe-area-inset-bottom)); }
   .desktop-rail { display: none; }
   .mobile-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 62px; padding: max(8px, env(safe-area-inset-top)) 15px 8px; background: var(--rail-bg); border-bottom: 1px solid var(--line); }
   .mobile-header .brand { margin: 0; gap: 7px; }
   .mobile-header .brand img { width: 36px; height: 36px; }
   .mobile-header .brand strong { font-size: 14px; }
   .mobile-header .brand small { font-size: 8px; }
-  .mobile-nav { display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; position: fixed; z-index: 2; inset: auto 0 0; min-height: 65px; padding: 5px 18px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--nav-bg); }
-  .mobile-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-self: center; gap: 3px; min-width: 58px; min-height: 46px; padding: 5px; border: 0; border-radius: 11px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 800; }
+  .mobile-nav { display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; position: fixed; z-index: 2; inset: auto 0 0; min-height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom)); padding: 5px 18px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--nav-bg); }
+  .mobile-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; justify-self: center; gap: 3px; min-width: 58px; min-height: 46px; padding: 5px; border: 0; border-radius: 11px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 800; white-space: nowrap; }
   .mobile-nav button[aria-current] { color: var(--green); background: var(--soft); }
   .mobile-nav .mobile-scan { min-width: 62px; background: var(--green); color: var(--on-accent); }
   .workspace { padding: 23px 15px 16px; }
@@ -596,7 +598,7 @@ dialog::backdrop { background: var(--backdrop); }
   .page-row { min-width: 92px; }
   .page-name small, .page-row > .icon { display: none; }
   .stack-buttons { display: flex; flex-wrap: wrap; }
-  .toast { bottom: calc(75px + env(safe-area-inset-bottom)); }
+  .toast { bottom: calc(var(--mobile-nav-height) + 10px + env(safe-area-inset-bottom)); }
   .editor-body { grid-template-columns: minmax(0, 1fr); }
   .edit-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
   .scan-mode-controls, .mode-change-note, .crop-controls, .book-controls, .erase-controls { grid-column: 1 / -1; }
