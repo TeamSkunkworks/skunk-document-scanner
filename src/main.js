@@ -1258,14 +1258,14 @@ app.addEventListener('click', async (event) => {
       case 'backup-library': await openLibraryBackup(button); break;
       case 'restore-backup': await openBackupRestore(button); break;
       case 'export': {
-        await runLazyWorkflow('export', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page.id, async () => {
+        await runLazyWorkflow('export', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page?.id, async () => {
           const { openExport } = await import('./actions/export.js');
           return () => openExport(activeDoc, selectedPage(activeDoc));
         }, button);
         break;
       }
       case 'ocr': {
-        await runLazyWorkflow('ocr', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page.id, async () => {
+        await runLazyWorkflow('ocr', () => activeDoc?.id === doc.id && selectedPage(activeDoc)?.id === page?.id, async () => {
           const { openRecognition } = await import('./actions/recognition.js');
           return () => {
             const currentDoc = activeDoc;
