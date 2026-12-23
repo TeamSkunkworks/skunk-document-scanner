@@ -345,6 +345,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   function warnBeforeUnload(event) {
     if (!dialog.open || ended) return;
     event.preventDefault();
+    // WebKit still presents the prompt only when returnValue is set.
+    event.returnValue = true;
   }
 
   function syncBeforeUnload() {
