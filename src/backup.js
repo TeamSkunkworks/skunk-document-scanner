@@ -1,4 +1,5 @@
 import { safeName } from './filename.js';
+import { isSafeId } from './ids.js';
 import { ZIP_STREAM_CHUNK_BYTES, createZipPassThroughWriter } from './zip-stream.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
@@ -73,10 +74,6 @@ function isPlainObject(value) {
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
-}
-
-function isSafeId(value) {
-  return isNonEmptyString(value) && !value.includes('\0');
 }
 
 function isFiniteNumber(value) {

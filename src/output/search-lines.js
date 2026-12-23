@@ -4,6 +4,10 @@ function ocrText(page) {
   return page.ocr?.text?.trim() ?? '';
 }
 
+export function normalizeOcrText(text) {
+  return String(text ?? '').trimEnd().replace(/^\s*[\r\n]/, '');
+}
+
 function editedLineKey(text) {
   return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
