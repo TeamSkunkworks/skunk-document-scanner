@@ -46,15 +46,14 @@ test('libraryResults renders accessible toggle button and expands remaining matc
   }];
 
   const collapsedHtml = libraryResults(docs, '검색어', () => '');
-  assert.match(collapsedHtml, /<button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="doc-1" aria-expanded="false" aria-label="긴 문서 나머지 2페이지 검색 결과 더 보기">외 2페이지<\/button>/);
+  assert.match(collapsedHtml, /<button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="doc-1" aria-expanded="false" aria-label="외 2페이지, 긴 문서 검색 결과 더 보기">외 2페이지<\/button>/);
   assert.doesNotMatch(collapsedHtml, /data-page="p-6"/);
   assert.doesNotMatch(collapsedHtml, /data-page="p-7"/);
 
   const expandedHtml = libraryResults(docs, '검색어', () => '', new Set(['doc-1']));
   assert.match(expandedHtml, /data-page="p-6"/);
   assert.match(expandedHtml, /data-page="p-7"/);
-  assert.match(expandedHtml, /aria-expanded="true"/);
-  assert.match(expandedHtml, /접기 \(2페이지\)/);
+  assert.match(expandedHtml, /<button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="doc-1" aria-expanded="true" aria-label="접기 \(2페이지\), 긴 문서 검색 결과">접기 \(2페이지\)<\/button>/);
 });
 
 test('expanding "외 N페이지" via keyboard shows remaining snippets and opens the clicked page', async (t) => {

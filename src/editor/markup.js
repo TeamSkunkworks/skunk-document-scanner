@@ -1,4 +1,4 @@
-import { conflictPanelMarkup, dialogHeader, icon } from '../ui.js';
+import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -57,10 +57,10 @@ export function editorMarkup({ book, settings, side }) {
             ${cornerNames.map((name, index) => `<button type="button" class="button quiet" data-select-corner="${index}" aria-pressed="${index === 0}">${name}</button>`).join('')}
           </div>
           <div class="nudge-pad" role="group" aria-label="선택한 모서리 위치 이동">
-            <button type="button" class="button quiet nudge-up" data-nudge="0,-1" aria-label="선택한 모서리 위로 이동">위</button>
-            <button type="button" class="button quiet nudge-left" data-nudge="-1,0" aria-label="선택한 모서리 왼쪽으로 이동">왼쪽</button>
-            <button type="button" class="button quiet nudge-right" data-nudge="1,0" aria-label="선택한 모서리 오른쪽으로 이동">오른쪽</button>
-            <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="선택한 모서리 아래로 이동">아래</button>
+            <button type="button" class="button quiet nudge-up" data-nudge="0,-1" aria-label="${contextualLabel('위', '선택한 모서리 이동')}">위</button>
+            <button type="button" class="button quiet nudge-left" data-nudge="-1,0" aria-label="${contextualLabel('왼쪽', '선택한 모서리 이동')}">왼쪽</button>
+            <button type="button" class="button quiet nudge-right" data-nudge="1,0" aria-label="${contextualLabel('오른쪽', '선택한 모서리 이동')}">오른쪽</button>
+            <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="${contextualLabel('아래', '선택한 모서리 이동')}">아래</button>
           </div>
         </div>
         <div class="book-controls" data-book-controls${book ? '' : ' hidden'}>
