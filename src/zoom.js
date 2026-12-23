@@ -1,4 +1,4 @@
-export const zoomLevels = [1, 1.5, 2, 2.5, 3, 4];
+const zoomLevels = [1, 1.5, 2, 2.5, 3, 4];
 export const minZoom = zoomLevels[0];
 export const maxZoom = zoomLevels[zoomLevels.length - 1];
 

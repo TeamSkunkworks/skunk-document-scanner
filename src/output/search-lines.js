@@ -1,6 +1,6 @@
 const MAX_ALIGNMENT_CELLS = 256 * 1024;
 
-export function ocrText(page) {
+function ocrText(page) {
   return page.ocr?.text?.trim() ?? '';
 }
 

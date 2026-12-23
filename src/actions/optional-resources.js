@@ -37,8 +37,6 @@ export const PDF_ENGINE_RESOURCE_GROUPS = ['pdf'];
 
 export const PDF_FONT_RESOURCE_GROUPS = ['pdf-font'];
 
-export const PDF_SEARCHABLE_RESOURCE_GROUPS = ['pdf', 'pdf-font'];
-
 export function describePdfEngineResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine) {
   return describeOptionalResourceStatus('이미지 PDF 엔진', state, online, '이미지 PDF를 만들 엔진');
 }

@@ -28,7 +28,7 @@ function result(request) {
   });
 }
 
-export const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
+const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
 
 export class LibraryConflictError extends Error {
   constructor(messageText, { docId, code } = {}) {
@@ -44,7 +44,7 @@ export function isLibraryConflict(error) {
     || (error?.name === 'LibraryConflictError' && typeof error?.code === 'string');
 }
 
-export const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
+const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
 export const LIBRARY_CONFLICT_DELETED_MESSAGE = '다른 탭에서 문서가 삭제됐어요. 수정 내용을 새 문서로 따로 보관할 수 있어요.';
 export const LIBRARY_CLOSED_MESSAGE = '다른 탭에서 보관함이 업그레이드됐어요. 새로고침한 뒤 다시 시도해 주세요. 기존 문서는 그대로 있어요.';
 
