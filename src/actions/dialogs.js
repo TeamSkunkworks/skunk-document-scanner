@@ -1,5 +1,5 @@
 import { isLibraryConflict } from '../store.js';
-import { conflictPanelMarkup, createConflictController, dialogHeader, escape, handoffDialogFocus, message, openDialog, setBusy } from '../ui.js';
+import { conflictPanelMarkup, createConflictController, dialogHeader, escape, handoffDialogFocus, message, openDialog, setBusy, setFieldError } from '../ui.js';
 
 const SHAREABLE_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/plain']);
 
@@ -42,13 +42,31 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
   let baseTitle = doc.title;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader('문서 이름 변경')}
-    <form class="action-body rename-form"><label class="field">문서 이름<input name="title" required maxlength="120" value="${escape(doc.title)}" autofocus></label>
+    <form class="action-body rename-form" novalidate><label class="field">문서 이름<input name="title" required maxlength="120" value="${escape(doc.title)}" autofocus></label>
+      <p id="rename-title-error" class="field-error" data-rename-error role="alert"></p>
       ${conflictPanelMarkup()}
       <p class="inline-message" role="status" aria-busy="false"></p><button class="button primary" type="submit">이름 저장</button></form>`, () => { if (savedPath) onSaved(savedPath); });
   const form = dialog.querySelector('form');
+  const titleInput = form.elements.title;
+  const titleError = dialog.querySelector('[data-rename-error]');
   const status = dialog.querySelector('.inline-message');
   const conflict = createConflictController(dialog, { reload, saveAsNew });
-  form.elements.title.select();
+  titleInput.select();
+
+  function validateTitle() {
+    const title = titleInput.value.trim();
+    if (!title) {
+      setFieldError(titleInput, titleError, '문서 이름을 입력해 주세요.');
+      titleInput.focus();
+      return '';
+    }
+    setFieldError(titleInput, titleError, '');
+    return title;
+  }
+
+  titleInput.addEventListener('input', () => {
+    if (titleInput.value.trim()) setFieldError(titleInput, titleError, '');
+  });
 
   function setControlsDisabled(disabled) {
     for (const control of form.elements) control.disabled = disabled;
@@ -86,11 +104,8 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
 
   conflict.preserveButton.addEventListener('click', async () => {
     if (!conflict.current() || typeof saveAsNew !== 'function') return;
-    const title = form.elements.title.value.trim();
-    if (!title) {
-      status.textContent = '문서 이름을 입력해 주세요.';
-      return;
-    }
+    const title = validateTitle();
+    if (!title) return;
     const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
     setBusy(dialog, true);
     setControlsDisabled(true);
@@ -110,8 +125,8 @@ export function openRename(doc, save, onSaved, { reload, saveAsNew } = {}) {
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const title = form.elements.title.value.trim();
-    if (!title) { status.textContent = '문서 이름을 입력해 주세요.'; return; }
+    const title = validateTitle();
+    if (!title) return;
     if (title === baseTitle && !conflict.current()) { dialog.close(); return; }
     const trigger = dialog.contains(document.activeElement) ? document.activeElement : null;
     const finishFocus = handoffDialogFocus(dialog, trigger);

@@ -39,7 +39,7 @@ export function editorMarkup({ book, settings, side }) {
           </span>
         </div>
         <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
-          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg>
+          <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
         </div></div>
         <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
@@ -87,9 +87,11 @@ export function editorMarkup({ book, settings, side }) {
           <div data-erase-tools hidden>
             <label class="field">지우개 크기 <input data-radius type="range" min="2" max="15" value="6"></label>
             <div class="erase-coords">
-              <label class="field">가로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-x disabled></label>
-              <label class="field">세로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-y disabled></label>
+              <label class="field">가로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-x aria-describedby="erase-coords-hint" disabled></label>
+              <label class="field">세로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-y aria-describedby="erase-coords-hint" disabled></label>
             </div>
+            <p id="erase-coords-hint" class="field-hint">가로·세로 위치는 0부터 100까지의 숫자로 입력하세요.</p>
+            <p id="erase-coords-error" class="field-error" data-erase-error role="alert"></p>
             <button type="button" class="button secondary" data-apply-erase disabled>선택 위치 지우기</button>
             <button type="button" class="button quiet" data-undo>이 페이지에서 한 번 되돌리기</button>
           </div>

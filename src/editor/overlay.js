@@ -1,3 +1,4 @@
+import { setFieldError } from '../ui.js';
 import { fraction } from './markup.js';
 
 export function pointerToNormalized(event, bounds) {
@@ -7,8 +8,9 @@ export function pointerToNormalized(event, bounds) {
   };
 }
 
-export function drawOutline({ polygon, handles, corners, selectedCorner, onSelectCorner }) {
-  polygon.setAttribute('points', corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
+export function drawOutline({ polygons, handles, corners, selectedCorner, onSelectCorner }) {
+  const points = corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' ');
+  for (const shape of polygons) shape.setAttribute('points', points);
   corners.forEach(({ x, y }, index) => {
     handles[index].style.left = `${x * 100}%`;
     handles[index].style.top = `${y * 100}%`;
@@ -34,13 +36,33 @@ function coordLabel(input) {
   return `${input.value.trim()}%는 사용할 수 없음`;
 }
 
-export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, applyEraseButton, eraserPos, editable, announcePos, announce }) {
+export function syncEraseCoordErrors(eraseXInput, eraseYInput, eraseError) {
+  const xValid = erasePercent(eraseXInput) != null;
+  const yValid = erasePercent(eraseYInput) != null;
+  const errorMessage = !xValid && !yValid
+    ? '가로와 세로 위치를 0에서 100 사이로 입력해 주세요.'
+    : !xValid
+      ? '가로 위치를 0에서 100 사이로 입력해 주세요.'
+      : !yValid
+        ? '세로 위치를 0에서 100 사이로 입력해 주세요.'
+        : '';
+  setFieldError(eraseXInput, eraseError, xValid ? '' : errorMessage);
+  setFieldError(eraseYInput, eraseError, yValid ? '' : errorMessage);
+}
+
+export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, eraseError, applyEraseButton, eraserPos, editable, announcePos, announce }) {
   eraseTarget.hidden = !editable;
   eraseTarget.style.left = `${eraserPos.x * 100}%`;
   eraseTarget.style.top = `${eraserPos.y * 100}%`;
   eraseTarget.setAttribute('aria-description', `가로 ${coordLabel(eraseXInput)}, 세로 ${coordLabel(eraseYInput)}`);
   eraseXInput.disabled = !editable;
   eraseYInput.disabled = !editable;
+  if (!editable) {
+    setFieldError(eraseXInput, eraseError, '');
+    setFieldError(eraseYInput, eraseError, '');
+  } else {
+    syncEraseCoordErrors(eraseXInput, eraseYInput, eraseError);
+  }
   applyEraseButton.disabled = !editable || !eraseCoordsValid(eraseXInput, eraseYInput);
   if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
 }

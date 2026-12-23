@@ -94,7 +94,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   sourceCanvas.setAttribute('role', 'img');
   sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   sourceSheet.prepend(sourceCanvas);
-  const polygon = sourceSheet.querySelector('polygon');
+  const polygons = [...sourceSheet.querySelectorAll('.crop-outline polygon')];
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
   const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
   const cropControls = dialog.querySelector('[data-crop-controls]');
@@ -104,6 +104,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const eraseTarget = dialog.querySelector('[data-erase-target]');
   const eraseXInput = dialog.querySelector('[data-erase-x]');
   const eraseYInput = dialog.querySelector('[data-erase-y]');
+  const eraseError = dialog.querySelector('[data-erase-error]');
   const applyEraseButton = dialog.querySelector('[data-apply-erase]');
   const editorStatus = dialog.querySelector('[data-editor-status]');
   const crop = dialog.querySelector('.crop-stage');
@@ -358,6 +359,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       eraseTarget,
       eraseXInput,
       eraseYInput,
+      eraseError,
       applyEraseButton,
       eraserPos,
       editable: erase && previewIsCurrent() && !working,
@@ -405,7 +407,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
-    drawOutline({ polygon, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
+    drawOutline({ polygons, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
     if (settings.erasures.length && !(isBook() && settings.split == null && autoSplit == null)) {
       try {
         settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
@@ -524,7 +526,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === eraseTarget || button.hasAttribute('data-apply-erase')) {
       if (!previewIsCurrent()) return;
       if (!eraseCoordsValid(eraseXInput, eraseYInput)) {
-        announce('지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
+        announce(eraseError.textContent || '지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
         return;
       }
       applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);

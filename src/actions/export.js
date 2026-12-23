@@ -1,7 +1,7 @@
 import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
 import { safeName } from '../filename.js';
 import { formatStorageBytes } from '../storage.js';
-import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy } from '../ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy, setFieldError } from '../ui.js';
 import {
   describePdfEngineResourceStatus,
   describePdfResourceStatus,
@@ -235,7 +235,7 @@ export function openExport(doc, currentPage = null) {
             <span>페이지 번호 또는 범위</span>
             <input type="text" data-export-range value="${totalPages ? `1-${totalPages}` : ''}" placeholder="예: 1, 3-5" aria-label="내보낼 페이지 번호 또는 범위">
           </label>
-          <p class="export-range-error" role="alert"></p>
+          <p id="export-range-error" class="export-range-error field-error" role="alert"></p>
           <div class="export-page-list" role="group" aria-label="페이지별 선택">${pageCheckboxes}</div>
         </div>
         <div class="export-selection-summary" aria-live="polite">
@@ -346,9 +346,7 @@ export function openExport(doc, currentPage = null) {
     summaryOrder.textContent = nextSummary.orderLabel;
     summaryOcr.textContent = nextSummary.ocrCoverage;
     summaryFiles.textContent = nextSummary.fileSummary;
-    if (rangeError) {
-      rangeError.textContent = errorMessage;
-    }
+    setFieldError(rangeInput, rangeError, errorMessage);
     const descriptions = {
       pdf: nextFormats.pdfA4,
       'pdf-original': nextFormats.pdfOriginal,
