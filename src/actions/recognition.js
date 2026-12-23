@@ -1058,9 +1058,9 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
       status.textContent = '클립보드에 접근하지 못했어요. 선택한 텍스트를 복사해 주세요.';
     }
   });
-  async function saveTextDraft() {
+  async function saveTextDraft(existingFocus = null) {
     const next = normalizeOcrText(textarea.value);
-    const finishFocus = handoffDialogFocus(dialog, saveButton);
+    const finishFocus = existingFocus ?? handoffDialogFocus(dialog, saveButton);
     beginBusyOperation();
     try {
       const aligned = alignEditedLines(livePage.ocr?.lines, next);
@@ -1078,10 +1078,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
   }
   saveButton.addEventListener('click', () => { void saveTextDraft(); });
-  async function restorePreservedText() {
+  async function restorePreservedText(existingFocus = null) {
     const preserved = livePage.preservedOcr;
-    if (!preserved || hasDraft() || isBusy(dialog)) return;
-    const finishFocus = handoffDialogFocus(dialog, restoreButton);
+    if (!preserved || hasDraft() || isBusy(dialog)) {
+      existingFocus?.(textarea);
+      return;
+    }
+    const finishFocus = existingFocus ?? handoffDialogFocus(dialog, restoreButton);
     beginBusyOperation();
     try {
       const current = livePage.ocr;
@@ -1104,9 +1107,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     }
   }
   restoreButton.addEventListener('click', () => { void restorePreservedText(); });
-  async function dismissPreserved() {
-    if (!livePage.preservedOcr || isBusy(dialog)) return;
-    const finishFocus = handoffDialogFocus(dialog, dismissButton);
+  async function dismissPreserved(existingFocus = null) {
+    if (!livePage.preservedOcr || isBusy(dialog)) {
+      existingFocus?.(textarea);
+      return;
+    }
+    const finishFocus = existingFocus ?? handoffDialogFocus(dialog, dismissButton);
     beginBusyOperation();
     try {
       await applySave(new Map([[page.id, { preservedOcr: null }]]), 'dismiss');
@@ -1153,11 +1159,13 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     reloadSnapshot(latest);
     conflict.clear();
     finishBusyOperation();
-    finishFocus?.(textarea);
-    if (action.kind === 'session') await applyPartialResults();
-    else if (action.kind === 'text') await saveTextDraft();
-    else if (action.kind === 'restore') await restorePreservedText();
-    else if (action.kind === 'dismiss') await dismissPreserved();
+    if (action.kind === 'session') {
+      finishFocus?.(textarea);
+      await applyPartialResults();
+    } else if (action.kind === 'text') await saveTextDraft(finishFocus);
+    else if (action.kind === 'restore') await restorePreservedText(finishFocus);
+    else if (action.kind === 'dismiss') await dismissPreserved(finishFocus);
+    else finishFocus?.(textarea);
   });
   conflict.preserveButton.addEventListener('click', async () => {
     const action = conflict.current();

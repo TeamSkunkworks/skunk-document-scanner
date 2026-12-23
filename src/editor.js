@@ -760,7 +760,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     saveButton.hidden = false;
     handoffFocusOnDisable(modeApplyButton, () => saveButton);
     hideModeConfirm(modeConfirm, saveButton, false);
-    saveButton.hidden = false;
     await performSave();
   });
   syncMode();

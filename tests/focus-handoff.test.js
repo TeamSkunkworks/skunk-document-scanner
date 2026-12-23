@@ -70,6 +70,32 @@ async function activeDescriptor(page) {
   });
 }
 
+async function bumpStoredRevision(page) {
+  await page.evaluate(async () => {
+    const req = indexedDB.open('skunk-scan');
+    const db = await new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['documents', 'summaries'], 'readwrite');
+    for (const storeName of ['documents', 'summaries']) {
+      const store = tx.objectStore(storeName);
+      const entries = await new Promise((resolve) => {
+        const r = store.getAll();
+        r.onsuccess = () => resolve(r.result);
+      });
+      for (const entry of entries) {
+        if (entry && typeof entry.revision === 'number') {
+          entry.revision += 1;
+          store.put(entry);
+        }
+      }
+    }
+    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    db.close();
+  });
+}
+
 test('focus handoff utilities preserve keyboard focus across all six workflows', { timeout: 120_000 }, async (t) => {
   const { browser, origin } = await startApp(t, {
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
@@ -230,27 +256,7 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await dialog.getByText('보관된 교정 텍스트를 삭제했어요.').waitFor();
     assert.equal(await textarea.evaluate((el) => el === document.activeElement), true);
 
-    await page.evaluate(async () => {
-      const req = indexedDB.open('skunk-scan');
-      const db = await new Promise((resolve, reject) => {
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      const tx = db.transaction('summaries', 'readwrite');
-      const store = tx.objectStore('summaries');
-      const entries = await new Promise((resolve) => {
-        const r = store.getAll();
-        r.onsuccess = () => resolve(r.result);
-      });
-      for (const entry of entries) {
-        if (entry) {
-          entry.revision = (entry.revision ?? 0) + 5;
-          store.put(entry);
-        }
-      }
-      await new Promise((resolve) => { tx.oncomplete = resolve; });
-      db.close();
-    });
+    await bumpStoredRevision(page);
     await textarea.fill('충돌 테스트 텍스트');
     await saveButton.focus();
     await page.keyboard.press('Enter');
@@ -258,6 +264,27 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await conflictCancel.waitFor({ state: 'visible' });
     await conflictCancel.focus();
     await page.keyboard.press('Enter');
+    assert.equal(await textarea.evaluate((el) => el === document.activeElement), true);
+
+    await textarea.fill('충돌 다시 적용 테스트');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    const conflictReapply = dialog.locator('[data-conflict-reapply]');
+    await conflictReapply.waitFor({ state: 'visible' });
+    await conflictReapply.focus();
+    await page.keyboard.press('Enter');
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+    assert.equal(await textarea.evaluate((el) => el === document.activeElement), true);
+
+    await bumpStoredRevision(page);
+    await textarea.fill('충돌 따로 보관 테스트');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    const conflictPreserve = dialog.locator('[data-conflict-preserve]');
+    await conflictPreserve.waitFor({ state: 'visible' });
+    await conflictPreserve.focus();
+    await page.keyboard.press('Enter');
+    await dialog.getByText('수정 내용을 새 문서로 따로 보관했어요.').waitFor();
     assert.equal(await textarea.evaluate((el) => el === document.activeElement), true);
   });
 
@@ -290,6 +317,22 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await page.keyboard.press('Enter');
     await renameDialog.getByText('이름을 저장하지 못했어요.').waitFor();
     assert.equal(await submitBtn.evaluate((el) => el === document.activeElement), true);
+    await bumpStoredRevision(page);
+    await submitBtn.focus();
+    await page.keyboard.press('Enter');
+    const renameConflictPreserve = renameDialog.locator('[data-conflict-preserve]');
+    const renameConflictReapply = renameDialog.locator('[data-conflict-reapply]');
+    await renameConflictPreserve.waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.__failNextWrite = true; });
+    await renameConflictPreserve.focus();
+    await page.keyboard.press('Enter');
+    await renameDialog.getByText('새 문서로 따로 보관하지 못했어요.').waitFor();
+    assert.equal(await renameConflictPreserve.evaluate((el) => el === document.activeElement), true);
+    await page.evaluate(() => { window.__failNextWrite = true; });
+    await renameConflictReapply.focus();
+    await page.keyboard.press('Enter');
+    await renameDialog.getByText('이름을 저장하지 못했어요.').waitFor();
+    assert.equal(await titleInput.evaluate((el) => el === document.activeElement), true);
     await renameDialog.locator('[data-close]').click();
     await renameDialog.waitFor({ state: 'detached' });
 
@@ -311,6 +354,16 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await rotateBtn.click();
     await page.evaluate(() => { window.__failNextWrite = true; });
     await saveBtn.focus();
+    await page.keyboard.press('Enter');
+    await editorDialog.getByText('보정을 저장하지 못했어요.').waitFor();
+    assert.equal(await saveBtn.evaluate((el) => el === document.activeElement), true);
+    await bumpStoredRevision(page);
+    await saveBtn.focus();
+    await page.keyboard.press('Enter');
+    const editorConflictPreserve = editorDialog.locator('[data-conflict-preserve]');
+    await editorConflictPreserve.waitFor({ state: 'visible' });
+    await page.evaluate(() => { window.__failNextWrite = true; });
+    await editorConflictPreserve.focus();
     await page.keyboard.press('Enter');
     await editorDialog.getByText('보정을 저장하지 못했어요.').waitFor();
     assert.equal(await saveBtn.evaluate((el) => el === document.activeElement), true);
@@ -356,6 +409,48 @@ test('focus handoff utilities preserve keyboard focus across all six workflows',
     await persistBtn.focus();
     await page.keyboard.press('Enter');
     await page.locator('[data-storage-message]').filter({ hasText: '계속할 수 있지만' }).waitFor();
+    assert.equal((await activeDescriptor(page)).hasStorageMessage, true);
+  });
+
+  await t.test('apply-sw-update 6-second timeout focuses [data-storage-message]', async (sub) => {
+    const page = await browser.newPage();
+    sub.after(() => page.close());
+    page.setDefaultTimeout(10_000);
+    await page.addInitScript(() => {
+      const createWorker = (state) => ({
+        state,
+        addEventListener() {},
+        postMessage(msg, ports) {
+          if (msg?.type === 'skunk:precache-status') {
+            ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+          } else if (msg?.type === 'SKIP_WAITING') {
+            ports?.[0]?.postMessage({ type: 'SKIP_WAITING', applied: true });
+          }
+        },
+      });
+      const activeWorker = createWorker('activated');
+      const waitingWorker = createWorker('installed');
+      const registration = {
+        installing: null,
+        waiting: waitingWorker,
+        active: activeWorker,
+        addEventListener() {},
+      };
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          controller: activeWorker,
+          register: async () => registration,
+          addEventListener() {},
+        },
+      });
+    });
+    await page.goto(origin);
+    const applyBtn = page.locator('[data-action="apply-sw-update"]');
+    await applyBtn.waitFor();
+    await applyBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('[data-storage-message]').filter({ hasText: '새 버전으로 전환하지 못했어요' }).waitFor({ timeout: 10_000 });
     assert.equal((await activeDescriptor(page)).hasStorageMessage, true);
   });
 
