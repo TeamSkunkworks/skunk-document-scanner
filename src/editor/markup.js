@@ -5,6 +5,15 @@ export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
+export function sourceCanvasLabel(book) {
+  return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
+}
+
+export function resultCanvasLabel({ book, side } = {}) {
+  if (!book) return '보정 결과 미리보기';
+  return `보정 결과 미리보기 (${side === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
+}
+
 export function editorMarkup({ book, settings, side }) {
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}

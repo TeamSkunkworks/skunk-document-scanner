@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -89,7 +89,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
-  sourceSheet.prepend(imageCanvas(pixels, 900));
+  const sourceCanvas = imageCanvas(pixels, 900);
+  sourceCanvas.setAttribute('role', 'img');
+  sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
+  sourceSheet.prepend(sourceCanvas);
   const polygon = sourceSheet.querySelector('polygon');
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
   const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
@@ -174,6 +177,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function syncMode() {
     syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
+    sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   }
 
   const INVALID_CORNERS_GUIDANCE = '먼저 테두리 네 모서리가 서로 교차하지 않게 맞춰 주세요. 테두리를 고친 뒤 다시 시도해 주세요.';
@@ -421,9 +425,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         if (isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previews = renderEditedPages(650, activeSide);
+          const previewCanvas = previews[activeSide];
+          previewCanvas.setAttribute('role', 'img');
+          previewCanvas.setAttribute('aria-label', resultCanvasLabel({ book: isBook(), side: activeSide }));
           const oldCanvas = resultSheet.querySelector('canvas');
-          if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
-          else resultSheet.prepend(previews[activeSide]);
+          if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
+          else resultSheet.prepend(previewCanvas);
           previewReady = true;
         }
         if (confirmingDiscard) warningBeforeDiscard = '';

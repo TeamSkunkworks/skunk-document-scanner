@@ -314,3 +314,66 @@ test('eraser apply stays disabled until the current preview is visible and both 
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
 });
+
+test('editor canvases expose role="img" and dynamic Korean aria-label across modes, book sides, and reset', { timeout: 45_000 }, async (t) => {
+  const { page, errors, externalRequests } = await startBuiltApp(t);
+  const fixture = await createMarkerFixture(page);
+
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const importDialog = page.getByRole('dialog');
+  await importDialog.locator('input[type=file]').setInputFiles(fixture);
+  await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await importDialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+
+  const sourceCanvas = dialog.locator('.source-sheet canvas');
+  assert.equal(await sourceCanvas.getAttribute('role'), 'img');
+  assert.equal(await sourceCanvas.getAttribute('aria-label'), '자르기용 원본 사진');
+
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
+  const resultCanvas = dialog.locator('.result-sheet canvas');
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기');
+
+  await waitForPreviewRender(page, () => dialog.getByRole('radio', { name: '책 · 두 장' }).click());
+  assert.equal(await sourceCanvas.getAttribute('role'), 'img');
+  assert.equal(await sourceCanvas.getAttribute('aria-label'), '자르기용 원본 사진 (책 펼친 면)');
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기 (왼쪽 페이지)');
+
+  await waitForPreviewRender(page, () => dialog.getByLabel('미리 볼 페이지').selectOption('1'));
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기 (오른쪽 페이지)');
+
+  await waitForPreviewRender(page, () => dialog.getByLabel('미리 볼 페이지').selectOption('0'));
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기 (왼쪽 페이지)');
+
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '원래대로 되돌리기' }).click());
+  assert.equal(await sourceCanvas.getAttribute('role'), 'img');
+  assert.equal(await sourceCanvas.getAttribute('aria-label'), '자르기용 원본 사진');
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기');
+
+  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await dialog.getByRole('button', { name: '오른쪽 아래', exact: true }).click();
+  await dialog.getByRole('button', { name: '오른쪽 아래 모서리' }).focus();
+  for (let i = 0; i < 25; i += 1) {
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('Shift+ArrowUp');
+  }
+  await dialog.getByRole('button', { name: '미리보기', exact: true }).click();
+  await page.waitForFunction(() => (document.querySelector('.inline-message')?.textContent ?? '').includes('모서리'));
+  assert.equal(await dialog.locator('.result-sheet canvas').count(), 0);
+
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
+  assert.equal(await resultCanvas.getAttribute('role'), 'img');
+  assert.equal(await resultCanvas.getAttribute('aria-label'), '보정 결과 미리보기');
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
