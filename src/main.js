@@ -1078,6 +1078,16 @@ function help() {
 }
 
 app.addEventListener('click', async (event) => {
+  const skipLink = event.target.closest('a.skip-link');
+  if (skipLink) {
+    event.preventDefault();
+    const workspace = app.querySelector('#workspace');
+    if (workspace) {
+      workspace.focus();
+      workspace.scrollIntoView({ block: 'start' });
+    }
+    return;
+  }
   const button = event.target.closest('button[data-action]');
   if (button?.dataset.action === 'diagnostics') {
     openDiagnostics();
@@ -1411,9 +1421,11 @@ function showBlocked() {
 
 function showLibraryVersionChangedScreen() {
   versionChangeScreenShown = true;
-  app.innerHTML = `<main class="startup" role="alert">
-    <h1>보관함이 다른 탭에서 업그레이드됐어요</h1>
-    <p>다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.</p>
+  app.innerHTML = `<main class="startup">
+    <div role="alert">
+      <h1>보관함이 다른 탭에서 업그레이드됐어요</h1>
+      <p>다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.</p>
+    </div>
     <div class="startup-actions">
       <button type="button" class="startup-button" data-library-reload>새로고침</button>
       <button type="button" class="button secondary" data-action="diagnostics">로컬 진단 정보</button>
@@ -1422,7 +1434,6 @@ function showLibraryVersionChangedScreen() {
   app.querySelector('[data-library-reload]')?.addEventListener('click', () => {
     location.reload();
   });
-  announce('보관함이 다른 탭에서 업그레이드됐어요. 다른 탭에서 보관함 형식이 바뀌어 이 탭의 보관함 연결이 닫혔어요. 저장된 문서는 그대로 있어요. 새로고침하면 새 보관함을 열 수 있어요.', { assertive: true });
 }
 
 function insertLibraryClosedNotice(dialog) {

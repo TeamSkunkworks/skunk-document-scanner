@@ -212,6 +212,13 @@ test('shows refresh recovery guidance when another tab upgrades the library', { 
   assert.equal(upgradeResult.version, 4);
 
   await page.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).waitFor();
+  assert.equal(await page.getByRole('main').count(), 1);
+  assert.equal(await page.locator('main.startup').getAttribute('role'), null);
+  const alert = page.locator('main.startup > [role="alert"]');
+  assert.equal(await alert.count(), 1);
+  assert.equal(await alert.getByRole('heading', { name: '보관함이 다른 탭에서 업그레이드됐어요' }).count(), 1);
+  assert.equal(await alert.locator('p').count(), 1);
+  assert.equal(await page.locator('#live-assertive').textContent(), '');
   const bodyText = await page.locator('#app').textContent();
   assert.match(bodyText, /저장된 문서는 그대로 있어요/);
   assert.match(bodyText, /새로고침하면 새 보관함을 열 수 있어요/);
