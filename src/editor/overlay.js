@@ -7,7 +7,7 @@ export function pointerToNormalized(event, bounds) {
   };
 }
 
-export function drawOutline({ polygon, polygons = polygon ? [polygon] : [], handles, corners, selectedCorner, onSelectCorner }) {
+export function drawOutline({ polygons, handles, corners, selectedCorner, onSelectCorner }) {
   const points = corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' ');
   for (const shape of polygons) shape.setAttribute('points', points);
   corners.forEach(({ x, y }, index) => {
