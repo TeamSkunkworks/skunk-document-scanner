@@ -1,5 +1,5 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
-import { message, openDialog, setBusy } from './ui.js';
+import { createConflictController, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi, zoomPanStep } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
@@ -121,11 +121,18 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const modeConfirmText = dialog.querySelector('[data-mode-confirm-text]');
   const modeCancelButton = dialog.querySelector('[data-mode-cancel]');
   const modeApplyButton = dialog.querySelector('[data-mode-apply]');
-  const conflictPanel = dialog.querySelector('[data-conflict-panel]');
-  const conflictText = dialog.querySelector('[data-conflict-text]');
-  const conflictReapply = dialog.querySelector('[data-conflict-reapply]');
-  const conflictPreserve = dialog.querySelector('[data-conflict-preserve]');
-  const conflictCancel = dialog.querySelector('[data-conflict-cancel]');
+  const conflict = createConflictController(dialog, {
+    reload,
+    saveAsNew,
+    fallbackMessage: '보정을 저장하지 못했어요.',
+    onShow: () => {
+      saveButton.hidden = true;
+      warning.textContent = '';
+    },
+    onClear: (restoreSave = true) => {
+      if (restoreSave && modeConfirm.hidden) saveButton.hidden = false;
+    },
+  });
   const zoomLevel = dialog.querySelector('[data-zoom-level]');
   const zoomOutButton = dialog.querySelector('[data-zoom-out]');
   const zoomInButton = dialog.querySelector('[data-zoom-in]');
@@ -652,23 +659,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     confirmingDiscard = false;
     dialog.close();
   });
-  let conflictError = null;
-  function showConflict(error) {
-    conflictError = error;
-    conflictText.textContent = message(error, '보정을 저장하지 못했어요.');
-    conflictPanel.hidden = false;
-    conflictReapply.hidden = error.code !== 'changed' || typeof reload !== 'function';
-    conflictPreserve.hidden = typeof saveAsNew !== 'function';
-    saveButton.hidden = true;
-    warning.textContent = '';
-    (conflictReapply.hidden ? conflictPreserve : conflictReapply).focus({ preventScroll: true });
-  }
-  function clearConflict(restoreSave = true) {
-    conflictError = null;
-    conflictPanel.hidden = true;
-    conflictText.textContent = '';
-    if (restoreSave && modeConfirm.hidden) saveButton.hidden = false;
-  }
   async function attemptSave(saveFn) {
     if (working) return;
     working = true;
@@ -679,15 +669,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     discardChangesButton.disabled = true;
     modeCancelButton.disabled = true;
     modeApplyButton.disabled = true;
-    conflictReapply.disabled = true;
-    conflictPreserve.disabled = true;
+    conflict.reapplyButton.disabled = true;
+    conflict.preserveButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
       await saveFn(settings, (side) => renderEditedPages(2048, side)[side]);
       changed = true;
       dialog.close();
     } catch (error) {
-      if (isLibraryConflict(error) && (reload || saveAsNew)) showConflict(error);
+      if (isLibraryConflict(error) && (reload || saveAsNew)) conflict.show(error);
       else warning.textContent = message(error, '보정을 저장하지 못했어요.');
     } finally {
       working = false;
@@ -698,22 +688,22 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
       modeApplyButton.disabled = false;
-      conflictReapply.disabled = false;
-      conflictPreserve.disabled = false;
-      if (conflictPanel.hidden) saveButton.hidden = false;
+      conflict.reapplyButton.disabled = false;
+      conflict.preserveButton.disabled = false;
+      if (!conflict.isOpen()) saveButton.hidden = false;
     }
   }
   async function performSave() {
     await attemptSave(save);
   }
-  conflictCancel.addEventListener('click', () => {
+  conflict.cancelButton.addEventListener('click', () => {
     if (working) return;
-    clearConflict();
+    conflict.clear();
     warning.textContent = '보정 내용은 그대로 남아 있어요.';
     saveButton.focus();
   });
-  conflictReapply.addEventListener('click', async () => {
-    if (working || !conflictError || typeof reload !== 'function') return;
+  conflict.reapplyButton.addEventListener('click', async () => {
+    if (working || !conflict.current() || typeof reload !== 'function') return;
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
@@ -721,7 +711,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     try {
       await reload();
     } catch (error) {
-      if (isLibraryConflict(error)) showConflict(error);
+      if (isLibraryConflict(error)) conflict.show(error);
       warning.textContent = message(error, '최신 버전을 불러오지 못했어요.');
       return;
     } finally {
@@ -729,14 +719,14 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       controls.inert = false;
       setBusy(dialog, false);
     }
-    clearConflict(false);
+    conflict.clear(false);
     syncMode();
     await performSave();
-    if (!dialog.open && conflictPanel.hidden) saveButton.hidden = false;
+    if (!dialog.open && !conflict.isOpen()) saveButton.hidden = false;
   });
-  conflictPreserve.addEventListener('click', async () => {
-    if (working || !conflictError || typeof saveAsNew !== 'function') return;
-    clearConflict(false);
+  conflict.preserveButton.addEventListener('click', async () => {
+    if (working || !conflict.current() || typeof saveAsNew !== 'function') return;
+    conflict.clear(false);
     await attemptSave(saveAsNew);
   });
   saveButton.addEventListener('click', async () => {
