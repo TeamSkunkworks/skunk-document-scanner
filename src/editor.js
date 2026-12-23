@@ -46,8 +46,19 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
   const isBook = () => settings.mode === 'book';
-  let autoSplit;
-  const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
+  let autoSplitCache;
+  const autoSplitKey = () => JSON.stringify({
+    corners: canonicalValue(settings.corners),
+    spreadTurns: ((settings.spreadTurns ?? 0) % 4 + 4) % 4,
+  });
+  const hasAutoSplit = () => autoSplitCache?.key === autoSplitKey();
+  const automaticSplit = () => {
+    const key = autoSplitKey();
+    if (autoSplitCache?.key !== key) {
+      autoSplitCache = { key, value: detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0) };
+    }
+    return autoSplitCache.value;
+  };
   const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
   if (isBook() && settings.erasures.length) {
     try {
@@ -244,11 +255,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }
     const settingsSnapshot = structuredClone(settings);
     const activeSideSnapshot = activeSide;
-    const autoSplitSnapshot = autoSplit;
     try {
       upgradeLegacyErasures();
       settings.mode = nextMode;
-      autoSplit = undefined;
       if (nextMode === 'book') {
         if (bookDraft) {
           for (const key of bookKeys) {
@@ -282,7 +291,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } catch (error) {
       restoreSettingsSnapshot(settingsSnapshot);
       activeSide = activeSideSnapshot;
-      autoSplit = autoSplitSnapshot;
       legacyChecked = false;
       showOperationFailure(error, '스캔 유형을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
       return;
@@ -342,7 +350,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     selectCorner(index, false);
     const { x, y } = settings.corners[index];
     settings.corners[index] = { x: fraction(x + dx * step), y: fraction(y + dy * step) };
-    autoSplit = undefined;
     refresh();
     const next = settings.corners[index];
     announce(`${cornerNames[index]} 모서리 위치 가로 ${Math.round(next.x * 100)}%, 세로 ${Math.round(next.y * 100)}%`);
@@ -410,7 +417,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
     drawOutline({ polygons, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
-    if (settings.erasures.length && !(isBook() && settings.split == null && autoSplit == null)) {
+    if (settings.erasures.length && !(isBook() && settings.split == null && !hasAutoSplit())) {
       try {
         settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
       } catch {
@@ -467,7 +474,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function setPoint(event, index) {
     upgradeLegacyErasures();
     settings.corners[index] = pointerToNormalized(event, sourceSheet.getBoundingClientRect());
-    autoSplit = undefined;
     refresh();
   }
 
@@ -478,11 +484,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     setPoint,
     moveCorner,
     isPinchActive: () => zoomPan.pinchActive('crop'),
-    snapshotPoint: (index) => ({ corner: { ...settings.corners[index] }, autoSplit }),
+    snapshotPoint: (index) => ({ ...settings.corners[index] }),
     restorePoint: (index, snapshot) => {
       if (!snapshot) return;
-      settings.corners[index] = snapshot.corner;
-      autoSplit = snapshot.autoSplit;
+      settings.corners[index] = snapshot;
       refresh();
     },
   });
@@ -540,7 +545,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       if (!hasChanges()) return;
       restoreSettingsSnapshot(structuredClone(initialSettings));
       activeSide = initialSide;
-      autoSplit = undefined;
       bookDraft = undefined;
       legacyChecked = false;
       syncControlsFromSettings();
@@ -552,20 +556,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         guideToFixCorners();
       } else {
         const settingsSnapshot = structuredClone(settings);
-        const autoSplitSnapshot = autoSplit;
         let applied = false;
         try {
           upgradeLegacyErasures();
           settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
           settings.split = null;
-          autoSplit = undefined;
           if (settings.erasures.length) {
             settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
           }
           applied = true;
         } catch (error) {
           restoreSettingsSnapshot(settingsSnapshot);
-          autoSplit = autoSplitSnapshot;
           legacyChecked = false;
           showOperationFailure(error, '펼친 면 회전을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
         }
@@ -579,7 +580,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       if (outline) {
         upgradeLegacyErasures();
         settings.corners = outline.corners;
-        autoSplit = undefined;
         showTab('crop');
       } else {
         if (confirmingDiscard) setDiscardPrompt(false);
@@ -588,7 +588,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button.hasAttribute('data-full')) {
       upgradeLegacyErasures();
       settings.corners = fullCorners();
-      autoSplit = undefined;
       showTab('crop');
     } else if (button.hasAttribute('data-auto-split')) {
       try {

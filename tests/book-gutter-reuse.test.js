@@ -83,7 +83,7 @@ test('renderPages with split null performs one readback and splits across all sp
   await page.evaluate((path) => import(path), `./assets/${harnessFile}`);
 
   const result = await page.evaluate(() => {
-    const { createRenderCache, fullCorners, renderPages } = window.__gutterTest;
+    const { createRenderCache, detectSpreadGutter, fullCorners, renderPages } = window.__gutterTest;
     const corners = fullCorners();
     const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
     let readbacks = 0;
@@ -176,12 +176,14 @@ test('renderPages with split null performs one readback and splits across all sp
     const byTurns = {};
     for (const spreadTurns of [0, 1, 2, 3]) {
       const source = spreadTurns % 2 === 0 ? upright : horizontal;
+      const expectedSplit = detectSpreadGutter(source, corners, spreadTurns);
       const cache = createRenderCache();
       const first = runBook(source, spreadTurns, 640, { cache });
       const second = runBook(source, spreadTurns, 640, { cache });
       byTurns[spreadTurns] = {
         readbacks: first.readbacks,
         cachedReadbacks: second.readbacks,
+        expectedSplit,
         pages: first.value.map(tally),
       };
       first.value.forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
@@ -192,17 +194,19 @@ test('renderPages with split null performs one readback and splits across all sp
     const tinyPages = tinyLimit.value.map(tally);
     tinyLimit.value.forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
 
+    const smallExpectedSplit = detectSpreadGutter(smallSpread, corners, 0);
     const smallSource = runBook(smallSpread, 0, 640);
     const smallPages = smallSource.value.map(tally);
     smallSource.value.forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
 
     return {
       byTurns,
-      tinyLimit: { readbacks: tinyLimit.readbacks, pages: tinyPages },
-      smallSource: { readbacks: smallSource.readbacks, pages: smallPages },
+      tinyLimit: { readbacks: tinyLimit.readbacks, expectedSplit: byTurns[0].expectedSplit, pages: tinyPages },
+      smallSource: { readbacks: smallSource.readbacks, expectedSplit: smallExpectedSplit, pages: smallPages },
     };
   });
 
+  const splitTolerance = 0.015;
   for (const spreadTurns of [0, 1, 2, 3]) {
     const entry = result.byTurns[spreadTurns];
     assert.equal(entry.readbacks, 1, `spreadTurns ${spreadTurns} should read source once`);
@@ -210,6 +214,11 @@ test('renderPages with split null performs one readback and splits across all sp
     assert.equal(entry.pages.length, 2);
     const [left, right] = entry.pages;
     assert.ok(left.width > 0 && left.height > 0 && right.width > 0 && right.height > 0);
+    const renderedSplit = left.width / (left.width + right.width);
+    assert.ok(
+      Math.abs(renderedSplit - entry.expectedSplit) <= splitTolerance,
+      `spreadTurns ${spreadTurns} rendered split ${renderedSplit} should match detectSpreadGutter ${entry.expectedSplit}`,
+    );
     const redOnLeft = spreadTurns === 0 || spreadTurns === 3;
     if (redOnLeft) {
       assert.ok(left.red > 200 && left.blue < 20, `red on left for spreadTurns ${spreadTurns}`);
@@ -221,10 +230,20 @@ test('renderPages with split null performs one readback and splits across all sp
   }
 
   assert.equal(result.tinyLimit.readbacks, 2, 'tiny maxSide below GUTTER_SIDE falls back to spreadGutter');
+  const tinyRenderedSplit = result.tinyLimit.pages[0].width / (result.tinyLimit.pages[0].width + result.tinyLimit.pages[1].width);
+  assert.ok(
+    Math.abs(tinyRenderedSplit - result.tinyLimit.expectedSplit) <= splitTolerance,
+    `tiny fallback split ${tinyRenderedSplit} should match detectSpreadGutter ${result.tinyLimit.expectedSplit}`,
+  );
   assert.ok(result.tinyLimit.pages[0].red > 20 && result.tinyLimit.pages[0].blue === 0);
   assert.ok(result.tinyLimit.pages[1].blue > 20 && result.tinyLimit.pages[1].red === 0);
 
   assert.equal(result.smallSource.readbacks, 1, 'small source spread already at full resolution reuses spread image');
+  const smallRenderedSplit = result.smallSource.pages[0].width / (result.smallSource.pages[0].width + result.smallSource.pages[1].width);
+  assert.ok(
+    Math.abs(smallRenderedSplit - result.smallSource.expectedSplit) <= splitTolerance,
+    `small source split ${smallRenderedSplit} should match detectSpreadGutter ${result.smallSource.expectedSplit}`,
+  );
   assert.ok(result.smallSource.pages[0].red > 100 && result.smallSource.pages[0].blue === 0);
   assert.ok(result.smallSource.pages[1].blue > 100 && result.smallSource.pages[1].red === 0);
 
@@ -304,8 +323,17 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
   await waitForPreviewRender(page, () => dialog.getByText('책 · 두 장', { exact: true }).click());
   const modeSwitchReadbacks = await page.evaluate(() => window.__readbacks.slice());
   const modeSwitchGutterReadbacks = modeSwitchReadbacks.filter(([w, h]) => Math.max(w, h) <= 800);
-  assert.equal(modeSwitchGutterReadbacks.length, 1, `expected 1 gutter readback on mode switch, got ${JSON.stringify(modeSwitchReadbacks)}`);
-  assert.equal(modeSwitchReadbacks.length, 2, `expected 1 gutter + 1 preview readback on mode switch, got ${JSON.stringify(modeSwitchReadbacks)}`);
+  assert.equal(modeSwitchGutterReadbacks.length, 0, `expected 0 gutter readbacks when returning to book mode with unchanged corners and spreadTurns, got ${JSON.stringify(modeSwitchReadbacks)}`);
+  assert.equal(modeSwitchReadbacks.length, 1, `expected only 1 preview readback on unchanged mode switch, got ${JSON.stringify(modeSwitchReadbacks)}`);
+
+  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await dialog.locator('[data-nudge="1,0"]').click();
+  await page.evaluate(() => { window.__readbacks = []; });
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
+  const cornerMoveReadbacks = await page.evaluate(() => window.__readbacks.slice());
+  const cornerMoveGutterReadbacks = cornerMoveReadbacks.filter(([w, h]) => Math.max(w, h) <= 800);
+  assert.equal(cornerMoveGutterReadbacks.length, 1, `expected 1 gutter readback after corner change, got ${JSON.stringify(cornerMoveReadbacks)}`);
+  assert.equal(cornerMoveReadbacks.length, 2, `expected 1 gutter + 1 preview readback after corner change, got ${JSON.stringify(cornerMoveReadbacks)}`);
 
   await page.evaluate(() => { window.__readbacks = []; });
   await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '펼친 면 회전' }).click());
