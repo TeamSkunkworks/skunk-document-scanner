@@ -213,7 +213,7 @@ test('E2E: failed update keeps current offline readiness visible and retry check
   await page.getByRole('button', { name: '새 버전 적용하기' }).waitFor();
 
   await Promise.all([
-    page.waitForNavigation(),
+    page.waitForEvent('load'),
     page.getByRole('button', { name: '새 버전 적용하기' }).click(),
   ]);
 });

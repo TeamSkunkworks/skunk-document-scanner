@@ -4,11 +4,9 @@ import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, 
 import {
   OCR_RESOURCE_LABELS,
   describeOcrResourceStatus,
-  focusOptionalResourceStatus,
   ocrResourceGroups,
-  prepareOptionalResources,
+  prepareDialogOptionalResources,
   queryOptionalResources,
-  restoreOptionalResourceFocus,
   watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
@@ -92,7 +90,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
               <button type="button" class="icon-button" data-photo-zoom-in aria-label="사진 확대">${icon('zoom-in')}</button>
               <button type="button" class="button secondary zoom-fit-button" data-photo-zoom-fit aria-label="사진 화면 맞춤" disabled>${icon('fit')}화면 맞춤</button>
             </div>
-            <div class="zoom-tools" role="group" aria-label="확대한 사진 이동">
+            <div class="zoom-tools" role="group" aria-label="확대한 사진 이동" data-pan-tools hidden>
               <button type="button" class="icon-button" data-photo-pan="up" aria-label="사진 위로 이동" disabled>${icon('up')}</button>
               <button type="button" class="icon-button" data-photo-pan="down" aria-label="사진 아래로 이동" disabled>${icon('down')}</button>
               <button type="button" class="icon-button" data-photo-pan="left" aria-label="사진 왼쪽으로 이동" disabled>${icon('left')}</button>
@@ -172,6 +170,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
   const photoZoomInButton = dialog.querySelector('[data-photo-zoom-in]');
   const photoZoomFitButton = dialog.querySelector('[data-photo-zoom-fit]');
   const photoPanButtons = [...dialog.querySelectorAll('[data-photo-pan]')];
+  const photoPanTools = dialog.querySelector('[data-pan-tools]');
   let savedText = loadSavedText();
   const hasDraft = () => normalizeOcrText(textarea.value) !== savedText;
   const ocrResourceStatus = dialog.querySelector('[data-ocr-resource-status]');
@@ -245,11 +244,19 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     photoViewport.classList.toggle('zoomed', photoZoom.scale > 1);
     photoZoomLevel.textContent = formatZoom(photoZoom.scale);
     const busy = operationBusy();
+    const activeElement = document.activeElement;
+    const shouldRelocateFocus = !busy && photoZoom.scale <= 1 && activeElement
+      && (photoPanTools?.contains(activeElement) || activeElement === photoZoomOutButton || activeElement === photoZoomFitButton);
+    if (photoPanTools && !photoPinch.active()) photoPanTools.hidden = photoZoom.scale <= 1;
     photoToggle.disabled = busy || !photoBlob;
     photoZoomOutButton.disabled = busy || photoZoom.scale <= 1;
     photoZoomInButton.disabled = busy || photoZoom.scale >= maxZoom;
     photoZoomFitButton.disabled = busy || photoZoom.scale <= 1;
     for (const button of photoPanButtons) button.disabled = busy || photoZoom.scale <= 1;
+    if (shouldRelocateFocus) {
+      const target = !photoZoomInButton.disabled ? photoZoomInButton : photoViewport;
+      target.focus?.({ preventScroll: true });
+    }
   }
 
   function syncPhotoImage() {
@@ -402,6 +409,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
 
   function endPhotoPan(event) {
     photoPinch.up(event);
+    if (!photoPinch.pointerCount()) applyPhotoZoom();
     if (!photoPanDrag || event.pointerId !== photoPanDrag.pointerId) return;
     photoViewport.classList.remove('dragging');
     photoPanDrag = null;
@@ -591,23 +599,34 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     applyOcrResourceState();
   }
 
-  prepareOcrButton.addEventListener('click', async () => {
-    if (isBusy(dialog) || ocrResourceState === 'preparing') return;
-    ocrDiagnosticsButton.hidden = true;
-    const request = ++ocrResourceRequest;
+  prepareOcrButton.addEventListener('click', () => {
     const groups = ocrResourceGroups(form.elements.language.value);
-    const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
-    ocrResourceState = 'preparing';
-    applyOcrResourceState();
-    const result = await prepareOptionalResources(groups, (progressData) => {
-      if (request === ocrResourceRequest) applyOcrResourceState(progressData);
-    }).catch(() => ({ state: 'error' }));
-    if (request !== ocrResourceRequest || !dialog.isConnected) return;
-    ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
-    if (ocrResourceState === 'error') ocrDiagnosticsButton.hidden = false;
-    sync();
-    if (!operationBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
-    else if (!operationBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
+    void prepareDialogOptionalResources({
+      dialog,
+      status: ocrResourceStatus,
+      trigger: prepareOcrButton,
+      diagnosticsButton: ocrDiagnosticsButton,
+      isPreparing: () => ocrResourceState === 'preparing',
+      nextRequest: () => ++ocrResourceRequest,
+      isCurrentRequest: (request) => request === ocrResourceRequest,
+      steps: [{ groups }],
+      onStart: () => {
+        ocrDiagnosticsButton.hidden = true;
+        ocrResourceState = 'preparing';
+        applyOcrResourceState();
+      },
+      onProgress: applyOcrResourceState,
+      onComplete: (state) => {
+        ocrResourceState = state;
+        sync();
+      },
+      focusTarget: (state) => {
+        if (operationBusy()) return null;
+        if (state === 'ready') return submitButton;
+        if (state === 'error') return prepareOcrButton;
+        return null;
+      },
+    });
   });
 
   function clearConfirm() {
@@ -748,14 +767,12 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     const targetIds = [];
     let keptEmptyCount = 0;
     let replacedEditedCount = 0;
-    let anyRecognized = false;
     for (const item of targetList) {
       const prev = pagesById.get(item.id);
       const result = resultsMap.get(item.id);
       if (!prev || !result) continue;
       targetIds.push(prev.id);
       const hasText = Boolean(result.text.trim());
-      if (hasText) anyRecognized = true;
       if (isEditedOcr(prev.ocr)) {
         if (!hasText) {
           keptEmptyCount += 1;
@@ -773,7 +790,7 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     if (updates.size > 0) await applySave(updates, 'session', targetIds);
     savedText = loadSavedText();
     syncPreservedPanel();
-    return { keptEmptyCount, replacedEditedCount, anyRecognized };
+    return { keptEmptyCount, replacedEditedCount };
   }
 
   function completionMessage(session, summary) {

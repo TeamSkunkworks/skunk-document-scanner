@@ -1,5 +1,6 @@
 import { isOfflineCode, recordOfflineFailure, setDiagnosticRevision, validRevision } from '../diagnostics.js';
-import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
+import { persistRequestMessage, readStorageStatus, requestPersistentStorage, storageStatusCopy, summarizeStorage } from '../storage.js';
+import { announce } from '../ui.js';
 import { storagePanel } from '../views.js';
 
 const SW_CONTROLLER_CHANGE_TIMEOUT_MS = 6000;
@@ -14,6 +15,7 @@ function registrationFailureCode(error) {
 export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
   let storageMessage = '';
+  let lastOfflineAnnouncement = '';
   let swRegistration = null;
   let applyingSwGeneration = null;
   let swApplyTimer = null;
@@ -29,9 +31,13 @@ export function createStorageUI({ app, getNavigation }) {
   function updatePanel(focusMessage = false) {
     const panel = app.querySelector('[data-storage-panel]');
     if (!panel) return;
-    const hadFocus = panel.contains(document.activeElement);
-    panel.outerHTML = storagePanel(storageStatus, storageMessage);
-    if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    const hadFocus = panel.contains(active);
+    const focusSummary = active?.id === 'storage-summary';
+    const wasOpen = panel.querySelector('[data-storage-details]')?.open ?? false;
+    panel.outerHTML = storagePanel(storageStatus, storageMessage, { open: wasOpen });
+    if (focusSummary) app.querySelector('#storage-summary')?.focus({ preventScroll: true });
+    else if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
   }
 
   async function refreshStatus(messageText = '') {
@@ -62,6 +68,11 @@ export function createStorageUI({ app, getNavigation }) {
 
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
+    const copy = storageStatusCopy(storageStatus);
+    if (copy.offlineLabel !== lastOfflineAnnouncement) {
+      lastOfflineAnnouncement = copy.offlineLabel;
+      announce(copy.offlineLabel);
+    }
     updatePanel();
   }
 

@@ -42,13 +42,23 @@ export function createZoomPanController({
   });
   const pinches = { crop: createStagePinch('crop'), result: createStagePinch('result') };
 
+  const panTools = panButtons[0]?.closest?.('[data-pan-tools]') ?? null;
+
   function updateZoomToolbar() {
     const state = zooms[getTab()];
     zoomLevel.textContent = formatZoom(state.scale);
+    const activeElement = document.activeElement;
+    const shouldRelocateFocus = state.scale <= 1 && activeElement
+      && (panTools?.contains(activeElement) || activeElement === zoomOutButton || activeElement === zoomFitButton);
+    if (panTools && !pinches[getTab()].active()) panTools.hidden = state.scale <= 1;
     zoomOutButton.disabled = state.scale <= 1;
     zoomInButton.disabled = state.scale >= maxZoom;
     zoomFitButton.disabled = state.scale <= 1;
     for (const button of panButtons) button.disabled = state.scale <= 1;
+    if (shouldRelocateFocus) {
+      const target = !zoomInButton.disabled ? zoomInButton : stageForZoom(getTab());
+      target?.focus?.({ preventScroll: true });
+    }
   }
 
   function applyEditorZoom(name) {
@@ -154,6 +164,7 @@ export function createZoomPanController({
   function endStagePan(event) {
     pinches.crop.up(event);
     pinches.result.up(event);
+    if (!pinches.crop.pointerCount() && !pinches.result.pointerCount()) updateZoomToolbar();
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     editorPanDrag.stage.classList.remove('dragging');
     editorPanDrag = null;

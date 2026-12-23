@@ -1,6 +1,6 @@
 import { dialogHeader, icon } from '../ui.js';
 
-export const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
+const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 export const zoomPanStep = 56;
@@ -20,7 +20,7 @@ export function editorMarkup({ book, settings, side }) {
           <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
           <button type="button" class="icon-button" data-zoom-in aria-label="확대">${icon('zoom-in')}</button>
           <button type="button" class="button secondary zoom-fit-button" data-zoom-fit disabled>${icon('fit')}화면 맞춤</button>
-          <span class="zoom-tools" role="group" aria-label="확대한 화면 이동">
+          <span class="zoom-tools" role="group" aria-label="확대한 화면 이동" data-pan-tools hidden>
             <button type="button" class="icon-button" data-pan="0,-1" aria-label="위로 이동" disabled>${icon('up')}</button>
             <button type="button" class="icon-button" data-pan="0,1" aria-label="아래로 이동" disabled>${icon('down')}</button>
             <button type="button" class="icon-button" data-pan="-1,0" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>

@@ -2,11 +2,10 @@ import { resolveExportBasename, safeName } from './filename.js';
 import { makePdf, throwIfAborted, yieldToPaint } from './output/pdf-export.js';
 import { normalizeOcrText } from './output/search-lines.js';
 import { prepareJpgZip } from './output/zip-limits.js';
+import { createZipPassThroughWriter } from './zip-stream.js';
 
 export { releaseOcrWorker, recognizePages } from './output/ocr-engine.js';
 export { alignEditedLines, pdfSearchLinePlacement } from './output/search-lines.js';
-
-const JPG_ENTRY_CHUNK_BYTES = 1024 * 1024;
 
 function txtPageText(page) {
   return normalizeOcrText(page.ocr?.text);
@@ -71,44 +70,17 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
     }
     const entryName = prepareJpgZip(targetDoc.pages, basename);
-    throwIfAborted(signal);
-    const { Zip, ZipPassThrough } = await import('fflate');
-    throwIfAborted(signal);
-    const chunks = [];
-    let zipError;
-    const archive = new Zip((error, data) => {
-      if (error) {
-        zipError = error;
-        return;
-      }
-      if (data) chunks.push(new Blob([data]));
+    const writer = await createZipPassThroughWriter({
+      checkAborted: () => throwIfAborted(signal),
     });
     for (const [index, page] of targetDoc.pages.entries()) {
-      throwIfAborted(signal);
-      const entry = new ZipPassThrough(entryName(index));
-      archive.add(entry);
-      if (page.image.size === 0) {
-        entry.push(new Uint8Array(0), true);
-      } else {
-        for (let offset = 0; offset < page.image.size; offset += JPG_ENTRY_CHUNK_BYTES) {
-          const end = Math.min(page.image.size, offset + JPG_ENTRY_CHUNK_BYTES);
-          const chunk = new Uint8Array(await page.image.slice(offset, end).arrayBuffer());
-          throwIfAborted(signal);
-          entry.push(chunk, end >= page.image.size);
-          if (zipError) throw zipError;
-        }
-      }
-      if (zipError) throw zipError;
+      await writer.addBlob(entryName(index), page.image);
       throwIfAborted(signal);
       onProgress?.({ completed: index + 1, total: targetDoc.pages.length });
       throwIfAborted(signal);
       if (index + 1 < targetDoc.pages.length) await yieldToPaint();
     }
-    throwIfAborted(signal);
-    archive.end();
-    if (zipError) throw zipError;
-    throwIfAborted(signal);
-    return { blob: new Blob(chunks, { type: 'application/zip' }), filename: `${basename}.zip` };
+    return { blob: writer.finish(), filename: `${basename}.zip` };
   }
   throw new Error('지원하지 않는 내보내기 형식입니다.');
 }

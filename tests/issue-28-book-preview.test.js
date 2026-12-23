@@ -56,7 +56,7 @@ async function startBuiltApp(t) {
     build: {
       outDir,
       emptyOutDir: true,
-      rollupOptions: {
+      rolldownOptions: {
         input: {
           index: fileURLToPath(new URL('../index.html', import.meta.url)),
           harness: virtualId,
