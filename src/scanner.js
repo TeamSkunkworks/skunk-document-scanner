@@ -372,7 +372,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         <span id="drop-zone-hint">여러 장을 한 번에 가져올 수 있어요.</span>
       </button>` : `<div class="camera-stage">
         <video playsinline muted hidden aria-label="카메라 미리보기"></video>
-        <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon/></svg>
+        <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
         <div class="camera-guides" aria-hidden="true"><i></i><i></i><i></i><i></i><b hidden></b></div>
         <div class="camera-start"><span>${icon('camera')}</span>
           <button type="button" class="button camera-on" data-start>${liveCamera ? '카메라 켜기' : '사진 촬영'}</button>
@@ -417,7 +417,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   });
 
   const video = dialog.querySelector('video');
-  const polygon = dialog.querySelector('polygon');
+  const polygons = [...dialog.querySelectorAll('.camera-outline polygon')];
   const outline = dialog.querySelector('.camera-outline');
   const stage = dialog.querySelector('.camera-stage');
   const startOverlay = dialog.querySelector('.camera-start');
@@ -726,7 +726,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       const frame = detectDocument(video, mode);
       outline.toggleAttribute('hidden', !frame);
       if (frame) {
-        polygon.setAttribute('points', frame.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
+        const points = frame.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' ');
+        for (const polygon of polygons) polygon.setAttribute('points', points);
         const motion = lastFrame && sceneDifference(lastFrame, frame);
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
         if (auto?.checked) {

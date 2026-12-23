@@ -76,7 +76,7 @@ test('second finger on another corner during a corner drag zooms without changin
   const cornerState = async () => ({
     handle0: await handle0.evaluate((el) => ({ left: el.style.left, top: el.style.top })),
     handle2: await handle2.evaluate((el) => ({ left: el.style.left, top: el.style.top })),
-    polygon: await dialog.locator('polygon').getAttribute('points'),
+    polygon: await dialog.locator('polygon').evaluateAll((elements) => elements.map((el) => el.getAttribute('points'))),
   });
   const before = await cornerState();
   const handle0Box = await handle0.boundingBox();
