@@ -436,6 +436,128 @@ test('parseBackupBlob validates deflate-compressed entries with streaming CRC32 
   );
 });
 
+test('parseBackupBlob yields during high-ratio deflate expansion within a single input slice', async (t) => {
+  const OriginalMessageChannel = globalThis.MessageChannel;
+  let yieldPosts = 0;
+  let closedPorts = 0;
+  class TrackingMessageChannel extends OriginalMessageChannel {
+    constructor() {
+      super();
+      const origPost = this.port2.postMessage.bind(this.port2);
+      const origClose1 = this.port1.close.bind(this.port1);
+      const origClose2 = this.port2.close.bind(this.port2);
+      this.port2.postMessage = (...args) => {
+        yieldPosts += 1;
+        return origPost(...args);
+      };
+      this.port1.close = () => {
+        closedPorts += 1;
+        return origClose1();
+      };
+      this.port2.close = () => {
+        closedPorts += 1;
+        return origClose2();
+      };
+    }
+  }
+  globalThis.MessageChannel = TrackingMessageChannel;
+  t.after(() => {
+    globalThis.MessageChannel = OriginalMessageChannel;
+  });
+
+  const sourceBytes = new Uint8Array(16 * 1024);
+  const pageBytes = new Uint8Array(6 * 1024 * 1024);
+  for (let index = 0; index < pageBytes.length; index += 1) {
+    pageBytes[index] = (index >> 16) & 0xff;
+  }
+  const manifest = {
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: 1700000004000,
+    includesOriginals: true,
+    documents: [{
+      id: 'deflate-yield-doc',
+      title: '고압축 양보 테스트 문서',
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+      revision: 1,
+      sources: [{
+        id: 'deflate-yield-source',
+        file: 'documents/0/sources/0.png',
+        type: 'image/png',
+        size: sourceBytes.length,
+        crc32: crc(sourceBytes),
+        settings: defaultSettings(),
+      }],
+      pages: [{
+        id: 'deflate-yield-page',
+        sourceId: 'deflate-yield-source',
+        side: 0,
+        width: 100,
+        height: 100,
+        file: 'documents/0/pages/0.jpg',
+        type: 'image/jpeg',
+        size: pageBytes.length,
+        crc32: crc(pageBytes),
+        ocr: null,
+        preservedOcr: null,
+      }],
+    }],
+  };
+
+  const highRatioDeflateZip = zipSync({
+    'manifest.json': new TextEncoder().encode(JSON.stringify(manifest)),
+    'documents/0/sources/0.png': sourceBytes,
+    'documents/0/pages/0.jpg': pageBytes,
+  });
+  assert.ok(highRatioDeflateZip.length < 1024 * 1024);
+
+  const parsed = await parseBackupBlob(new Blob([highRatioDeflateZip], { type: 'application/zip' }));
+  assert.equal(parsed.documents[0].doc.pages[0].image.size, pageBytes.length);
+  assert.ok(yieldPosts >= 2, `expected multiple output-budget yields, got ${yieldPosts}`);
+  assert.equal(closedPorts, 2);
+});
+
+test('createBackupBlob yields between files using MessageChannel and closes ports', async (t) => {
+  const OriginalMessageChannel = globalThis.MessageChannel;
+  let yieldPosts = 0;
+  let closedPorts = 0;
+  class TrackingMessageChannel extends OriginalMessageChannel {
+    constructor() {
+      super();
+      const origPost = this.port2.postMessage.bind(this.port2);
+      const origClose1 = this.port1.close.bind(this.port1);
+      const origClose2 = this.port2.close.bind(this.port2);
+      this.port2.postMessage = (...args) => {
+        yieldPosts += 1;
+        return origPost(...args);
+      };
+      this.port1.close = () => {
+        closedPorts += 1;
+        return origClose1();
+      };
+      this.port2.close = () => {
+        closedPorts += 1;
+        return origClose2();
+      };
+    }
+  }
+  globalThis.MessageChannel = TrackingMessageChannel;
+  t.after(() => {
+    globalThis.MessageChannel = OriginalMessageChannel;
+  });
+
+  const source = new Blob([new Uint8Array(64)], { type: 'image/png' });
+  const page = new Blob([new Uint8Array(64)], { type: 'image/jpeg' });
+  const { blob } = await createBackupBlob([
+    makeEntry(source, page, 'doc-yield-1'),
+    makeEntry(source, page, 'doc-yield-2'),
+  ], { exportedAt: 1700000005000 });
+  assert.ok(blob.size > 0);
+  assert.equal(yieldPosts, 4);
+  assert.equal(closedPorts, 2);
+});
+
 test('app document and library backups stop reading after cancellation', { timeout: 60_000 }, async (t) => {
   const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
   await server.listen();
