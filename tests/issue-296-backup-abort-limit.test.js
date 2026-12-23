@@ -355,8 +355,17 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
       createBackup(onProgress, { signal }) {
         attempt += 1;
         window.__backupSignals.push(signal);
-        if (attempt <= 2) {
+        if (attempt === 1) {
           onProgress({ completed: 1, total: 5 });
+          return new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              reject(new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError'));
+            }, { once: true });
+          });
+        }
+        if (attempt === 2) {
+          window.__emitProgress = onProgress;
+          onProgress({ completed: 2, total: null, completedDocuments: 1, totalDocuments: 3 });
           return new Promise((resolve, reject) => {
             signal.addEventListener('abort', () => {
               reject(new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError'));
@@ -376,6 +385,7 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
   const createButton = dialog.locator('[data-create-backup]');
   const cancelButton = dialog.locator('[data-backup-cancel]');
   const status = dialog.locator('.inline-message');
+  const progress = dialog.locator('.export-progress');
   const ready = dialog.locator('.export-ready');
 
   await createButton.click();
@@ -384,6 +394,7 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
     const create = document.querySelector('dialog[open] [data-create-backup]');
     return el && !el.hidden && !el.disabled && create?.disabled;
   });
+  const fixedTotalProgress = await progress.textContent();
   await cancelButton.click();
   await page.waitForFunction(() => {
     const el = document.querySelector('dialog[open] .inline-message');
@@ -405,6 +416,11 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
     const create = document.querySelector('dialog[open] [data-create-backup]');
     return window.__backupSignals.length === 2 && el && !el.hidden && !el.disabled && create?.disabled;
   });
+  const streamingDocProgress = await progress.textContent();
+  await page.evaluate(() => window.__emitProgress({ completed: 3, total: null, completedDocuments: 5, totalDocuments: 3 }));
+  const clampedDocProgress = await progress.textContent();
+  await page.evaluate(() => window.__emitProgress({ completed: 4, total: null }));
+  const unknownTotalProgress = await progress.textContent();
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => {
     const el = document.querySelector('dialog[open] .inline-message');
@@ -430,10 +446,15 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
     readyVisible: await ready.isVisible(),
     filename: await ready.locator('.filename').textContent(),
     status: await status.textContent(),
+    progress: await progress.textContent(),
   };
 
   await page.evaluate(() => document.querySelector('dialog[open]')?.close());
 
+  assert.equal(fixedTotalProgress, '1/5개 파일');
+  assert.equal(streamingDocProgress, '문서 1/3개 · 2개 파일');
+  assert.equal(clampedDocProgress, '문서 3/3개 · 3개 파일');
+  assert.equal(unknownTotalProgress, '4개 파일 처리 중');
   assert.equal(afterButtonCancel.aborted, true);
   assert.match(afterButtonCancel.status, /중단했어요/);
   assert.equal(afterButtonCancel.cancelHidden, true);
@@ -448,4 +469,5 @@ test('openBackupDialog supports cancel button and Escape cancellation and retry'
   assert.equal(afterRetry.readyVisible, true);
   assert.equal(afterRetry.filename, 'retry-backup.zip');
   assert.match(afterRetry.status, /준비했어요/);
+  assert.equal(afterRetry.progress, '');
 });

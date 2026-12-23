@@ -82,7 +82,10 @@ export function openBackupDialog({ heading, description, createBackup }) {
         if (Number.isInteger(total) && total > 0) {
           progress.textContent = `${completed}/${total}개 파일`;
         } else if (Number.isInteger(totalDocuments) && totalDocuments > 0) {
-          progress.textContent = `문서 ${completedDocuments}/${totalDocuments}개 · ${completed}개 파일`;
+          const safeCompletedDocuments = Number.isInteger(completedDocuments)
+            ? Math.min(Math.max(completedDocuments, 0), totalDocuments)
+            : 0;
+          progress.textContent = `문서 ${safeCompletedDocuments}/${totalDocuments}개 · ${completed}개 파일`;
         } else {
           progress.textContent = `${completed}개 파일 처리 중`;
         }

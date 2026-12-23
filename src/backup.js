@@ -302,8 +302,9 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   let knownTotal = null;
   let writer;
 
-  async function writeFiles(files, completedDocuments) {
-    for (const file of files) {
+  async function writeFiles(files, priorCompletedDocuments) {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
       throwIfAborted(signal);
       let crc = 0xffffffff;
       let size = 0;
@@ -318,10 +319,18 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
       file.meta.size = size;
       file.meta.crc32 = formatCrc32(crc);
       completed += 1;
+      const completedDocuments = index === files.length - 1
+        ? priorCompletedDocuments + 1
+        : priorCompletedDocuments;
       if (knownTotal !== null) {
         onProgress?.({ completed, total: knownTotal });
       } else if (knownTotalDocuments !== null) {
-        onProgress?.({ completed, total: null, completedDocuments, totalDocuments: knownTotalDocuments });
+        onProgress?.({
+          completed,
+          total: null,
+          completedDocuments: Math.min(completedDocuments, knownTotalDocuments),
+          totalDocuments: knownTotalDocuments,
+        });
       } else {
         onProgress?.({ completed, total: null });
       }
@@ -338,7 +347,7 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
       checkAborted: () => throwIfAborted(signal),
     });
     for (const doc of prepared) {
-      await writeFiles(doc.files, manifestDocuments.length + 1);
+      await writeFiles(doc.files, manifestDocuments.length);
       manifestDocuments.push(doc.meta);
       doc.files = null;
     }
@@ -356,7 +365,7 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
       declaredFiles += preparedDoc.files.length;
       declaredBytes += preparedDoc.byteCount;
       if (declaredFiles + 1 > MAX_ZIP_ENTRIES || declaredBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
-      await writeFiles(preparedDoc.files, docIndex + 1);
+      await writeFiles(preparedDoc.files, manifestDocuments.length);
       manifestDocuments.push(preparedDoc.meta);
       docIndex += 1;
     }
@@ -381,7 +390,12 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   if (knownTotal !== null) {
     onProgress?.({ completed, total: finalTotal });
   } else if (knownTotalDocuments !== null) {
-    onProgress?.({ completed, total: finalTotal, completedDocuments: manifestDocuments.length, totalDocuments: knownTotalDocuments });
+    onProgress?.({
+      completed,
+      total: finalTotal,
+      completedDocuments: Math.min(manifestDocuments.length, knownTotalDocuments),
+      totalDocuments: knownTotalDocuments,
+    });
   } else {
     onProgress?.({ completed, total: finalTotal });
   }

@@ -279,17 +279,40 @@ test('createBackupBlob streams one document at a time without preloading later d
     'read-page:2',
   ]);
   assert.deepEqual(progressEvents, [
-    { completed: 1, total: null, completedDocuments: 1, totalDocuments: 3 },
+    { completed: 1, total: null, completedDocuments: 0, totalDocuments: 3 },
     { completed: 2, total: null, completedDocuments: 1, totalDocuments: 3 },
-    { completed: 3, total: null, completedDocuments: 2, totalDocuments: 3 },
+    { completed: 3, total: null, completedDocuments: 1, totalDocuments: 3 },
     { completed: 4, total: null, completedDocuments: 2, totalDocuments: 3 },
-    { completed: 5, total: null, completedDocuments: 3, totalDocuments: 3 },
+    { completed: 5, total: null, completedDocuments: 2, totalDocuments: 3 },
     { completed: 6, total: null, completedDocuments: 3, totalDocuments: 3 },
     { completed: 7, total: 7, completedDocuments: 3, totalDocuments: 3 },
   ]);
 
   const parsed = await parseBackupBlob(blob);
   assert.equal(parsed.documents.length, 3);
+
+  const clampedEvents = [];
+  async function* overflowStream() {
+    yield makeDocEntry(0, 1);
+    yield makeDocEntry(1, 1);
+    yield makeDocEntry(2, 1);
+  }
+  await createBackupBlob(overflowStream(), {
+    exportedAt: 1700000000000,
+    totalDocuments: 2,
+    onProgress(progress) {
+      clampedEvents.push(progress);
+    },
+  });
+  assert.deepEqual(clampedEvents, [
+    { completed: 1, total: null, completedDocuments: 0, totalDocuments: 2 },
+    { completed: 2, total: null, completedDocuments: 1, totalDocuments: 2 },
+    { completed: 3, total: null, completedDocuments: 1, totalDocuments: 2 },
+    { completed: 4, total: null, completedDocuments: 2, totalDocuments: 2 },
+    { completed: 5, total: null, completedDocuments: 2, totalDocuments: 2 },
+    { completed: 6, total: null, completedDocuments: 2, totalDocuments: 2 },
+    { completed: 7, total: 7, completedDocuments: 2, totalDocuments: 2 },
+  ]);
 });
 
 test('createBackupBlob async iterable enforces empty, duplicate ID, limits, and abort checks', async () => {
