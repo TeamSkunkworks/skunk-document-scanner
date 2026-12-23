@@ -1,4 +1,4 @@
-import { isEditedOcr, preservedEditedOcr, preservedOcrWithoutLines } from './actions.js';
+import { isEditedOcr, preservedEditedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 
 function pageList(numbers) {
   return numbers.map((number) => `${number}페이지`).join(', ');
