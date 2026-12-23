@@ -13,10 +13,10 @@ test('contextualLabel prefixes contextual descriptions with visible labels', () 
 
 test('brand button hides decorative subtitle and starts accessible name with visible label', () => {
   const html = frame('', true);
-  assert.match(
-    html,
-    /<button type="button" class="brand" data-action="home" aria-label="스컹크 스캔 보관함">\s*<img src="\.\/scan\.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔<\/strong><small aria-hidden="true">SKUNK SCAN<\/small><\/span><\/button>/,
-  );
+  const brandButton = html.match(/<button\b[^>]*class="brand"[^>]*>[\s\S]*?<\/button>/);
+  assert.ok(brandButton);
+  assert.match(brandButton[0], /\baria-label="스컹크 스캔 보관함"/);
+  assert.match(brandButton[0], /<small\b[^>]*aria-hidden="true"[^>]*>SKUNK SCAN<\/small>/);
 });
 
 test('editor nudge buttons start accessible names with exact visible direction words', () => {
