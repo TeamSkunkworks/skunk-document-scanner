@@ -5,12 +5,10 @@ import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDi
 import {
   describePdfEngineResourceStatus,
   describePdfResourceStatus,
-  focusOptionalResourceStatus,
   PDF_ENGINE_RESOURCE_GROUPS,
   PDF_FONT_RESOURCE_GROUPS,
-  prepareOptionalResources,
+  prepareDialogOptionalResources,
   queryOptionalResources,
-  restoreOptionalResourceFocus,
   watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { prepareShareFile } from './dialogs.js';
@@ -519,56 +517,63 @@ export function openExport(doc, currentPage = null) {
     applyPdfResourceState();
   }
 
-  preparePdfEngineButton?.addEventListener('click', async () => {
-    if (isBusy(dialog) || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
-    const request = ++pdfResourceRequest;
-    const ownedFocus = focusOptionalResourceStatus(pdfEngineResourceStatus, preparePdfEngineButton);
-    pdfEngineState = 'preparing';
-    applyPdfResourceState();
-    const result = await prepareOptionalResources(PDF_ENGINE_RESOURCE_GROUPS, (progressData) => {
-      if (request === pdfResourceRequest) applyPdfResourceState(progressData);
-    }).catch(() => ({ state: 'error' }));
-    if (request !== pdfResourceRequest || !dialog.isConnected) return;
-    pdfEngineState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
-    if (pdfEngineState === 'error') diagnosticsButton.hidden = false;
-    applyPdfResourceState();
-    if (pdfEngineState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, preparePdfEngineButton);
-    else restoreOptionalResourceFocus(ownedFocus, pdfEngineResourceStatus, formats[0]);
+  preparePdfEngineButton?.addEventListener('click', () => {
+    void prepareDialogOptionalResources({
+      dialog,
+      status: pdfEngineResourceStatus,
+      trigger: preparePdfEngineButton,
+      diagnosticsButton,
+      isPreparing: () => pdfResourceState === 'preparing' || pdfEngineState === 'preparing',
+      nextRequest: () => ++pdfResourceRequest,
+      isCurrentRequest: (request) => request === pdfResourceRequest,
+      steps: [{ groups: PDF_ENGINE_RESOURCE_GROUPS }],
+      onStart: () => {
+        pdfEngineState = 'preparing';
+        applyPdfResourceState();
+      },
+      onProgress: applyPdfResourceState,
+      onComplete: (state) => {
+        pdfEngineState = state;
+        applyPdfResourceState();
+      },
+      focusTarget: (state) => (state === 'error' ? preparePdfEngineButton : formats[0]),
+    });
   });
 
-  preparePdfButton.addEventListener('click', async () => {
-    if (isBusy(dialog) || pdfResourceState === 'preparing' || pdfEngineState === 'preparing') return;
-    const request = ++pdfResourceRequest;
-    const ownedFocus = focusOptionalResourceStatus(pdfResourceStatus, preparePdfButton);
-    pdfResourceState = 'preparing';
+  preparePdfButton.addEventListener('click', () => {
     const preparingEngine = pdfEngineState !== 'ready';
-    if (preparingEngine) pdfEngineState = 'preparing';
-    applyPdfResourceState();
-    if (preparingEngine) {
-      const engineResult = await prepareOptionalResources(PDF_ENGINE_RESOURCE_GROUPS, (progressData) => {
-        if (request === pdfResourceRequest) applyPdfResourceState(progressData);
-      }).catch(() => ({ state: 'error' }));
-      if (request !== pdfResourceRequest || !dialog.isConnected) return;
-      pdfEngineState = engineResult?.state === 'ready' ? 'ready' : engineResult?.state === 'unavailable' ? 'unavailable' : 'error';
-      if (pdfEngineState !== 'ready') {
-        pdfResourceState = pdfEngineState === 'unavailable' ? 'unavailable' : 'error';
-        if (pdfResourceState === 'error') diagnosticsButton.hidden = false;
+    void prepareDialogOptionalResources({
+      dialog,
+      status: pdfResourceStatus,
+      trigger: preparePdfButton,
+      diagnosticsButton,
+      isPreparing: () => pdfResourceState === 'preparing' || pdfEngineState === 'preparing',
+      nextRequest: () => ++pdfResourceRequest,
+      isCurrentRequest: (request) => request === pdfResourceRequest,
+      steps: preparingEngine
+        ? [
+          {
+            groups: PDF_ENGINE_RESOURCE_GROUPS,
+            onStep: (state) => {
+              pdfEngineState = state;
+              if (state === 'ready') applyPdfResourceState();
+            },
+          },
+          { groups: PDF_FONT_RESOURCE_GROUPS },
+        ]
+        : [{ groups: PDF_FONT_RESOURCE_GROUPS }],
+      onStart: () => {
+        pdfResourceState = 'preparing';
+        if (preparingEngine) pdfEngineState = 'preparing';
         applyPdfResourceState();
-        if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
-        else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
-        return;
-      }
-      applyPdfResourceState();
-    }
-    const result = await prepareOptionalResources(PDF_FONT_RESOURCE_GROUPS, (progressData) => {
-      if (request === pdfResourceRequest) applyPdfResourceState(progressData);
-    }).catch(() => ({ state: 'error' }));
-    if (request !== pdfResourceRequest || !dialog.isConnected) return;
-    pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
-    if (pdfResourceState === 'error') diagnosticsButton.hidden = false;
-    applyPdfResourceState();
-    if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
-    else restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
+      },
+      onProgress: applyPdfResourceState,
+      onComplete: (state) => {
+        pdfResourceState = state;
+        applyPdfResourceState();
+      },
+      focusTarget: (state) => (state === 'error' ? preparePdfButton : formats[0]),
+    });
   });
 
   watchOptionalResourceConnection(dialog, () => {

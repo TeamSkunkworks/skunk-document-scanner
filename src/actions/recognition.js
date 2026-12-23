@@ -4,11 +4,9 @@ import { applyOcrPatch, hasUnappliedOcrResults, isEditedOcr, mergePreservedOcr, 
 import {
   OCR_RESOURCE_LABELS,
   describeOcrResourceStatus,
-  focusOptionalResourceStatus,
   ocrResourceGroups,
-  prepareOptionalResources,
+  prepareDialogOptionalResources,
   queryOptionalResources,
-  restoreOptionalResourceFocus,
   watchOptionalResourceConnection,
 } from './optional-resources.js';
 import { formatPageRanges } from './export.js';
@@ -595,23 +593,34 @@ export function openRecognition({ doc, page, save, onSaved, reload, saveAsNew })
     applyOcrResourceState();
   }
 
-  prepareOcrButton.addEventListener('click', async () => {
-    if (isBusy(dialog) || ocrResourceState === 'preparing') return;
-    ocrDiagnosticsButton.hidden = true;
-    const request = ++ocrResourceRequest;
+  prepareOcrButton.addEventListener('click', () => {
     const groups = ocrResourceGroups(form.elements.language.value);
-    const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
-    ocrResourceState = 'preparing';
-    applyOcrResourceState();
-    const result = await prepareOptionalResources(groups, (progressData) => {
-      if (request === ocrResourceRequest) applyOcrResourceState(progressData);
-    }).catch(() => ({ state: 'error' }));
-    if (request !== ocrResourceRequest || !dialog.isConnected) return;
-    ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
-    if (ocrResourceState === 'error') ocrDiagnosticsButton.hidden = false;
-    sync();
-    if (!operationBusy() && ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
-    else if (!operationBusy() && ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
+    void prepareDialogOptionalResources({
+      dialog,
+      status: ocrResourceStatus,
+      trigger: prepareOcrButton,
+      diagnosticsButton: ocrDiagnosticsButton,
+      isPreparing: () => ocrResourceState === 'preparing',
+      nextRequest: () => ++ocrResourceRequest,
+      isCurrentRequest: (request) => request === ocrResourceRequest,
+      steps: [{ groups }],
+      onStart: () => {
+        ocrDiagnosticsButton.hidden = true;
+        ocrResourceState = 'preparing';
+        applyOcrResourceState();
+      },
+      onProgress: applyOcrResourceState,
+      onComplete: (state) => {
+        ocrResourceState = state;
+        sync();
+      },
+      focusTarget: (state) => {
+        if (operationBusy()) return null;
+        if (state === 'ready') return submitButton;
+        if (state === 'error') return prepareOcrButton;
+        return null;
+      },
+    });
   });
 
   function clearConfirm() {
