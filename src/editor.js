@@ -87,6 +87,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function warnBeforeUnload(event) {
     if (!dialog.open) return;
     event.preventDefault();
+    // WebKit still presents the prompt only when returnValue is set.
+    event.returnValue = true;
   }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
