@@ -82,7 +82,9 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
   <text x="352" y="257" fill="#547762" font-size="9" font-family="monospace" letter-spacing="1.4">01</text>
 </svg>`;
 
-export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true) {
+export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true, selection = {}) {
+  const selectionMode = Boolean(selection?.mode);
+  const selectedCount = selection?.selectedCount ?? 0;
   return `<header class="workspace-header">
       <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
       ${local}
@@ -113,7 +115,18 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
     <section class="library-section" aria-labelledby="library-heading">
       <div class="library-tools"><div class="section-title"><h2 id="library-heading">스캔 문서</h2><span id="doc-count" class="count" aria-live="polite"></span></div>
         <div class="library-filters"><label class="search-field">${icon('search')}<input type="search" id="document-search" value="${escape(query)}" placeholder="제목 또는 텍스트 검색" aria-label="제목 또는 텍스트 검색"></label>
-          <select id="document-sort" aria-label="정렬 순서"><option value="newest"${sort === 'newest' ? ' selected' : ''}>최근 수정순</option><option value="oldest"${sort === 'oldest' ? ' selected' : ''}>오래된순</option><option value="title"${sort === 'title' ? ' selected' : ''}>이름순</option></select></div>
+          <select id="document-sort" aria-label="정렬 순서"><option value="newest"${sort === 'newest' ? ' selected' : ''}>최근 수정순</option><option value="oldest"${sort === 'oldest' ? ' selected' : ''}>오래된순</option><option value="title"${sort === 'title' ? ' selected' : ''}>이름순</option></select>
+          <button type="button" class="button secondary" data-action="toggle-selection" aria-pressed="${selectionMode ? 'true' : 'false'}"${hasDocuments ? '' : ' disabled'}>문서 선택</button></div>
+      </div>
+      <div class="library-selection-bar" data-selection-bar role="group" aria-label="선택한 문서 작업"${selectionMode ? '' : ' hidden'}>
+        <p class="selection-count" role="status" aria-live="polite" tabindex="-1" data-selection-count>${selectedCount}개 선택됨</p>
+        <div class="library-selection-actions">
+          <button type="button" class="button secondary" data-action="select-all-visible">${icon('check')}전체 선택</button>
+          <button type="button" class="button secondary" data-action="clear-selection">${icon('x')}전체 해제</button>
+          <button type="button" class="button secondary" data-action="backup-selected"${selectedCount ? '' : ' disabled'}>${icon('download')}선택 백업 만들기</button>
+          <button type="button" class="button danger" data-action="delete-selected"${selectedCount ? '' : ' disabled'}>${icon('trash')}선택 문서 삭제</button>
+        </div>
+        <p class="selection-help">전체 선택은 현재 보이는 문서만 선택해요. 검색 결과가 바뀌어도 선택은 유지돼요.</p>
       </div>
       <div id="library-results"></div>
     </section>
@@ -136,7 +149,9 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
   return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`}</button></li>` : ''}</ul>`;
 }
 
-export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
+export function libraryResults(docs, query, imageURL, expandedIds = new Set(), selection = {}) {
+  const selectionMode = Boolean(selection?.mode);
+  const selectedIds = selection?.selectedIds ?? new Set();
   if (!docs.length) return `<div class="empty-state">
     <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
     <h3>${query ? '검색 결과가 없어요' : '아직 스캔한 문서가 없어요'}</h3>
@@ -146,7 +161,8 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
   return `<div class="document-grid">${docs.map((doc) => {
     const cover = summaryThumbnail(doc);
     const hasOcr = (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0;
-    return `<div class="document-card" data-doc-id="${escape(doc.id)}">
+    return `<div class="document-card${selectionMode && selectedIds.has(doc.id) ? ' selected' : ''}" data-doc-id="${escape(doc.id)}">
+    ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${selectedIds.has(doc.id) ? ' checked' : ''}><span>선택</span></label>` : ''}
     <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
     <span class="card-cover">${cover ? `<img src="${imageURL(cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
       <span class="page-chip">${doc.pageCount}장</span></span>
