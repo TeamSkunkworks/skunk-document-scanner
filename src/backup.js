@@ -1,12 +1,14 @@
 import { safeName } from './filename.js';
+import { isSafeId } from './ids.js';
+import { ZIP_STREAM_CHUNK_BYTES, createZipPassThroughWriter } from './zip-stream.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
 export const BACKUP_VERSION = 1;
 export const MAX_BACKUP_MANIFEST_BYTES = 16 * 1024 * 1024;
 
-const CHUNK_BYTES = 1024 * 1024;
 const MAX_ZIP_ENTRIES = 0xffff;
 const MAX_BACKUP_TOTAL_BYTES = 1024 * 1024 * 1024;
+const ZIP_DEFLATE_SLICE_BYTES = 1024;
 const MANIFEST_NAME = 'manifest.json';
 const EXTENSIONS = {
   'image/jpeg': '.jpg',
@@ -18,7 +20,7 @@ const EXTENSIONS = {
   'image/heif': '.heif',
 };
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, value) => {
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
   for (let bit = 0; bit < 8; bit += 1) {
     crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
@@ -73,10 +75,6 @@ function isPlainObject(value) {
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
-}
-
-function isSafeId(value) {
-  return isNonEmptyString(value) && !value.includes('\0');
 }
 
 function isFiniteNumber(value) {
@@ -169,8 +167,8 @@ function extensionForType(type) {
 
 function crc32Update(crc, bytes) {
   let value = crc;
-  for (const byte of bytes) {
-    value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  for (let index = 0; index < bytes.length; index += 1) {
+    value = CRC_TABLE[(value ^ bytes[index]) & 0xff] ^ (value >>> 8);
   }
   return value >>> 0;
 }
@@ -182,13 +180,96 @@ function formatCrc32(crc) {
 async function blobChecksum(blob) {
   let crc = 0xffffffff;
   let size = 0;
-  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-    const end = Math.min(blob.size, offset + CHUNK_BYTES);
+  for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
+    const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
     const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
     crc = crc32Update(crc, bytes);
     size += bytes.length;
   }
   return { size, crc32: formatCrc32(crc) };
+}
+
+function prepareCreationDocument(entry, docIndex, documentIds, signal) {
+  throwIfAborted(signal);
+  const doc = entry?.doc;
+  const sourcesInput = entry?.sources;
+  if (!isPlainObject(doc) || !Array.isArray(sourcesInput)) throw creationError();
+  if (!isSafeId(doc.id) || typeof doc.title !== 'string') throw creationError();
+  if (documentIds.has(doc.id)) throw creationError();
+  documentIds.add(doc.id);
+  if (doc.createdAt !== undefined && !isValidTimestamp(doc.createdAt)) throw creationError();
+  if (doc.updatedAt !== undefined && !isValidTimestamp(doc.updatedAt)) throw creationError();
+  if (!Array.isArray(doc.pages)) throw creationError();
+  const sourceById = new Map();
+  const preparedSources = [];
+  for (const [sourceIndex, source] of sourcesInput.entries()) {
+    throwIfAborted(signal);
+    if (!isPlainObject(source) || !isSafeId(source.id)) throw creationError();
+    if (sourceById.has(source.id)) throw creationError();
+    if (!isBlobLike(source.blob)) throw missingOriginalError();
+    const settings = validateSettings(cloneJsonValue(source.settings, creationError), creationError);
+    const type = normalizeBlobType(source.blob);
+    const meta = {
+      id: source.id,
+      file: `documents/${docIndex}/sources/${sourceIndex}${extensionForType(type)}`,
+      type,
+      size: source.blob.size,
+      crc32: '',
+      settings,
+    };
+    const record = { meta, blob: source.blob };
+    sourceById.set(source.id, record);
+    preparedSources.push(record);
+  }
+  const pageIds = new Set();
+  const preparedPages = [];
+  for (const [pageIndex, page] of doc.pages.entries()) {
+    throwIfAborted(signal);
+    if (!isPlainObject(page) || !isSafeId(page.id) || !isSafeId(page.sourceId)) throw creationError();
+    if (pageIds.has(page.id)) throw creationError();
+    pageIds.add(page.id);
+    if (!sourceById.has(page.sourceId)) throw missingOriginalError();
+    if (page.side !== undefined && page.side !== 0 && page.side !== 1) throw creationError();
+    if (!isPositiveInteger(page.width) || !isPositiveInteger(page.height)) throw creationError();
+    if (!isBlobLike(page.image)) throw creationError();
+    if (page.importedFileKey !== undefined && typeof page.importedFileKey !== 'string') throw creationError();
+    const ocr = normalizeOcr(page.ocr == null ? null : cloneJsonValue(page.ocr, creationError), creationError);
+    const preservedOcr = normalizePreservedOcr(page.preservedOcr == null ? null : cloneJsonValue(page.preservedOcr, creationError), creationError);
+    const type = normalizeBlobType(page.image);
+    const meta = {
+      id: page.id,
+      sourceId: page.sourceId,
+      side: page.side === 1 ? 1 : 0,
+      width: page.width,
+      height: page.height,
+      file: `documents/${docIndex}/pages/${pageIndex}${extensionForType(type)}`,
+      type,
+      size: page.image.size,
+      crc32: '',
+      ocr,
+      preservedOcr,
+      ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
+    };
+    preparedPages.push({ meta, blob: page.image });
+  }
+  const files = [
+    ...preparedSources.map((source) => ({ name: source.meta.file, blob: source.blob, meta: source.meta })),
+    ...preparedPages.map((page) => ({ name: page.meta.file, blob: page.blob, meta: page.meta })),
+  ];
+  const byteCount = files.reduce((sum, file) => sum + file.blob.size, 0);
+  return {
+    meta: {
+      id: doc.id,
+      title: doc.title,
+      createdAt: doc.createdAt ?? 0,
+      updatedAt: doc.updatedAt ?? 0,
+      revision: Number.isInteger(doc.revision) && doc.revision >= 0 ? doc.revision : 0,
+      sources: preparedSources.map((source) => source.meta),
+      pages: preparedPages.map((page) => page.meta),
+    },
+    files,
+    byteCount,
+  };
 }
 
 function prepareCreationDocuments(documents, signal) {
@@ -198,158 +279,103 @@ function prepareCreationDocuments(documents, signal) {
   const documentIds = new Set();
   const prepared = [];
   for (const [docIndex, entry] of documents.entries()) {
-    throwIfAborted(signal);
-    const doc = entry?.doc;
-    const sourcesInput = entry?.sources;
-    if (!isPlainObject(doc) || !Array.isArray(sourcesInput)) throw creationError();
-    if (!isSafeId(doc.id) || typeof doc.title !== 'string') throw creationError();
-    if (documentIds.has(doc.id)) throw creationError();
-    documentIds.add(doc.id);
-    if (doc.createdAt !== undefined && !isValidTimestamp(doc.createdAt)) throw creationError();
-    if (doc.updatedAt !== undefined && !isValidTimestamp(doc.updatedAt)) throw creationError();
-    if (!Array.isArray(doc.pages)) throw creationError();
-    const sourceById = new Map();
-    const preparedSources = [];
-    for (const [sourceIndex, source] of sourcesInput.entries()) {
-      throwIfAborted(signal);
-      if (!isPlainObject(source) || !isSafeId(source.id)) throw creationError();
-      if (sourceById.has(source.id)) throw creationError();
-      if (!isBlobLike(source.blob)) throw missingOriginalError();
-      const settings = validateSettings(cloneJsonValue(source.settings, creationError), creationError);
-      const type = normalizeBlobType(source.blob);
-      const meta = {
-        id: source.id,
-        file: `documents/${docIndex}/sources/${sourceIndex}${extensionForType(type)}`,
-        type,
-        size: source.blob.size,
-        crc32: '',
-        settings,
-      };
-      const record = { meta, blob: source.blob };
-      sourceById.set(source.id, record);
-      preparedSources.push(record);
-    }
-    const pageIds = new Set();
-    const preparedPages = [];
-    for (const [pageIndex, page] of doc.pages.entries()) {
-      throwIfAborted(signal);
-      if (!isPlainObject(page) || !isSafeId(page.id) || !isSafeId(page.sourceId)) throw creationError();
-      if (pageIds.has(page.id)) throw creationError();
-      pageIds.add(page.id);
-      if (!sourceById.has(page.sourceId)) throw missingOriginalError();
-      if (page.side !== undefined && page.side !== 0 && page.side !== 1) throw creationError();
-      if (!isPositiveInteger(page.width) || !isPositiveInteger(page.height)) throw creationError();
-      if (!isBlobLike(page.image)) throw creationError();
-      if (page.importedFileKey !== undefined && typeof page.importedFileKey !== 'string') throw creationError();
-      const ocr = normalizeOcr(page.ocr == null ? null : cloneJsonValue(page.ocr, creationError), creationError);
-      const preservedOcr = normalizePreservedOcr(page.preservedOcr == null ? null : cloneJsonValue(page.preservedOcr, creationError), creationError);
-      const type = normalizeBlobType(page.image);
-      const meta = {
-        id: page.id,
-        sourceId: page.sourceId,
-        side: page.side === 1 ? 1 : 0,
-        width: page.width,
-        height: page.height,
-        file: `documents/${docIndex}/pages/${pageIndex}${extensionForType(type)}`,
-        type,
-        size: page.image.size,
-        crc32: '',
-        ocr,
-        preservedOcr,
-        ...(page.importedFileKey !== undefined ? { importedFileKey: page.importedFileKey } : {}),
-      };
-      preparedPages.push({ meta, blob: page.image });
-    }
-    prepared.push({
-      meta: {
-        id: doc.id,
-        title: doc.title,
-        createdAt: doc.createdAt ?? 0,
-        updatedAt: doc.updatedAt ?? 0,
-        revision: Number.isInteger(doc.revision) && doc.revision >= 0 ? doc.revision : 0,
-        sources: preparedSources.map((source) => source.meta),
-        pages: preparedPages.map((page) => page.meta),
-      },
-      files: [
-        ...preparedSources.map((source) => ({ name: source.meta.file, blob: source.blob, meta: source.meta })),
-        ...preparedPages.map((page) => ({ name: page.meta.file, blob: page.blob, meta: page.meta })),
-      ],
-    });
+    prepared.push(prepareCreationDocument(entry, docIndex, documentIds, signal));
   }
   const totalFiles = prepared.reduce((sum, doc) => sum + doc.files.length, 0);
-  const totalBytes = prepared.reduce((sum, doc) => sum + doc.files.reduce((inner, file) => inner + file.blob.size, 0), 0);
+  const totalBytes = prepared.reduce((sum, doc) => sum + doc.byteCount, 0);
   if (totalFiles + 1 > MAX_ZIP_ENTRIES || totalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
   return prepared;
 }
 
-async function addEntryWithChecksum(archive, entryConstructor, name, blob, signal) {
-  throwIfAborted(signal);
-  const entry = new entryConstructor(name);
-  archive.add(entry);
-  if (blob.size === 0) {
-    entry.push(new Uint8Array(0), true);
-    return { size: 0, crc32: formatCrc32(0xffffffff) };
-  }
-  let crc = 0xffffffff;
-  let size = 0;
-  for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-    throwIfAborted(signal);
-    const end = Math.min(blob.size, offset + CHUNK_BYTES);
-    const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-    throwIfAborted(signal);
-    crc = crc32Update(crc, bytes);
-    size += bytes.length;
-    entry.push(bytes, end >= blob.size);
-  }
-  return { size, crc32: formatCrc32(crc) };
-}
-
-async function addBytesEntry(archive, entryConstructor, name, bytes, signal) {
-  throwIfAborted(signal);
-  const entry = new entryConstructor(name);
-  archive.add(entry);
-  if (bytes.length === 0) {
-    entry.push(new Uint8Array(0), true);
-    return;
-  }
-  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
-    throwIfAborted(signal);
-    const end = Math.min(bytes.length, offset + CHUNK_BYTES);
-    entry.push(bytes.subarray(offset, end), end >= bytes.length);
-  }
-}
-
-export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, onProgress, signal } = {}) {
+export async function createBackupBlob(documents, { exportedAt = Date.now(), filename, totalDocuments, onProgress, signal } = {}) {
   throwIfAborted(signal);
   if (!isValidTimestamp(exportedAt)) throw creationError();
   if (filename !== undefined && !isNonEmptyString(filename)) throw creationError();
-  const prepared = prepareCreationDocuments(documents, signal);
-  const files = prepared.flatMap((doc) => doc.files);
-  const total = files.length + 1;
-  const { Zip, ZipPassThrough } = await import('fflate');
-  throwIfAborted(signal);
-  const chunks = [];
-  let zipError;
-  const archive = new Zip((error, data) => {
-    if (error) {
-      zipError = error;
-      return;
-    }
-    if (data) chunks.push(new Blob([data]));
-  });
+  const isArrayInput = Array.isArray(documents);
+  const isAsyncIterableInput = !isArrayInput && typeof documents?.[Symbol.asyncIterator] === 'function';
+  if (!isArrayInput && !isAsyncIterableInput) {
+    throw new Error('백업할 문서가 없어요. 먼저 사진을 추가해 주세요.');
+  }
+  const knownTotalDocuments = isPositiveInteger(totalDocuments) ? totalDocuments : null;
   let completed = 0;
   let actualTotalBytes = 0;
-  for (const file of files) {
-    throwIfAborted(signal);
-    const checksum = await addEntryWithChecksum(archive, ZipPassThrough, file.name, file.blob, signal);
-    if (zipError) throw zipError;
-    actualTotalBytes += checksum.size;
-    if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
-    file.meta.size = checksum.size;
-    file.meta.crc32 = checksum.crc32;
-    completed += 1;
-    onProgress?.({ completed, total });
-    if (completed < total) await new Promise((resolve) => setTimeout(resolve, 0));
+  let manifestDocuments = [];
+  let knownTotal = null;
+  let writer;
+  const yielder = createYieldToMainThread();
+
+  async function writeFiles(files, priorCompletedDocuments) {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      throwIfAborted(signal);
+      let crc = 0xffffffff;
+      let size = 0;
+      await writer.addBlob(file.name, file.blob, {
+        onChunk(bytes) {
+          crc = crc32Update(crc, bytes);
+          size += bytes.length;
+        },
+      });
+      actualTotalBytes += size;
+      if (actualTotalBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
+      file.meta.size = size;
+      file.meta.crc32 = formatCrc32(crc);
+      completed += 1;
+      const completedDocuments = index === files.length - 1
+        ? priorCompletedDocuments + 1
+        : priorCompletedDocuments;
+      if (knownTotal !== null) {
+        onProgress?.({ completed, total: knownTotal });
+      } else if (knownTotalDocuments !== null) {
+        onProgress?.({
+          completed,
+          total: null,
+          completedDocuments: Math.min(completedDocuments, knownTotalDocuments),
+          totalDocuments: knownTotalDocuments,
+        });
+      } else {
+        onProgress?.({ completed, total: null });
+      }
+      if (knownTotal === null || completed < knownTotal) await yielder.yieldTurn();
+    }
+  }
+
+  try {
+    if (isArrayInput) {
+      const prepared = prepareCreationDocuments(documents, signal);
+      knownTotal = prepared.reduce((sum, doc) => sum + doc.files.length, 0) + 1;
+      writer = await createZipPassThroughWriter({
+        checkAborted: () => throwIfAborted(signal),
+      });
+      for (const doc of prepared) {
+        await writeFiles(doc.files, manifestDocuments.length);
+        manifestDocuments.push(doc.meta);
+        doc.files = null;
+      }
+    } else {
+      writer = await createZipPassThroughWriter({
+        checkAborted: () => throwIfAborted(signal),
+      });
+      const documentIds = new Set();
+      let docIndex = 0;
+      let declaredFiles = 0;
+      let declaredBytes = 0;
+      for await (const entry of documents) {
+        throwIfAborted(signal);
+        const preparedDoc = prepareCreationDocument(entry, docIndex, documentIds, signal);
+        declaredFiles += preparedDoc.files.length;
+        declaredBytes += preparedDoc.byteCount;
+        if (declaredFiles + 1 > MAX_ZIP_ENTRIES || declaredBytes > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
+        await writeFiles(preparedDoc.files, manifestDocuments.length);
+        manifestDocuments.push(preparedDoc.meta);
+        docIndex += 1;
+      }
+      if (manifestDocuments.length === 0) {
+        throw new Error('백업할 문서가 없어요. 먼저 사진을 추가해 주세요.');
+      }
+    }
+  } finally {
+    yielder.close();
   }
   throwIfAborted(signal);
   const manifest = {
@@ -357,21 +383,29 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
     version: BACKUP_VERSION,
     exportedAt,
     includesOriginals: true,
-    documents: prepared.map((doc) => doc.meta),
+    documents: manifestDocuments,
   };
   const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
   if (manifestBytes.length > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError(true);
-  await addBytesEntry(archive, ZipPassThrough, MANIFEST_NAME, manifestBytes, signal);
-  if (zipError) throw zipError;
-  throwIfAborted(signal);
-  archive.end();
-  if (zipError) throw zipError;
+  writer.addBytes(MANIFEST_NAME, manifestBytes);
+  const blob = writer.finish();
   completed += 1;
-  onProgress?.({ completed, total });
-  const resolvedFilename = filename ?? (prepared.length === 1
-    ? `${safeName(prepared[0].meta.title)}-백업.zip`
+  if (knownTotal !== null) {
+    onProgress?.({ completed, total: knownTotal });
+  } else if (knownTotalDocuments !== null) {
+    onProgress?.({
+      completed,
+      total: null,
+      completedDocuments: Math.min(manifestDocuments.length, knownTotalDocuments),
+      totalDocuments: knownTotalDocuments,
+    });
+  } else {
+    onProgress?.({ completed, total: null });
+  }
+  const resolvedFilename = filename ?? (manifestDocuments.length === 1
+    ? `${safeName(manifestDocuments[0].title)}-백업.zip`
     : '스컹크 스캔 전체 백업.zip');
-  return { blob: new Blob(chunks, { type: 'application/zip' }), filename: resolvedFilename };
+  return { blob, filename: resolvedFilename };
 }
 
 async function hasZipEndRecord(blob) {
@@ -385,11 +419,64 @@ async function hasZipEndRecord(blob) {
   return false;
 }
 
+function createYieldToMainThread() {
+  let channel = null;
+  return {
+    yieldTurn() {
+      if (typeof MessageChannel === 'function') {
+        if (!channel) channel = new MessageChannel();
+        return new Promise((resolve) => {
+          channel.port1.onmessage = () => {
+            channel.port1.onmessage = null;
+            resolve();
+          };
+          channel.port2.postMessage(null);
+        });
+      }
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    },
+    close() {
+      if (!channel) return;
+      channel.port1.onmessage = null;
+      channel.port1.close();
+      channel.port2.close();
+      channel = null;
+    },
+  };
+}
+
+function hasDeflateLocalHeader(bytes) {
+  let index = bytes.indexOf(0x50);
+  while (index !== -1 && index + 9 < bytes.length) {
+    if (
+      bytes[index + 1] === 0x4b
+      && bytes[index + 2] === 0x03
+      && bytes[index + 3] === 0x04
+      && (bytes[index + 8] !== 0 || bytes[index + 9] !== 0)
+    ) {
+      return true;
+    }
+    index = bytes.indexOf(0x50, index + 1);
+  }
+  return false;
+}
+
+function hasBoundaryDeflateLocalHeader(prevTail, bytes) {
+  if (!prevTail.length || !bytes.length) return false;
+  const headLength = Math.min(9, bytes.length);
+  const boundary = new Uint8Array(prevTail.length + headLength);
+  boundary.set(prevTail, 0);
+  boundary.set(bytes.subarray(0, headLength), prevTail.length);
+  return hasDeflateLocalHeader(boundary);
+}
+
 async function readZipEntries(blob) {
   const { Unzip, UnzipPassThrough, UnzipInflate } = await import('fflate');
   const entries = new Map();
   let failure = null;
   let totalSize = 0;
+  let outputSinceYield = 0;
+  let activeDeflateStreams = 0;
   const fail = (error) => {
     if (!failure) failure = error;
   };
@@ -399,7 +486,9 @@ async function readZipEntries(blob) {
       fail(corruptError());
       return;
     }
-    const record = { name: stream.name, parts: [], size: 0, finished: false };
+    const isDeflate = stream.compression !== 0;
+    if (isDeflate) activeDeflateStreams += 1;
+    const record = { name: stream.name, parts: [], size: 0, crc: 0xffffffff, crc32: '', finished: false };
     entries.set(stream.name, record);
     stream.ondata = (error, chunk, final) => {
       if (error) {
@@ -409,6 +498,7 @@ async function readZipEntries(blob) {
       if (failure) return;
       if (chunk?.length) {
         totalSize += chunk.length;
+        outputSinceYield += chunk.length;
         record.size += chunk.length;
         if (stream.name === MANIFEST_NAME && record.size > MAX_BACKUP_MANIFEST_BYTES) {
           fail(manifestTooLargeError());
@@ -418,9 +508,18 @@ async function readZipEntries(blob) {
           fail(tooLargeError());
           return;
         }
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc = crc32Update(record.crc, chunk);
+        }
         record.parts.push(chunk.slice());
       }
-      if (final) record.finished = true;
+      if (final) {
+        if (isDeflate) activeDeflateStreams -= 1;
+        if (stream.name !== MANIFEST_NAME) {
+          record.crc32 = formatCrc32(record.crc);
+        }
+        record.finished = true;
+      }
     };
     try {
       stream.start();
@@ -430,19 +529,42 @@ async function readZipEntries(blob) {
   });
   unzip.register(UnzipPassThrough);
   unzip.register(UnzipInflate);
+  const yielder = createYieldToMainThread();
   try {
     if (blob.size === 0) {
       unzip.push(new Uint8Array(0), true);
       if (failure) throw failure;
     } else {
-      for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
-        const end = Math.min(blob.size, offset + CHUNK_BYTES);
-        unzip.push(new Uint8Array(await blob.slice(offset, end).arrayBuffer()), end >= blob.size);
-        if (failure) throw failure;
+      let prevTail = new Uint8Array(0);
+      for (let offset = 0; offset < blob.size; offset += ZIP_STREAM_CHUNK_BYTES) {
+        const end = Math.min(blob.size, offset + ZIP_STREAM_CHUNK_BYTES);
+        const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+        const useDeflateSlices = activeDeflateStreams > 0
+          || hasDeflateLocalHeader(bytes)
+          || hasBoundaryDeflateLocalHeader(prevTail, bytes);
+        prevTail = bytes.slice(Math.max(0, bytes.length - 9));
+        for (let pos = 0; pos < bytes.length; ) {
+          const step = activeDeflateStreams > 0 || useDeflateSlices ? ZIP_DEFLATE_SLICE_BYTES : bytes.length;
+          const nextPos = Math.min(bytes.length, pos + step);
+          const isFinalPush = end >= blob.size && nextPos >= bytes.length;
+          unzip.push(bytes.subarray(pos, nextPos), isFinalPush);
+          if (failure) throw failure;
+          pos = nextPos;
+          if (pos < bytes.length && outputSinceYield >= ZIP_STREAM_CHUNK_BYTES) {
+            outputSinceYield = 0;
+            await yielder.yieldTurn();
+          }
+        }
+        if (end < blob.size) {
+          outputSinceYield = 0;
+          await yielder.yieldTurn();
+        }
       }
     }
   } catch (error) {
     throw failure ?? corruptError();
+  } finally {
+    yielder.close();
   }
   if (failure) throw failure;
   for (const record of entries.values()) {
@@ -559,8 +681,7 @@ export async function parseBackupBlob(blob) {
   for (const [file, meta] of normalized.expectedFiles) {
     const record = entries.get(file);
     if (!record) throw corruptError();
-    const checksum = await blobChecksum(new Blob(record.parts));
-    if (checksum.size !== meta.size || checksum.crc32 !== meta.crc32) throw corruptError();
+    if (record.size !== meta.size || record.crc32 !== meta.crc32) throw corruptError();
   }
   const documents = normalized.documents.map((doc) => ({
     doc: {

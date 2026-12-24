@@ -41,9 +41,11 @@
     <div id="app">
       <main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>
       <noscript>
-        <main class="startup" role="alert">
-          <h1>자바스크립트가 필요해요</h1>
-          <p>이 브라우저에서 자바스크립트가 꺼져 있어 보관함을 열 수 없어요. 브라우저 설정에서 자바스크립트를 허용한 뒤 다시 시도해 주세요.</p>
+        <main class="startup">
+          <div role="alert">
+            <h1>자바스크립트가 필요해요</h1>
+            <p>이 브라우저에서 자바스크립트가 꺼져 있어 보관함을 열 수 없어요. 브라우저 설정에서 자바스크립트를 허용한 뒤 다시 시도해 주세요.</p>
+          </div>
           <div class="startup-actions">
             <a class="startup-button" href="./">다시 시도</a>
           </div>
@@ -86,9 +88,11 @@
           if (failed || app.dataset.booted === '1') return;
           failed = true;
           app.innerHTML =
-            '<main class="startup" role="alert">' +
+            '<main class="startup">' +
+            '<div role="alert">' +
             '<h1>앱을 시작하지 못했어요</h1>' +
             '<p>필요한 앱 파일을 불러오지 못했어요. 네트워크 연결이나 브라우저 상태를 확인한 뒤 다시 시도해 주세요.</p>' +
+            '</div>' +
             '<div class="startup-actions">' +
             '<button type="button" class="startup-button" data-entry-retry>다시 시도</button>' +
             '</div>' +

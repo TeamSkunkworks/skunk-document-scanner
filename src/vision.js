@@ -1,14 +1,12 @@
 import { cropGeometry } from './vision/geometry.js';
 
 export {
-  THUMBNAIL_MAX_SIDE,
   readImageHeader,
   orientedSize,
   decodePlan,
   decodeImage,
   imageCanvas,
   canvasBlob,
-  thumbnailCanvas,
   thumbnailBlob,
   thumbnailFromBlob,
 } from './vision/decode.js';
@@ -22,6 +20,7 @@ export {
 export {
   detectGutter,
   detectSpreadGutter,
+  quarterTurns,
 } from './vision/geometry.js';
 
 export {

@@ -1,7 +1,7 @@
 import { WHITE, MAX_PIXELS, clamp, luma, cross, distance, dimensions, fit, makeCanvas } from './decode.js';
 import { polygonArea } from './detect.js';
 
-const GUTTER_SIDE = 400;
+export const GUTTER_SIDE = 400;
 const CROP_ERROR = '문서 영역이 올바르지 않습니다. 네 모서리를 왼쪽 위부터 시계 방향으로, 서로 겹치지 않게 맞춰 주세요.';
 
 export function cropGeometry(source, corners) {
@@ -106,20 +106,6 @@ export function rotatedRaster(width, height, turns) {
 
 export function quarterTurns(value) {
   return value === 1 || value === 2 || value === 3 ? value : 0;
-}
-
-export function rotateImageData(source, turns) {
-  if (!turns) return source;
-  const [output, start, dx, dy] = rotatedRaster(source.width, source.height, turns);
-  const inputPixels = new Uint32Array(source.data.buffer, source.data.byteOffset, source.width * source.height);
-  const outputPixels = new Uint32Array(output.data.buffer);
-  const step = dx / 4;
-  for (let y = 0; y < source.height; y++) {
-    let from = y * source.width;
-    let to = (start + y * dy) / 4;
-    for (let x = 0; x < source.width; x++, to += step) outputPixels[to] = inputPixels[from++];
-  }
-  return output;
 }
 
 export function spreadAxis(geometry, spreadTurns) {
@@ -237,23 +223,19 @@ function estimateGutter({ gray, width, height }) {
   return bestScore >= 4 ? best : 0.5;
 }
 
-export function spreadGutter(source, geometry, spreadTurns) {
-  if (!spreadTurns) return sourceGutter(source, geometry);
-  const input = readSource(source, geometry, GUTTER_SIDE * 2);
-  const [width, height] = fit(geometry.width, geometry.height, GUTTER_SIDE);
-  const upright = rectify(input, geometry.matrix, width, height);
-  const rotated = rotateImageData(upright, spreadTurns);
-  return estimateGutter(grayRegion(rotated, 0, rotated.width, GUTTER_SIDE));
+export function gutterFromSpread(spreadImage) {
+  return estimateGutter(grayRegion(spreadImage, 0, spreadImage.width, GUTTER_SIDE));
 }
 
-function sourceGutter(source, geometry) {
+export function spreadGutter(source, geometry, spreadTurns = 0) {
   const input = readSource(source, geometry, GUTTER_SIDE * 2);
   const [width, height] = fit(geometry.width, geometry.height, GUTTER_SIDE);
-  return estimateGutter(grayRegion(rectify(input, geometry.matrix, width, height), 0, width, GUTTER_SIDE));
+  const spread = rectify(input, geometry.matrix, width, height, spreadTurns);
+  return gutterFromSpread(spread);
 }
 
 export function detectGutter(source, corners) {
-  return sourceGutter(source, cropGeometry(source, corners));
+  return spreadGutter(source, cropGeometry(source, corners), 0);
 }
 
 export function detectSpreadGutter(source, corners, spreadTurns = 0) {

@@ -1,6 +1,4 @@
-function isSafeId(value) {
-  return typeof value === 'string' && value.length > 0 && !value.includes('\0');
-}
+import { isSafeId } from './ids.js';
 
 function tailKey(docId) {
   return `${docId}\0tail`;
@@ -28,7 +26,7 @@ function result(request) {
   });
 }
 
-export const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
+const LIBRARY_CHANGE_CHANNEL = 'skunk-scan-library';
 
 export class LibraryConflictError extends Error {
   constructor(messageText, { docId, code } = {}) {
@@ -44,7 +42,7 @@ export function isLibraryConflict(error) {
     || (error?.name === 'LibraryConflictError' && typeof error?.code === 'string');
 }
 
-export const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
+const LIBRARY_CONFLICT_CHANGED_MESSAGE = '다른 탭에서 문서가 변경됐어요. 최신 버전을 불러와 다시 적용하거나 새 문서로 따로 보관할 수 있어요.';
 export const LIBRARY_CONFLICT_DELETED_MESSAGE = '다른 탭에서 문서가 삭제됐어요. 수정 내용을 새 문서로 따로 보관할 수 있어요.';
 export const LIBRARY_CLOSED_MESSAGE = '다른 탭에서 보관함이 업그레이드됐어요. 새로고침한 뒤 다시 시도해 주세요. 기존 문서는 그대로 있어요.';
 
@@ -172,7 +170,7 @@ function excerptForData(data, at, needleLength) {
 
 export function searchIndexFor(summary) {
   if (!summary || typeof summary !== 'object') {
-    return { titleNormalized: '', pages: null, texts: null, hasOcrPages: false };
+    return { titleNormalized: '', pages: null, texts: null };
   }
   const pagesLength = Array.isArray(summary.ocrPages) ? summary.ocrPages.length : -1;
   const textsLength = Array.isArray(summary.ocrTexts) ? summary.ocrTexts.length : -1;
@@ -197,7 +195,6 @@ export function searchIndexFor(summary) {
     titleNormalized: normalized(summary.title),
     pages,
     texts,
-    hasOcrPages: Array.isArray(summary.ocrPages),
   };
   summarySearchIndexCache.set(summary, {
     title: summary.title,
@@ -213,9 +210,23 @@ export function searchIndexFor(summary) {
   return index;
 }
 
-function finishExcerpts(excerpts, omittedCount, extraHits) {
+function finishExcerpts(excerpts, omittedCount, extraHitsOrBuilder) {
   Object.defineProperty(excerpts, 'omittedCount', { value: omittedCount });
-  Object.defineProperty(excerpts, 'extraHits', { value: extraHits });
+  if (typeof extraHitsOrBuilder === 'function') {
+    let resolved = false;
+    let cached = null;
+    Object.defineProperty(excerpts, 'extraHits', {
+      get() {
+        if (!resolved) {
+          cached = extraHitsOrBuilder();
+          resolved = true;
+        }
+        return cached;
+      },
+    });
+  } else {
+    Object.defineProperty(excerpts, 'extraHits', { value: extraHitsOrBuilder });
+  }
   return excerpts;
 }
 
@@ -229,22 +240,29 @@ export function searchWithIndex(index, query) {
   const titleMatches = index.titleNormalized.includes(titleNeedle);
   let ocrMatches = false;
   if (index.pages) {
-    const extraHits = [];
-    let total = 0;
+    const deferredMatches = [];
     for (const page of index.pages) {
       const at = page.data.normalized.indexOf(needle);
       if (at < 0) continue;
       ocrMatches = true;
-      total += 1;
-      const entry = {
+      if (excerpts.length < SEARCH_EXCERPT_LIMIT) {
+        excerpts.push({
+          pageId: page.id,
+          pageNumber: page.number,
+          excerpt: excerptForData(page.data, at, needle.length),
+        });
+      } else {
+        deferredMatches.push({ page, at });
+      }
+    }
+    const extraHits = deferredMatches.length
+      ? () => deferredMatches.map(({ page, at }) => ({
         pageId: page.id,
         pageNumber: page.number,
         excerpt: excerptForData(page.data, at, needle.length),
-      };
-      if (excerpts.length < SEARCH_EXCERPT_LIMIT) excerpts.push(entry);
-      else extraHits.push(entry);
-    }
-    finishExcerpts(excerpts, Math.max(0, total - excerpts.length), extraHits);
+      }))
+      : [];
+    finishExcerpts(excerpts, deferredMatches.length, extraHits);
   } else {
     if (index.texts) ocrMatches = index.texts.some((text) => text.includes(needle));
     finishExcerpts(excerpts, 0, []);
@@ -312,12 +330,80 @@ export function pageIdsAfterMove(pages, pageId, position) {
   return ids;
 }
 
+export function mergeAppendedPages(appended, pages, summary) {
+  const mergedPages = [...(appended.pages ?? []), ...pages];
+  if (Number.isInteger(summary?.pageCount) && mergedPages.length !== summary.pageCount) return null;
+  return { ...appended, pages: mergedPages };
+}
+
+export async function resolveAppendedDocument(appended, pages, summary, reload) {
+  const merged = mergeAppendedPages(appended, pages, summary);
+  if (merged) return merged;
+  const fallback = { ...appended, pages: [...(appended.pages ?? []), ...pages] };
+  try {
+    return await reload(appended.id) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function storedLayout(main, tail) {
   return {
     inlineIds: Array.isArray(main?.pages) ? main.pages.map((page) => page.id) : [],
     legacyIds: Array.isArray(tail?.pageIds) ? [...tail.pageIds] : [],
     orderCount: Number.isInteger(tail?.count) ? tail.count : 0,
   };
+}
+
+function readMainAndTail(docs, docId, onReady, onError) {
+  let mainRecord;
+  let tailRecord;
+  let remaining = 2;
+  let failed = false;
+  const reportError = (error) => {
+    if (failed) return;
+    failed = true;
+    onError(error);
+  };
+  const finishRead = () => {
+    if (failed) return;
+    remaining -= 1;
+    if (remaining !== 0) return;
+    try {
+      onReady(mainRecord, tailRecord);
+    } catch (error) {
+      reportError(error);
+    }
+  };
+  const mainReq = docs.get(docId);
+  mainReq.onerror = () => reportError(mainReq.error);
+  mainReq.onsuccess = () => {
+    mainRecord = mainReq.result;
+    finishRead();
+  };
+  const tailReq = docs.get(tailKey(docId));
+  tailReq.onerror = () => reportError(tailReq.error);
+  tailReq.onsuccess = () => {
+    tailRecord = tailReq.result;
+    finishRead();
+  };
+}
+
+function readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord) {
+  if (!current) {
+    throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+  }
+  const layout = storedLayout(mainRecord, tailRecord);
+  const prefixLength = layout.inlineIds.length + layout.legacyIds.length;
+  const storedCount = prefixLength + layout.orderCount;
+  const prefixMatches = sameIdSequence(
+    [...layout.inlineIds, ...layout.legacyIds],
+    doc.pages.slice(0, prefixLength).map((page) => page.id),
+  );
+  if (storedCount !== doc.pages.length || !prefixMatches) {
+    throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+  }
+  return { layout, prefixLength };
 }
 
 function refreshedSummary(current, { title, updatedAt, revision, pages, rebuildCover = false }) {
@@ -407,9 +493,14 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       ensureOpen();
       const tx = db.transaction(stores, 'readwrite');
       let failure;
+      let failed = false;
       const fail = (error) => {
+        if (failed) return;
+        failed = true;
         failure = error;
-        tx.abort();
+        try {
+          tx.abort();
+        } catch {}
       };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
@@ -460,6 +551,18 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       return { ...doc, title: summary?.title ?? doc.title, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
+    async sources(ids) {
+      ensureOpen();
+      const uniqueIds = [...new Set(ids)].filter((id) => typeof id === 'string' && id.length > 0);
+      const records = new Map();
+      if (uniqueIds.length === 0) return records;
+      const store = db.transaction('sources').objectStore('sources');
+      const fetched = await Promise.all(uniqueIds.map((id) => result(store.get(id))));
+      for (let index = 0; index < uniqueIds.length; index += 1) {
+        if (fetched[index]) records.set(uniqueIds[index], fetched[index]);
+      }
+      return records;
+    },
     async save(doc, { source, sources = [], removedSources = [] } = {}) {
       const next = { ...doc, revision: (doc.revision ?? 0) + 1 };
       const summary = summarize(next);
@@ -614,68 +717,33 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       let summary;
       await write(['documents', 'summaries'], doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
-        let mainRecord;
-        let tailRecord;
-        let remaining = 2;
-        const apply = () => {
-          try {
-            if (!current) {
-              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+        readMainAndTail(docs, doc.id, (mainRecord, tailRecord) => {
+          const { layout, prefixLength } = readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord);
+          let nextInline = null;
+          for (const page of updatedById.values()) {
+            const index = indexById.get(page.id);
+            if (index < layout.inlineIds.length) {
+              nextInline ??= [...mainRecord.pages];
+              nextInline[index] = page;
+            } else if (index < prefixLength) {
+              docs.put({ id: pageKey(doc.id, page.id), page });
+            } else {
+              docs.put({ id: orderKey(doc.id, index - prefixLength), page });
             }
-            const layout = storedLayout(mainRecord, tailRecord);
-            const prefixLength = layout.inlineIds.length + layout.legacyIds.length;
-            const storedCount = prefixLength + layout.orderCount;
-            const prefixMatches = sameIdSequence(
-              [...layout.inlineIds, ...layout.legacyIds],
-              doc.pages.slice(0, prefixLength).map((page) => page.id),
-            );
-            if (storedCount !== doc.pages.length || !prefixMatches) {
-              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
-            }
-            let nextInline = null;
-            for (const page of updatedById.values()) {
-              const index = indexById.get(page.id);
-              if (index < layout.inlineIds.length) {
-                nextInline ??= [...mainRecord.pages];
-                nextInline[index] = page;
-              } else if (index < prefixLength) {
-                docs.put({ id: pageKey(doc.id, page.id), page });
-              } else {
-                docs.put({ id: orderKey(doc.id, index - prefixLength), page });
-              }
-            }
-            if (nextInline) {
-              docs.put({ ...mainRecord, pages: nextInline, updatedAt, revision: nextRevision });
-            } else if (mainRecord && layout.inlineIds.length === 0) {
-              docs.put({ ...mainRecord, updatedAt, revision: nextRevision });
-            }
-            summary = refreshedSummary(current, {
-              title: current.title ?? doc.title,
-              updatedAt,
-              revision: nextRevision,
-              pages: orderedPages,
-            });
-            tx.objectStore('summaries').put(summary);
-          } catch (error) {
-            fail(error);
           }
-        };
-        const finishRead = () => {
-          remaining -= 1;
-          if (remaining === 0) apply();
-        };
-        const mainReq = docs.get(doc.id);
-        mainReq.onerror = () => fail(mainReq.error);
-        mainReq.onsuccess = () => {
-          mainRecord = mainReq.result;
-          finishRead();
-        };
-        const tailReq = docs.get(tailKey(doc.id));
-        tailReq.onerror = () => fail(tailReq.error);
-        tailReq.onsuccess = () => {
-          tailRecord = tailReq.result;
-          finishRead();
-        };
+          if (nextInline) {
+            docs.put({ ...mainRecord, pages: nextInline, updatedAt, revision: nextRevision });
+          } else if (mainRecord && layout.inlineIds.length === 0) {
+            docs.put({ ...mainRecord, updatedAt, revision: nextRevision });
+          }
+          summary = refreshedSummary(current, {
+            title: current.title ?? doc.title,
+            updatedAt,
+            revision: nextRevision,
+            pages: orderedPages,
+          });
+          tx.objectStore('summaries').put(summary);
+        }, fail);
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, pages: orderedPages, updatedAt, revision: nextRevision }, summary };
@@ -693,91 +761,56 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       let summary;
       await write(['documents', 'summaries'], doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
-        let mainRecord;
-        let tailRecord;
-        let remaining = 2;
-        const apply = () => {
-          try {
-            if (!current) {
-              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
-            }
-            const layout = storedLayout(mainRecord, tailRecord);
-            const prefixLength = layout.inlineIds.length + layout.legacyIds.length;
-            const storedCount = prefixLength + layout.orderCount;
-            const prefixMatches = sameIdSequence(
-              [...layout.inlineIds, ...layout.legacyIds],
-              doc.pages.slice(0, prefixLength).map((page) => page.id),
-            );
-            if (storedCount !== doc.pages.length || !prefixMatches) {
-              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
-            }
-            const oldOrderIds = doc.pages.slice(prefixLength).map((page) => page.id);
-            const newInlineIds = pageIds.slice(0, layout.inlineIds.length);
-            const newLegacyIds = pageIds.slice(layout.inlineIds.length, prefixLength);
-            const newOrderIds = pageIds.slice(prefixLength);
-            if (sameIdSet(newInlineIds, layout.inlineIds) && sameIdSet(newLegacyIds, layout.legacyIds)) {
-              if (!sameIdSequence(newInlineIds, layout.inlineIds)) {
-                docs.put({
-                  ...mainRecord,
-                  pages: newInlineIds.map((pageId) => pageById.get(pageId)),
-                  updatedAt,
-                  revision: nextRevision,
-                });
-              }
-              if (!sameIdSequence(newLegacyIds, layout.legacyIds)) {
-                docs.put({ ...tailRecord, pageIds: newLegacyIds, updatedAt, revision: nextRevision });
-              }
-              newOrderIds.forEach((pageId, seq) => {
-                if (pageId !== oldOrderIds[seq]) docs.put({ id: orderKey(doc.id, seq), page: pageById.get(pageId) });
-              });
-            } else {
-              if (mainRecord) {
-                docs.put({ ...mainRecord, pages: [], updatedAt, revision: nextRevision });
-              } else {
-                docs.put({
-                  id: doc.id,
-                  title: doc.title,
-                  createdAt: doc.createdAt ?? updatedAt,
-                  updatedAt,
-                  revision: nextRevision,
-                  pages: [],
-                });
-              }
-              for (const pageId of layout.legacyIds) docs.delete(pageKey(doc.id, pageId));
-              docs.put({ id: tailKey(doc.id), count: orderedPages.length, updatedAt, revision: nextRevision });
-              orderedPages.forEach((page, seq) => {
-                if (seq < oldOrderIds.length && oldOrderIds[seq] === page.id) return;
-                docs.put({ id: orderKey(doc.id, seq), page });
+        readMainAndTail(docs, doc.id, (mainRecord, tailRecord) => {
+          const { layout, prefixLength } = readStoredLayoutOrThrow(doc, current, mainRecord, tailRecord);
+          const oldOrderIds = doc.pages.slice(prefixLength).map((page) => page.id);
+          const newInlineIds = pageIds.slice(0, layout.inlineIds.length);
+          const newLegacyIds = pageIds.slice(layout.inlineIds.length, prefixLength);
+          const newOrderIds = pageIds.slice(prefixLength);
+          if (sameIdSet(newInlineIds, layout.inlineIds) && sameIdSet(newLegacyIds, layout.legacyIds)) {
+            if (!sameIdSequence(newInlineIds, layout.inlineIds)) {
+              docs.put({
+                ...mainRecord,
+                pages: newInlineIds.map((pageId) => pageById.get(pageId)),
+                updatedAt,
+                revision: nextRevision,
               });
             }
-            summary = refreshedSummary(current, {
-              title: current.title ?? doc.title,
-              updatedAt,
-              revision: nextRevision,
-              pages: orderedPages,
-              rebuildCover: pageIds[0] !== doc.pages[0]?.id,
+            if (!sameIdSequence(newLegacyIds, layout.legacyIds)) {
+              docs.put({ ...tailRecord, pageIds: newLegacyIds, updatedAt, revision: nextRevision });
+            }
+            newOrderIds.forEach((pageId, seq) => {
+              if (pageId !== oldOrderIds[seq]) docs.put({ id: orderKey(doc.id, seq), page: pageById.get(pageId) });
             });
-            tx.objectStore('summaries').put(summary);
-          } catch (error) {
-            fail(error);
+          } else {
+            if (mainRecord) {
+              docs.put({ ...mainRecord, pages: [], updatedAt, revision: nextRevision });
+            } else {
+              docs.put({
+                id: doc.id,
+                title: doc.title,
+                createdAt: doc.createdAt ?? updatedAt,
+                updatedAt,
+                revision: nextRevision,
+                pages: [],
+              });
+            }
+            for (const pageId of layout.legacyIds) docs.delete(pageKey(doc.id, pageId));
+            docs.put({ id: tailKey(doc.id), count: orderedPages.length, updatedAt, revision: nextRevision });
+            orderedPages.forEach((page, seq) => {
+              if (seq < oldOrderIds.length && oldOrderIds[seq] === page.id) return;
+              docs.put({ id: orderKey(doc.id, seq), page });
+            });
           }
-        };
-        const finishRead = () => {
-          remaining -= 1;
-          if (remaining === 0) apply();
-        };
-        const mainReq = docs.get(doc.id);
-        mainReq.onerror = () => fail(mainReq.error);
-        mainReq.onsuccess = () => {
-          mainRecord = mainReq.result;
-          finishRead();
-        };
-        const tailReq = docs.get(tailKey(doc.id));
-        tailReq.onerror = () => fail(tailReq.error);
-        tailReq.onsuccess = () => {
-          tailRecord = tailReq.result;
-          finishRead();
-        };
+          summary = refreshedSummary(current, {
+            title: current.title ?? doc.title,
+            updatedAt,
+            revision: nextRevision,
+            pages: orderedPages,
+            rebuildCover: pageIds[0] !== doc.pages[0]?.id,
+          });
+          tx.objectStore('summaries').put(summary);
+        }, fail);
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, pages: orderedPages, updatedAt, revision: nextRevision }, summary };
@@ -821,43 +854,63 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
           resolve(prepared.map((item) => item.summary));
         };
         tx.onabort = () => reject(failure ?? tx.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-        const summariesReq = tx.objectStore('summaries').getAllKeys();
-        summariesReq.onerror = () => fail(summariesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-        summariesReq.onsuccess = () => {
-          const existingIds = new Set((summariesReq.result ?? []).map(String));
-          const docsReq = tx.objectStore('documents').getAllKeys();
-          docsReq.onerror = () => fail(docsReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-          docsReq.onsuccess = () => {
-            const docKeys = (docsReq.result ?? []).map(String);
-            const sourcesReq = tx.objectStore('sources').getAllKeys();
-            sourcesReq.onerror = () => fail(sourcesReq.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
-            sourcesReq.onsuccess = () => {
-              try {
-                const existingSourceIds = new Set((sourcesReq.result ?? []).map(String));
-                for (const item of prepared) {
-                  if (existingIds.has(item.doc.id) || docKeys.some((key) => key === item.doc.id || key.startsWith(`${item.doc.id}\0`))) {
-                    throw new Error(`이미 보관함에 있는 문서라 복원하지 않았어요. ‘${item.doc.title}’은(는) 기존 문서 그대로 있어요.`);
-                  }
-                }
-                for (const sourceId of sourcesById.keys()) {
-                  if (existingSourceIds.has(sourceId)) {
-                    throw new Error('이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요. 기존 문서는 그대로 있어요.');
-                  }
-                }
-                const docs = tx.objectStore('documents');
-                const summariesStore = tx.objectStore('summaries');
-                for (const item of prepared) {
-                  docs.put(item.doc);
-                  summariesStore.put(storedSummary(item.summary));
-                }
-                const originals = tx.objectStore('sources');
-                for (const source of sourcesById.values()) originals.put(source);
-              } catch (error) {
-                fail(error);
+        const docs = tx.objectStore('documents');
+        const summariesStore = tx.objectStore('summaries');
+        const originals = tx.objectStore('sources');
+        const sourceIds = [...sourcesById.keys()];
+        const docConflicts = new Array(prepared.length).fill(false);
+        const sourceConflicts = new Array(sourceIds.length).fill(false);
+        let pending = prepared.length * 3 + sourceIds.length;
+        const finishCheck = () => {
+          if (failure) return;
+          pending -= 1;
+          if (pending > 0) return;
+          try {
+            for (let index = 0; index < prepared.length; index += 1) {
+              if (docConflicts[index]) {
+                throw new Error(`이미 보관함에 있는 문서라 복원하지 않았어요. ‘${prepared[index].doc.title}’은(는) 기존 문서 그대로 있어요.`);
               }
-            };
+            }
+            for (let index = 0; index < sourceIds.length; index += 1) {
+              if (sourceConflicts[index]) {
+                throw new Error('이미 보관함에 있는 원본 사진이 있어 복원하지 않았어요. 기존 문서는 그대로 있어요.');
+              }
+            }
+            for (const item of prepared) {
+              docs.put(item.doc);
+              summariesStore.put(storedSummary(item.summary));
+            }
+            for (const source of sourcesById.values()) originals.put(source);
+          } catch (error) {
+            fail(error);
+          }
+        };
+        const watchKey = (request, onFound) => {
+          request.onerror = () => fail(request.error ?? new Error('복원하지 못했어요. 기존 문서는 그대로 있어요.'));
+          request.onsuccess = () => {
+            if (failure) return;
+            if (request.result !== undefined) onFound();
+            finishCheck();
           };
         };
+        try {
+          for (let index = 0; index < prepared.length; index += 1) {
+            const docId = prepared[index].doc.id;
+            const markDocConflict = () => {
+              docConflicts[index] = true;
+            };
+            watchKey(summariesStore.getKey(docId), markDocConflict);
+            watchKey(docs.getKey(docId), markDocConflict);
+            watchKey(docs.getKey(IDBKeyRange.bound(`${docId}\0`, `${docId}\u0001`, false, true)), markDocConflict);
+          }
+          for (let index = 0; index < sourceIds.length; index += 1) {
+            watchKey(originals.getKey(sourceIds[index]), () => {
+              sourceConflicts[index] = true;
+            });
+          }
+        } catch (error) {
+          fail(error);
+        }
       });
     },
     setCoverThumbnail(id, revision, thumbnail) {
@@ -887,81 +940,58 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       let changed = false;
       return write(['documents', 'summaries'], { id, revision }, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
-        let mainRecord;
-        let tailRecord;
-        let remaining = 2;
-        const apply = () => {
-          try {
-            if (!mainRecord) return;
-            const matched = new Set();
-            if (Array.isArray(mainRecord.pages)) {
-              let nextInline = null;
-              for (let index = 0; index < mainRecord.pages.length; index += 1) {
-                const page = mainRecord.pages[index];
-                if (!page || !pending.has(page.id)) continue;
-                matched.add(page.id);
-                if (page.thumbnail) continue;
-                nextInline ??= [...mainRecord.pages];
-                nextInline[index] = { ...page, thumbnail: pending.get(page.id) };
-              }
-              if (nextInline) {
-                changed = true;
-                docs.put({ ...mainRecord, pages: nextInline });
-              }
+        readMainAndTail(docs, id, (mainRecord, tailRecord) => {
+          if (!mainRecord) return;
+          const matched = new Set();
+          if (Array.isArray(mainRecord.pages)) {
+            let nextInline = null;
+            for (let index = 0; index < mainRecord.pages.length; index += 1) {
+              const page = mainRecord.pages[index];
+              if (!page || !pending.has(page.id)) continue;
+              matched.add(page.id);
+              if (page.thumbnail) continue;
+              nextInline ??= [...mainRecord.pages];
+              nextInline[index] = { ...page, thumbnail: pending.get(page.id) };
             }
-            for (const pageId of tailRecord?.pageIds ?? []) {
-              if (!pending.has(pageId) || matched.has(pageId)) continue;
-              matched.add(pageId);
-              const req = docs.get(pageKey(id, pageId));
+            if (nextInline) {
+              changed = true;
+              docs.put({ ...mainRecord, pages: nextInline });
+            }
+          }
+          for (const pageId of tailRecord?.pageIds ?? []) {
+            if (!pending.has(pageId) || matched.has(pageId)) continue;
+            matched.add(pageId);
+            const req = docs.get(pageKey(id, pageId));
+            req.onerror = () => fail(req.error);
+            req.onsuccess = () => {
+              try {
+                const record = req.result;
+                if (!record?.page || record.page.thumbnail) return;
+                changed = true;
+                docs.put({ ...record, page: { ...record.page, thumbnail: pending.get(pageId) } });
+              } catch (error) {
+                fail(error);
+              }
+            };
+          }
+          if (matched.size < pending.size && (tailRecord?.count ?? 0) > 0) {
+            for (let seq = 0; seq < tailRecord.count; seq += 1) {
+              const req = docs.get(orderKey(id, seq));
               req.onerror = () => fail(req.error);
               req.onsuccess = () => {
                 try {
                   const record = req.result;
-                  if (!record?.page || record.page.thumbnail) return;
+                  const page = record?.page;
+                  if (!page || page.thumbnail || !pending.has(page.id)) return;
                   changed = true;
-                  docs.put({ ...record, page: { ...record.page, thumbnail: pending.get(pageId) } });
+                  docs.put({ ...record, page: { ...page, thumbnail: pending.get(page.id) } });
                 } catch (error) {
                   fail(error);
                 }
               };
             }
-            if (matched.size < pending.size && (tailRecord?.count ?? 0) > 0) {
-              for (let seq = 0; seq < tailRecord.count; seq += 1) {
-                const req = docs.get(orderKey(id, seq));
-                req.onerror = () => fail(req.error);
-                req.onsuccess = () => {
-                  try {
-                    const record = req.result;
-                    const page = record?.page;
-                    if (!page || page.thumbnail || !pending.has(page.id)) return;
-                    changed = true;
-                    docs.put({ ...record, page: { ...page, thumbnail: pending.get(page.id) } });
-                  } catch (error) {
-                    fail(error);
-                  }
-                };
-              }
-            }
-          } catch (error) {
-            fail(error);
           }
-        };
-        const finishRead = () => {
-          remaining -= 1;
-          if (remaining === 0) apply();
-        };
-        const mainReq = docs.get(id);
-        mainReq.onerror = () => fail(mainReq.error);
-        mainReq.onsuccess = () => {
-          mainRecord = mainReq.result;
-          finishRead();
-        };
-        const tailReq = docs.get(tailKey(id));
-        tailReq.onerror = () => fail(tailReq.error);
-        tailReq.onsuccess = () => {
-          tailRecord = tailReq.result;
-          finishRead();
-        };
+        }, fail);
       }).then(() => changed);
     },
     async remove(doc) {

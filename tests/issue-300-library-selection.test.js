@@ -142,6 +142,7 @@ test('library selection supports keyboard selection, visible-only select all, se
   assert.equal(await selectionCount.textContent(), '2개 선택됨');
 
   await page.getByRole('searchbox').fill('beta300');
+  await page.waitForFunction(() => document.querySelectorAll('.document-card').length === 1);
   assert.equal(await page.locator('.document-card').count(), 1);
   assert.equal(await page.locator('[data-select-doc]').count(), 1);
   assert.equal(await selectionCount.textContent(), '2개 선택됨');
@@ -216,6 +217,7 @@ test('library selection supports keyboard selection, visible-only select all, se
   assert.equal(await page.locator('[data-selection-bar]').isHidden(), true);
 
   await page.getByRole('searchbox').fill('alpha300');
+  await page.waitForFunction(() => document.querySelectorAll('.document-card').length === 1);
   assert.equal(await page.locator('.document-card').count(), 1);
   await page.getByRole('searchbox').fill('');
   assert.equal(await page.locator('.document-card').count(), 3);

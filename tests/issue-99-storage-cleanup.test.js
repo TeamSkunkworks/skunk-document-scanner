@@ -100,7 +100,7 @@ test('refreshes library usage and warnings after deleting pages and documents', 
   const panel = page.locator('[data-storage-panel]');
   const warning = panel.locator('.storage-warning');
   const checkUsage = async (percent, nearFull) => {
-    await panel.getByText(new RegExp(`${percent}% 사용`)).waitFor();
+    await panel.locator('.storage-summary-line', { hasText: new RegExp(`${percent}% 사용`) }).waitFor();
     await warning.waitFor({ state: nearFull ? 'visible' : 'hidden' });
   };
   await checkUsage(96, true);

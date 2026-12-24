@@ -96,6 +96,7 @@ function createOcrWorker() {
 
 const OCR_IDLE_MS = 30_000;
 const OCR_PAGE_TIMEOUT_MS = 60_000;
+const OCR_DOWNLOAD_TIMEOUT_MS = 180_000;
 let cachedOcrEngine = null;
 
 export function releaseOcrWorker() {
@@ -116,6 +117,7 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
   const signal = options.signal;
   const pageTimeoutMs = options.pageTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
   const startupTimeoutMs = options.startupTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
+  const downloadTimeoutMs = options.downloadTimeoutMs ?? OCR_DOWNLOAD_TIMEOUT_MS;
   if (signal?.aborted) throw ocrAbortError();
   if (images.length === 0) {
     onProgress?.(1);
@@ -140,39 +142,57 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
     reused = true;
   } else {
     releaseOcrWorker();
-    const assetController = new AbortController();
-    const onAbort = () => assetController.abort();
+    const startupController = new AbortController();
+    const downloadController = new AbortController();
+    const onAbort = () => {
+      startupController.abort();
+      downloadController.abort();
+    };
     if (signal) {
-      if (signal.aborted) assetController.abort();
+      if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
-    let langs;
+    let downloadTimedOut = false;
+    let downloadTimer;
     try {
-      langs = await Promise.all(language.split('+').map(async (code) => ({
-        code,
-        data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', assetController.signal)),
-      })));
-    } catch (error) {
-      assetController.abort();
-      throw error;
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-    }
-    if (signal?.aborted) throw ocrAbortError();
-    worker = createOcrWorker();
-    try {
+      if (signal?.aborted) throw ocrAbortError();
       function reportStartup({ status, progress }) {
         const range = startupProgress[status];
         if (range) report(range[0] + range[1] * progress);
       }
       const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
-      await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, signal);
+      worker = createOcrWorker();
+      if (downloadTimeoutMs > 0) {
+        downloadTimer = setTimeout(() => {
+          downloadTimedOut = true;
+          downloadController.abort();
+        }, downloadTimeoutMs);
+        downloadTimer.unref?.();
+      }
+      const [langs] = await Promise.all([
+        Promise.all(language.split('+').map(async (code) => ({
+          code,
+          data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', downloadController.signal)),
+        }))),
+        worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, startupController.signal),
+      ]);
+      clearTimeout(downloadTimer);
+      if (signal?.aborted) throw ocrAbortError();
       await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
         langs.map(({ data }) => data.buffer), startupTimeoutMs, signal);
       await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], startupTimeoutMs, signal);
     } catch (error) {
-      worker.terminate();
+      clearTimeout(downloadTimer);
+      downloadController.abort();
+      startupController.abort();
+      worker?.terminate();
+      if (downloadTimedOut && !signal?.aborted) {
+        throw new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 네트워크 연결과 모델 다운로드를 확인한 뒤 다시 시도해 주세요.');
+      }
       throw error;
+    } finally {
+      clearTimeout(downloadTimer);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 

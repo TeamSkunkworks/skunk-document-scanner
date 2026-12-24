@@ -1,3 +1,4 @@
+import { setFieldError } from '../ui.js';
 import { fraction } from './markup.js';
 
 export function pointerToNormalized(event, bounds) {
@@ -7,8 +8,9 @@ export function pointerToNormalized(event, bounds) {
   };
 }
 
-export function drawOutline({ polygon, handles, corners, selectedCorner, onSelectCorner }) {
-  polygon.setAttribute('points', corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
+export function drawOutline({ polygons, handles, corners, selectedCorner, onSelectCorner }) {
+  const points = corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' ');
+  for (const shape of polygons) shape.setAttribute('points', points);
   corners.forEach(({ x, y }, index) => {
     handles[index].style.left = `${x * 100}%`;
     handles[index].style.top = `${y * 100}%`;
@@ -27,26 +29,52 @@ export function eraseCoordsValid(eraseXInput, eraseYInput) {
   return erasePercent(eraseXInput) != null && erasePercent(eraseYInput) != null;
 }
 
-export function coordLabel(input) {
+function coordLabel(input) {
   const percent = erasePercent(input);
   if (percent != null) return `${percent}%`;
   if (input.value.trim() === '') return '비어 있음';
   return `${input.value.trim()}%는 사용할 수 없음`;
 }
 
-export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, applyEraseButton, eraserPos, editable, announcePos, announce }) {
+export function syncEraseCoordErrors(eraseXInput, eraseYInput, eraseError) {
+  const xValid = erasePercent(eraseXInput) != null;
+  const yValid = erasePercent(eraseYInput) != null;
+  const errorMessage = !xValid && !yValid
+    ? '가로와 세로 위치를 0에서 100 사이로 입력해 주세요.'
+    : !xValid
+      ? '가로 위치를 0에서 100 사이로 입력해 주세요.'
+      : !yValid
+        ? '세로 위치를 0에서 100 사이로 입력해 주세요.'
+        : '';
+  setFieldError(eraseXInput, eraseError, xValid ? '' : errorMessage);
+  setFieldError(eraseYInput, eraseError, yValid ? '' : errorMessage);
+}
+
+export function syncEraserTarget({ eraseTarget, eraseXInput, eraseYInput, eraseError, applyEraseButton, eraserPos, editable, announcePos, announce }) {
   eraseTarget.hidden = !editable;
   eraseTarget.style.left = `${eraserPos.x * 100}%`;
   eraseTarget.style.top = `${eraserPos.y * 100}%`;
   eraseTarget.setAttribute('aria-description', `가로 ${coordLabel(eraseXInput)}, 세로 ${coordLabel(eraseYInput)}`);
   eraseXInput.disabled = !editable;
   eraseYInput.disabled = !editable;
+  if (!editable) {
+    setFieldError(eraseXInput, eraseError, '');
+    setFieldError(eraseYInput, eraseError, '');
+  } else {
+    syncEraseCoordErrors(eraseXInput, eraseYInput, eraseError);
+  }
   applyEraseButton.disabled = !editable || !eraseCoordsValid(eraseXInput, eraseYInput);
   if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
 }
 
-export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {} }) {
+export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, moveCorner, isPinchActive = () => false, snapshotPoint = () => null, restorePoint = () => {}, onDragEnd = () => {} }) {
   let activeDrag = null;
+  function finishDrag(event) {
+    if (activeDrag?.pointerId !== event.pointerId) return;
+    const drag = activeDrag;
+    activeDrag = null;
+    if (drag.moved) onDragEnd(drag.index);
+  }
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
       if (getWorking() || event.button !== 0 || isPinchActive()) return;
@@ -60,12 +88,8 @@ export function bindHandleEvents({ handles, getWorking, selectCorner, setPoint, 
         setPoint(event, index);
       }
     });
-    handle.addEventListener('pointerup', (event) => {
-      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
-    });
-    handle.addEventListener('pointercancel', (event) => {
-      if (activeDrag?.pointerId === event.pointerId) activeDrag = null;
-    });
+    handle.addEventListener('pointerup', finishDrag);
+    handle.addEventListener('pointercancel', finishDrag);
     handle.addEventListener('click', () => {
       if (!getWorking()) selectCorner(index, true);
     });

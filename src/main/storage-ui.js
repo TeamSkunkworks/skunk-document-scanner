@@ -1,13 +1,9 @@
-import { recordOfflineFailure, setDiagnosticRevision } from '../diagnostics.js';
-import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from '../storage.js';
+import { isOfflineCode, recordOfflineFailure, setDiagnosticRevision, validRevision } from '../diagnostics.js';
+import { persistRequestMessage, readStorageStatus, requestPersistentStorage, storageStatusCopy, summarizeStorage } from '../storage.js';
+import { announce, captureFocusDescriptor, preserveBusyFocus, resolveFocusDescriptor } from '../ui.js';
 import { storagePanel } from '../views.js';
 
-const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
 const SW_CONTROLLER_CHANGE_TIMEOUT_MS = 6000;
-
-function diagnosticRevision(value) {
-  return typeof value === 'string' && /^[a-f0-9]{16}$/.test(value) ? value : undefined;
-}
 
 function registrationFailureCode(error) {
   if (error?.name === 'NetworkError') return 'connection';
@@ -19,11 +15,14 @@ function registrationFailureCode(error) {
 export function createStorageUI({ app, getNavigation }) {
   let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
   let storageMessage = '';
+  let lastOfflineAnnouncement = '';
   let swRegistration = null;
   let applyingSwGeneration = null;
   let swApplyTimer = null;
   let swSyncGeneration = 0;
   let swInstallAttempt = null;
+  let lastRegisteredController = null;
+  let lastRegisteredRevision = '';
 
   function clearSwApplyTimer() {
     if (swApplyTimer === null) return;
@@ -31,33 +30,99 @@ export function createStorageUI({ app, getNavigation }) {
     swApplyTimer = null;
   }
 
-  function updatePanel(focusMessage = false) {
+  function resolvePanelFocusTarget(descriptor, preferMessage = false) {
     const panel = app.querySelector('[data-storage-panel]');
-    if (!panel) return;
-    const hadFocus = panel.contains(document.activeElement);
-    panel.outerHTML = storagePanel(storageStatus, storageMessage);
-    if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
+    if (!panel) return null;
+    if (descriptor?.elementId === 'storage-summary') {
+      return panel.querySelector('#storage-summary');
+    }
+    const messageEl = storageMessage.trim() ? panel.querySelector('[data-storage-message]') : null;
+    if (preferMessage && messageEl) return messageEl;
+    const restored = resolveFocusDescriptor(descriptor);
+    if (restored && panel.contains(restored)) return restored;
+    if (messageEl) return messageEl;
+    return panel.querySelector('.storage-panel-actions button:not([disabled])')
+      ?? panel.querySelector('#storage-summary');
   }
 
-  async function refreshStatus(messageText = '') {
+  function trackStorageActionFocus(button) {
+    if (!button) return null;
+    const descriptor = captureFocusDescriptor(button);
+    const finishFocus = preserveBusyFocus(app, button);
+    if (!finishFocus) return null;
+    return {
+      restore: (preferMessage = false) => finishFocus(() => resolvePanelFocusTarget(descriptor, preferMessage), { preventScroll: true }),
+      cancel: () => finishFocus.cancel(),
+    };
+  }
+
+  function updatePanel(focusMessage = false, { manageFocus = true } = {}) {
+    const panel = app.querySelector('[data-storage-panel]');
+    if (!panel) return;
+    const active = document.activeElement;
+    const hadFocus = manageFocus && panel.contains(active) && !active?.disabled;
+    const descriptor = hadFocus ? captureFocusDescriptor(active) : null;
+    const focusSummary = hadFocus && active?.id === 'storage-summary';
+    const wasOpen = panel.querySelector('[data-storage-details]')?.open ?? false;
+    panel.outerHTML = storagePanel(storageStatus, storageMessage, { open: wasOpen });
+    if (!manageFocus) return;
+    if (focusSummary) {
+      app.querySelector('#storage-summary')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!hadFocus && !focusMessage) return;
+    resolvePanelFocusTarget(descriptor, focusMessage)?.focus({ preventScroll: true });
+  }
+
+  async function refreshStatus(messageText = '', button = null) {
     const nav = getNavigation();
+    const actionFocus = trackStorageActionFocus(button);
     const panel = app.querySelector('[data-storage-panel]');
     const hadFocus = panel?.contains(document.activeElement) ?? false;
+    if (button) {
+      button.disabled = true;
+      button.textContent = '확인하는 중…';
+    }
     if (!messageText) storageMessage = '';
-    const next = await readStorageStatus(undefined, storageStatus.offlineReady);
-    storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
-    if (nav === getNavigation()) storageMessage = messageText;
-    updatePanel(hadFocus);
+    try {
+      const next = await readStorageStatus(undefined, storageStatus.offlineReady);
+      storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
+      if (nav === getNavigation()) storageMessage = messageText;
+      updatePanel(actionFocus ? false : hadFocus, { manageFocus: !actionFocus });
+      if (nav === getNavigation()) actionFocus?.restore(true);
+      else actionFocus?.cancel();
+    } catch (error) {
+      if (nav === getNavigation()) {
+        updatePanel(false, { manageFocus: !actionFocus });
+        actionFocus?.restore(false);
+      } else {
+        actionFocus?.cancel();
+      }
+      throw error;
+    }
   }
 
   async function requestPersist(button) {
     const nav = getNavigation();
+    const actionFocus = trackStorageActionFocus(button);
     button.disabled = true;
     button.textContent = '요청하는 중…';
-    const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
-    storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
-    if (nav === getNavigation()) storageMessage = persistRequestMessage(result.granted);
-    updatePanel(true);
+    try {
+      const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
+      storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
+      if (nav === getNavigation()) storageMessage = persistRequestMessage(result.granted);
+      updatePanel(actionFocus ? false : nav === getNavigation(), { manageFocus: !actionFocus });
+      if (nav === getNavigation()) actionFocus?.restore(true);
+      else actionFocus?.cancel();
+    } catch (error) {
+      if (nav === getNavigation()) {
+        updatePanel(false, { manageFocus: !actionFocus });
+        actionFocus?.restore(false);
+      } else {
+        actionFocus?.cancel();
+      }
+      throw error;
+    }
   }
 
   async function initStatus() {
@@ -65,8 +130,17 @@ export function createStorageUI({ app, getNavigation }) {
     storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
   }
 
+  function announceOfflineStatus() {
+    if (!app.querySelector('[data-storage-panel]')) return;
+    const copy = storageStatusCopy(storageStatus);
+    if (copy.offlineLabel === lastOfflineAnnouncement) return;
+    lastOfflineAnnouncement = copy.offlineLabel;
+    announce(copy.offlineLabel);
+  }
+
   function setSwStatus(swState, offlineReady) {
     storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
+    announceOfflineStatus();
     updatePanel();
   }
 
@@ -84,8 +158,8 @@ export function createStorageUI({ app, getNavigation }) {
         if (data?.type !== undefined && data.type !== type) return;
         finish({
           complete: data?.[statusKey] === true,
-          revision: diagnosticRevision(data?.revision),
-          code: offlineCodes.has(data?.code) ? data.code : undefined,
+          revision: validRevision(data?.revision),
+          code: isOfflineCode(data?.code) ? data.code : undefined,
         });
       };
       try {
@@ -108,7 +182,7 @@ export function createStorageUI({ app, getNavigation }) {
   function observePrecache(worker, reply) {
     if (!worker) return false;
     if (reply?.revision && worker === swRegistration?.active
-      && !diagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content)) {
+      && !validRevision(document.querySelector('meta[name="skunk-release"]')?.content)) {
       setDiagnosticRevision(reply.revision);
     }
     if (!reply?.complete) recordOfflineFailure(reply ? reply.code ?? 'unknown' : 'unavailable', reply?.revision);
@@ -241,118 +315,135 @@ export function createStorageUI({ app, getNavigation }) {
   }
 
   async function retryServiceWorker(button) {
+    const actionFocus = trackStorageActionFocus(button);
     button.disabled = true;
     const generation = ++swSyncGeneration;
     const previousOfflineReady = swRegistration?.active ? storageStatus.offlineReady : false;
+    let superseded = false;
     setSwStatus('installing', previousOfflineReady);
-    if (swRegistration?.waiting) {
-      const registration = swRegistration;
-      const { active, waiting } = registration;
-      const [waitingReply, activeReply] = await Promise.all([
-        repairPrecache(waiting),
-        verifyPrecache(active),
-      ]);
-      const isCurrent = () => generation === swSyncGeneration && registration.waiting === waiting && registration.active === active;
-      if (!isCurrent()) return;
-      let offlineReady;
-      if (active && activeReply?.complete === false) {
-        const repaired = await repairPrecache(active);
-        if (!isCurrent()) return;
-        offlineReady = observePrecache(active, repaired);
-      } else {
-        offlineReady = observePrecache(active, activeReply);
-      }
-      const waitingRepaired = observePrecache(waiting, waitingReply);
-      if (waitingRepaired === true) {
-        setSwStatus('waiting', offlineReady);
-      } else {
-        setSwStatus('failed', offlineReady);
-      }
-      return;
-    }
-    if (swRegistration?.active) {
-      const active = swRegistration.active;
-      const reply = await repairPrecache(active);
-      if (generation !== swSyncGeneration) return;
-      const repaired = observePrecache(active, reply);
-      if (repaired === true) {
-        if (swRegistration.waiting) {
-          await settleWaitingWorker(swRegistration, generation, { activeReady: true });
+    try {
+      if (swRegistration?.waiting) {
+        const registration = swRegistration;
+        const { active, waiting } = registration;
+        const [waitingReply, activeReply] = await Promise.all([
+          repairPrecache(waiting),
+          verifyPrecache(active),
+        ]);
+        const isCurrent = () => generation === swSyncGeneration && registration.waiting === waiting && registration.active === active;
+        if (!isCurrent()) { superseded = true; return; }
+        let offlineReady;
+        if (active && activeReply?.complete === false) {
+          const repaired = await repairPrecache(active);
+          if (!isCurrent()) { superseded = true; return; }
+          offlineReady = observePrecache(active, repaired);
         } else {
-          setSwStatus('ready', true);
+          offlineReady = observePrecache(active, activeReply);
+        }
+        const waitingRepaired = observePrecache(waiting, waitingReply);
+        if (waitingRepaired === true) {
+          setSwStatus('waiting', offlineReady);
+        } else {
+          setSwStatus('failed', offlineReady);
+        }
+        return;
+      }
+      if (swRegistration?.active) {
+        const active = swRegistration.active;
+        const reply = await repairPrecache(active);
+        if (generation !== swSyncGeneration) { superseded = true; return; }
+        const repaired = observePrecache(active, reply);
+        if (repaired === true) {
+          if (swRegistration.waiting) {
+            await settleWaitingWorker(swRegistration, generation, { activeReady: true });
+          } else {
+            setSwStatus('ready', true);
+          }
+        } else {
+          await registerServiceWorker();
         }
       } else {
         await registerServiceWorker();
       }
-    } else {
-      await registerServiceWorker();
+    } finally {
+      if (!superseded) actionFocus?.restore(true);
+      else actionFocus?.cancel();
     }
   }
 
   async function retryServiceWorkerUpdate(button) {
+    const actionFocus = trackStorageActionFocus(button);
     button.disabled = true;
-    if (!swRegistration || typeof swRegistration.update !== 'function') {
-      await registerServiceWorker();
-      return;
-    }
-    const generation = ++swSyncGeneration;
-    const previousOfflineReady = storageStatus.offlineReady;
-    storageMessage = '';
-    setSwStatus('installing', previousOfflineReady);
+    let superseded = false;
     try {
-      await swRegistration.update();
-      if (generation !== swSyncGeneration) return;
-      if (swRegistration.waiting || swRegistration.installing) {
-        await syncSwState(swRegistration);
+      if (!swRegistration || typeof swRegistration.update !== 'function') {
+        await registerServiceWorker();
         return;
       }
-      const active = swRegistration.active;
-      const reply = await verifyPrecache(active);
-      if (generation !== swSyncGeneration) return;
-      const complete = observePrecache(active, reply);
-      if (complete === false) {
-        setSwStatus('failed', false);
-      } else {
-        storageMessage = '업데이트를 다시 확인했지만 새 버전은 아직 없어요.';
-        setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
+      const generation = ++swSyncGeneration;
+      const previousOfflineReady = storageStatus.offlineReady;
+      storageMessage = '';
+      setSwStatus('installing', previousOfflineReady);
+      try {
+        await swRegistration.update();
+        if (generation !== swSyncGeneration) { superseded = true; return; }
+        if (swRegistration.waiting || swRegistration.installing) {
+          await syncSwState(swRegistration);
+          return;
+        }
+        const active = swRegistration.active;
+        const reply = await verifyPrecache(active);
+        if (generation !== swSyncGeneration) { superseded = true; return; }
+        const complete = observePrecache(active, reply);
+        if (complete === false) {
+          setSwStatus('failed', false);
+        } else {
+          storageMessage = '업데이트를 다시 확인했지만 새 버전은 아직 없어요.';
+          setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
+        }
+      } catch (error) {
+        if (generation !== swSyncGeneration) { superseded = true; return; }
+        recordInstallFallback(generation, registrationFailureCode(error));
+        const active = swRegistration.active;
+        const reply = await verifyPrecache(active);
+        if (generation !== swSyncGeneration) { superseded = true; return; }
+        const complete = reply || !active ? observePrecache(active, reply) : null;
+        if (complete === false) {
+          setSwStatus('failed', false);
+        } else {
+          setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
+        }
       }
-    } catch (error) {
-      if (generation !== swSyncGeneration) return;
-      recordInstallFallback(generation, registrationFailureCode(error));
-      const active = swRegistration.active;
-      const reply = await verifyPrecache(active);
-      if (generation !== swSyncGeneration) return;
-      const complete = reply || !active ? observePrecache(active, reply) : null;
-      if (complete === false) {
-        setSwStatus('failed', false);
-      } else {
-        setSwStatus('update-failed', complete === true ? true : previousOfflineReady);
-      }
+    } finally {
+      if (!superseded) actionFocus?.restore(true);
+      else actionFocus?.cancel();
     }
   }
 
   async function applyServiceWorkerUpdate(button) {
     const waiting = swRegistration?.waiting;
     if (!waiting) return;
+    const actionFocus = trackStorageActionFocus(button);
     button.disabled = true;
     const generation = ++swSyncGeneration;
-    const verification = await verifyPrecache(waiting);
-    if (generation !== swSyncGeneration) return;
-    const sameWaiting = swRegistration?.waiting === waiting;
-    let reply = verification;
-    let applyAttempted = false;
-    if (verification?.complete && sameWaiting) {
+    let handedToTimer = false;
+    let superseded = false;
+    try {
       clearSwApplyTimer();
       applyingSwGeneration = generation;
-      reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
+      const reply = await sendSwMessage(waiting, 'SKIP_WAITING', 'applied');
       if (reply?.complete) {
-        if (applyingSwGeneration !== generation) return;
+        if (applyingSwGeneration !== generation) { superseded = true; return; }
+        handedToTimer = true;
         swApplyTimer = setTimeout(() => {
-          if (applyingSwGeneration !== generation) return;
+          if (applyingSwGeneration !== generation) {
+            actionFocus?.cancel();
+            return;
+          }
           swApplyTimer = null;
           applyingSwGeneration = null;
           storageMessage = '새 버전으로 전환하지 못했어요. 잠시 후 다시 시도하거나 페이지를 새로고침해 주세요.';
-          updatePanel(true);
+          updatePanel(!actionFocus);
+          actionFocus?.restore(true);
           if (swRegistration) void syncSwState(swRegistration);
         }, SW_CONTROLLER_CHANGE_TIMEOUT_MS);
         return;
@@ -361,29 +452,34 @@ export function createStorageUI({ app, getNavigation }) {
         clearSwApplyTimer();
         applyingSwGeneration = null;
       }
-      if (generation !== swSyncGeneration) return;
-      applyAttempted = true;
-    }
-    const active = swRegistration?.active;
-    const activeReply = await verifyPrecache(active);
-    if (generation !== swSyncGeneration) return;
-    const activeComplete = observePrecache(active, activeReply);
-    if (swRegistration?.waiting === waiting) observePrecache(waiting, reply);
-    storageMessage = reply === null
-      ? applyAttempted
+      if (generation !== swSyncGeneration) { superseded = true; return; }
+      const active = swRegistration?.active;
+      const activeReply = await verifyPrecache(active);
+      if (generation !== swSyncGeneration) { superseded = true; return; }
+      const activeComplete = observePrecache(active, activeReply);
+      if (swRegistration?.waiting === waiting) observePrecache(waiting, reply);
+      storageMessage = reply === null
         ? '새 버전 적용 응답이 시간 내에 오지 않아 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
-        : '새 버전의 오프라인 파일 상태를 확인하지 못해 적용하지 않았어요. 잠시 후 다시 시도해 주세요.'
-      : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
-    setSwStatus('failed', activeComplete);
-    updatePanel(true);
+        : '새 버전의 오프라인 파일이 완전하지 않아 적용하지 않았어요. 현재 버전으로 계속 사용할 수 있어요.';
+      setSwStatus('failed', activeComplete);
+      updatePanel(!actionFocus);
+    } finally {
+      if (!handedToTimer) {
+        if (!superseded) actionFocus?.restore(true);
+        else actionFocus?.cancel();
+      }
+    }
   }
 
   function registerCurrentClient() {
     const controller = navigator.serviceWorker?.controller;
     const revision = document.querySelector('meta[name="skunk-release"]')?.content;
     if (!revision || !controller || typeof controller.postMessage !== 'function') return;
+    if (controller === lastRegisteredController && revision === lastRegisteredRevision) return;
     try {
       controller.postMessage({ type: 'skunk:client-register', revision });
+      lastRegisteredController = controller;
+      lastRegisteredRevision = revision;
     } catch {}
   }
 
@@ -396,8 +492,8 @@ export function createStorageUI({ app, getNavigation }) {
         || !event.isTrusted || event.origin !== scriptUrl.origin
         || event.source !== attempt.worker || event.source.scriptURL !== scriptUrl.href) return;
       const { data } = event;
-      if (data?.type !== 'skunk:install-failed' || !offlineCodes.has(data.code)) return;
-      const revision = diagnosticRevision(data.revision);
+      if (data?.type !== 'skunk:install-failed' || !isOfflineCode(data.code)) return;
+      const revision = validRevision(data.revision);
       if (!revision) return;
       attempt.reported = true;
       recordOfflineFailure(data.code, revision, attempt.fallback);

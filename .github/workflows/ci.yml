@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: [self-hosted, windows]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -28,7 +28,7 @@ jobs:
 
       - name: Install pinned Playwright Firefox and WebKit
         continue-on-error: true
-        run: npx playwright-core install firefox webkit
+        run: npx playwright-core install firefox webkit --with-deps
 
       - name: Build
         id: build

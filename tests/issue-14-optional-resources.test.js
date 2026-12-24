@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
 import { describeOcrResourceStatus, describePdfResourceStatus, ocrResourceGroups, prepareOptionalResources, queryOptionalResources } from '../src/actions.js';
+import { describeOptionalResourceStatus, prepareDialogOptionalResources } from '../src/actions/optional-resources.js';
 
 const scope = 'https://example.com/app/';
 const swSource = readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8');
@@ -208,14 +209,19 @@ test('build separates basic precache from OCR and searchable PDF resources', () 
   const recognitionSource = readFileSync(new URL('../src/actions/recognition.js', import.meta.url), 'utf8');
   const exportSource = readFileSync(new URL('../src/actions/export.js', import.meta.url), 'utf8');
   const optionalResourcesSource = readFileSync(new URL('../src/actions/optional-resources.js', import.meta.url), 'utf8');
-  assert.match(recognitionSource, /restoreOptionalResourceFocus\(ownedFocus, ocrResourceStatus, submitButton\)/);
-  assert.match(exportSource, /restoreOptionalResourceFocus\(ownedFocus, pdfResourceStatus, formats\[0\]\)/);
+  assert.match(optionalResourcesSource, /restoreOptionalResourceFocus\(ownedFocus, status, focusTarget\?\.\(finalState\)\)/);
+  assert.match(recognitionSource, /prepareDialogOptionalResources\(/);
+  assert.match(recognitionSource, /if \(state === 'ready'\) return submitButton;/);
+  assert.match(exportSource, /prepareDialogOptionalResources\(/);
+  assert.match(exportSource, /focusTarget: \(state\) => \(state === 'error' \? preparePdfButton : formats\[0\]\)/);
   assert.equal(optionalResourcesSource.includes('registration?.active ?? registration?.waiting'), false);
 
-  const entryChunk = readdirSync(new URL('../dist/assets', import.meta.url)).find((file) => /^index-[^/]+\.js$/.test(file));
-  const entrySource = readFileSync(new URL(`../dist/assets/${entryChunk}`, import.meta.url), 'utf8');
-  assert.match(entrySource, /선택한 언어 모델 오프라인으로 준비/);
-  assert.match(entrySource, /검색 가능한 PDF 오프라인으로 준비/);
+  const coreJsSources = files
+    .filter((file) => /^assets\/[^/]+\.js$/.test(file))
+    .map((file) => readFileSync(new URL(`../dist/${file}`, import.meta.url), 'utf8'))
+    .join('\n');
+  assert.match(coreJsSources, /선택한 언어 모델 오프라인으로 준비/);
+  assert.match(coreJsSources, /검색 가능한 PDF 오프라인으로 준비/);
 });
 
 test('optional resource status text describes language and searchable PDF preparation separately', () => {
@@ -238,6 +244,13 @@ test('optional resource status text describes language and searchable PDF prepar
   assert.match(describePdfResourceStatus('missing', true, false), /아직 인식된 텍스트가 없어요/);
   assert.match(describePdfResourceStatus('error', true, true), /준비하지 못했어요/);
   assert.match(describePdfResourceStatus('error', true, true), /저장 공간/);
+
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'ready', true), 'OCR 코어를 오프라인으로 사용할 수 있어요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'preparing', true), 'OCR 코어를 내려받는 중이에요. 창을 닫지 마세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'unavailable', true), 'OCR 코어의 오프라인 준비를 이 환경에서 사용할 수 없어요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'error', true), 'OCR 코어를 준비하지 못했어요. 네트워크 연결과 저장 공간을 확인한 뒤 다시 시도해 주세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'missing', false), 'OCR 코어가 아직 없어요. 네트워크에 연결한 뒤 오프라인으로 준비해 주세요.');
+  assert.equal(describeOptionalResourceStatus('OCR 코어', 'missing', true), 'OCR 코어를 아직 내려받지 않았어요.');
 });
 
 test('service worker install precaches only core files and prepared optional files work offline', async () => {
@@ -479,12 +492,12 @@ test('optional resources ignore the root worker until the subpath worker is avai
       'skunk:prepare-optional-resources',
       'skunk:optional-resources-status',
     ]);
-    assert.deepEqual(requests, [
+    assert.deepEqual([...requests].sort(), [
       `${appScope}assets/kor.traineddata-test.gz`,
       `${appScope}assets/tesseract-core-lstm-test.js`,
       `${appScope}assets/worker.min-test.js`,
       `${appScope}assets/GowunDodum-test.ttf`,
-    ]);
+    ].sort());
   });
 });
 
@@ -744,4 +757,243 @@ test('OCR preparation does not count a reused file whose copy into the optional 
   online.value = false;
   const response = await env.fetchUrl(korUrl);
   assert.equal(await response.text(), 'kor-model');
+});
+
+test('prepareDialogOptionalResources covers multi-step success, guards, unavailable, failure, and focus restoration', async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const makeFocusTarget = (name) => ({
+    name,
+    focus() {
+      docMock.activeElement = this;
+    },
+  });
+  const docMock = {
+    baseURI: `${appScope}index.html`,
+    body: { name: 'body' },
+    activeElement: null,
+  };
+  let workerHandler = null;
+  const worker = {
+    postMessage(message, transfer) {
+      workerHandler(message, transfer[0]);
+    },
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      serviceWorker: {
+        controller: worker,
+        getRegistrations: async () => [{ scope: appScope, active: worker }],
+        getRegistration: async () => null,
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', { value: docMock, configurable: true, writable: true });
+
+  try {
+    const makeDialog = () => ({ isConnected: true, hasAttribute: () => false });
+    const dialog = makeDialog();
+    const status = makeFocusTarget('status');
+    const trigger = makeFocusTarget('trigger');
+    const readyTarget = makeFocusTarget('readyTarget');
+    const diagnosticsButton = { hidden: true };
+
+    let requestCounter = 0;
+    const requestedGroups = [];
+    const stepStates = [];
+    const progressEvents = [];
+    let completedState = null;
+    let startedCount = 0;
+    const focusTargetStates = [];
+
+    docMock.activeElement = trigger;
+    workerHandler = (message, port) => {
+      requestedGroups.push(message.groups);
+      port.postMessage({ type: 'skunk:optional-resources-progress', completed: 1, total: 1 });
+      port.postMessage({ type: 'skunk:optional-resources-status', state: 'ready' });
+    };
+    const twoStepSuccess = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [
+        { groups: ['pdf'], onStep: (state) => stepStates.push(`pdf:${state}`) },
+        { groups: ['pdf-font'], onStep: (state) => stepStates.push(`font:${state}`) },
+      ],
+      onStart: () => { startedCount++; },
+      onProgress: (data) => progressEvents.push(data),
+      onComplete: (state) => { completedState = state; },
+      focusTarget: (state) => {
+        focusTargetStates.push(state);
+        return state === 'error' ? trigger : readyTarget;
+      },
+    });
+    assert.equal(twoStepSuccess, 'ready');
+    assert.equal(startedCount, 1);
+    assert.deepEqual(requestedGroups, [['pdf'], ['pdf-font']]);
+    assert.deepEqual(stepStates, ['pdf:ready', 'font:ready']);
+    assert.equal(progressEvents.length, 2);
+    assert.equal(completedState, 'ready');
+    assert.deepEqual(focusTargetStates, ['ready']);
+    assert.equal(diagnosticsButton.hidden, true);
+    assert.equal(docMock.activeElement, readyTarget);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    completedState = null;
+    startedCount = 0;
+    docMock.activeElement = trigger;
+    const skippedWhilePreparing = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => true,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [{ groups: ['pdf'], onStep: (state) => stepStates.push(state) }],
+      onStart: () => { startedCount++; },
+      onComplete: (state) => { completedState = state; },
+      focusTarget: () => readyTarget,
+    });
+    assert.equal(skippedWhilePreparing, null);
+    assert.equal(startedCount, 0);
+    assert.deepEqual(requestedGroups, []);
+    assert.deepEqual(stepStates, []);
+    assert.equal(completedState, null);
+    assert.equal(docMock.activeElement, trigger);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    completedState = null;
+    diagnosticsButton.hidden = true;
+    docMock.activeElement = trigger;
+    workerHandler = (message, port) => {
+      requestedGroups.push(message.groups);
+      port.postMessage({ type: 'skunk:optional-resources-status', state: 'unavailable' });
+    };
+    const unavailableResult = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [
+        { groups: ['pdf'], onStep: (state) => stepStates.push(state) },
+        { groups: ['pdf-font'], onStep: (state) => stepStates.push(`font:${state}`) },
+      ],
+      onComplete: (state) => { completedState = state; },
+      focusTarget: (state) => (state === 'error' ? trigger : readyTarget),
+    });
+    assert.equal(unavailableResult, 'unavailable');
+    assert.deepEqual(requestedGroups, [['pdf']]);
+    assert.deepEqual(stepStates, ['unavailable']);
+    assert.equal(completedState, 'unavailable');
+    assert.equal(diagnosticsButton.hidden, true);
+    assert.equal(docMock.activeElement, readyTarget);
+
+    requestedGroups.length = 0;
+    stepStates.length = 0;
+    progressEvents.length = 0;
+    completedState = null;
+    diagnosticsButton.hidden = true;
+    docMock.activeElement = trigger;
+    workerHandler = (message, port) => {
+      requestedGroups.push(message.groups);
+      if (message.groups[0] === 'pdf') {
+        port.postMessage({ type: 'skunk:optional-resources-progress', completed: 1, total: 2 });
+        port.postMessage({ type: 'skunk:optional-resources-status', state: 'error' });
+      }
+    };
+    const failedResult = await prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [
+        { groups: ['pdf'], onStep: (state) => stepStates.push(state) },
+        { groups: ['pdf-font'], onStep: (state) => stepStates.push(`font:${state}`) },
+      ],
+      onProgress: (data) => progressEvents.push(data),
+      onComplete: (state) => { completedState = state; },
+      focusTarget: (state) => (state === 'error' ? trigger : readyTarget),
+    });
+    assert.equal(failedResult, 'error');
+    assert.deepEqual(requestedGroups, [['pdf']]);
+    assert.deepEqual(stepStates, ['error']);
+    assert.equal(progressEvents.length, 1);
+    assert.equal(completedState, 'error');
+    assert.equal(diagnosticsButton.hidden, false);
+    assert.equal(docMock.activeElement, trigger);
+
+    diagnosticsButton.hidden = true;
+    completedState = null;
+    docMock.activeElement = trigger;
+    let pendingPort = null;
+    workerHandler = (_message, port) => {
+      pendingPort = port;
+    };
+    const stalePromise = prepareDialogOptionalResources({
+      dialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [{ groups: ['ocr-kor'] }],
+      onComplete: (state) => { completedState = state; },
+      focusTarget: () => readyTarget,
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    requestCounter++;
+    pendingPort.postMessage({ type: 'skunk:optional-resources-status', state: 'ready' });
+    assert.equal(await stalePromise, null);
+    assert.equal(completedState, null);
+    assert.equal(docMock.activeElement, status);
+
+    completedState = null;
+    docMock.activeElement = trigger;
+    const detachedDialog = makeDialog();
+    workerHandler = (_message, port) => {
+      pendingPort = port;
+    };
+    const detachedPromise = prepareDialogOptionalResources({
+      dialog: detachedDialog,
+      status,
+      trigger,
+      diagnosticsButton,
+      isPreparing: () => false,
+      nextRequest: () => ++requestCounter,
+      isCurrentRequest: (req) => req === requestCounter,
+      steps: [{ groups: ['ocr-kor'] }],
+      onComplete: (state) => { completedState = state; },
+      focusTarget: () => readyTarget,
+    });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    detachedDialog.isConnected = false;
+    pendingPort.postMessage({ type: 'skunk:optional-resources-status', state: 'error' });
+    assert.equal(await detachedPromise, null);
+    assert.equal(completedState, null);
+    assert.equal(diagnosticsButton.hidden, true);
+    assert.equal(docMock.activeElement, status);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else delete globalThis.document;
+  }
 });

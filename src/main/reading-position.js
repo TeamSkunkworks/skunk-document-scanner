@@ -1,6 +1,6 @@
 const READING_PAGE_PREFIX = 'skunk.reading-page:';
 
-export function readingPageStorageKey(docId) {
+function readingPageStorageKey(docId) {
   return `${READING_PAGE_PREFIX}${docId}`;
 }
 

@@ -162,8 +162,9 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
             break;
           }
         }
-        const checkSymbol = needsSymbol ? await ensureSymbolSupport() : () => false;
-        const runs = segmentLine(line, supportsPrimary, checkSymbol);
+        const runs = needsSymbol
+          ? segmentLine(line, supportsPrimary, await ensureSymbolSupport())
+          : [{ type: 'primary', text: line }];
         let lineHasSupported = false;
         for (const run of runs) {
           if (run.type === 'primary' || run.type === 'symbol') {
@@ -199,23 +200,27 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
             box,
           });
           let lineWidth = 0;
-          for (const run of runs) {
-            if (run.type === 'primary') lineWidth += font.widthOfTextAtSize(run.text, 1);
-            else if (run.type === 'symbol') lineWidth += symbolFont.widthOfTextAtSize(run.text, 1);
-            else lineWidth += [...run.text].length * 0.6;
+          const runWidths = new Array(runs.length);
+          for (let runIndex = 0; runIndex < runs.length; runIndex++) {
+            const run = runs[runIndex];
+            const unitWidth = run.type === 'primary'
+              ? font.widthOfTextAtSize(run.text, 1)
+              : run.type === 'symbol'
+                ? symbolFont.widthOfTextAtSize(run.text, 1)
+                : [...run.text].length * 0.6;
+            runWidths[runIndex] = unitWidth;
+            lineWidth += unitWidth;
           }
           const size = Math.max(0.1, Math.min(boxHeight, lineWidth > 0 ? boxWidth / lineWidth : boxHeight));
           let cursorX = x;
-          for (const run of runs) {
+          for (let runIndex = 0; runIndex < runs.length; runIndex++) {
+            const run = runs[runIndex];
             if (run.type === 'primary') {
               page.drawText(run.text, { x: cursorX, y, size, font });
-              cursorX += font.widthOfTextAtSize(run.text, size);
             } else if (run.type === 'symbol') {
               page.drawText(run.text, { x: cursorX, y, size, font: symbolFont });
-              cursorX += symbolFont.widthOfTextAtSize(run.text, size);
-            } else {
-              cursorX += [...run.text].length * size * 0.6;
             }
+            cursorX += runWidths[runIndex] * size;
             if ((run.type === 'primary' || run.type === 'symbol') && hasNonSpaceCharacter(run.text)) {
               hasSearchableText = true;
             }
