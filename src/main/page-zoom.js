@@ -149,6 +149,7 @@ export function createPageZoomController({ app, getCurrentPage }) {
     zoomOut: () => setPageZoom(nextZoom(pageZoom.scale, -1)),
     zoomFit: () => setPageZoom(1),
     panStep: pagePanStep,
+    getZoomScale: () => pageZoom.scale,
     resetPinch: () => pagePinch.reset(),
   };
 }

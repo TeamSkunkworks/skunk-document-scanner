@@ -8,6 +8,7 @@ import { openScanner } from './scanner.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -430,6 +431,45 @@ function focusPageRow() {
   row.focus({ preventScroll: true });
   ensurePageRowVisible(row);
   return document.activeElement === row;
+}
+
+function showPage(nextPageId, navigationAction) {
+  const activeAction = document.activeElement?.dataset?.action;
+  readingPositionPersistSuppressed = false;
+  pageId = nextPageId;
+  const oldList = app.querySelector('.page-list');
+  const oldTop = oldList?.scrollTop ?? 0;
+  const oldLeft = oldList?.scrollLeft ?? 0;
+  render();
+  const nextList = app.querySelector('.page-list');
+  if (nextList) {
+    nextList.scrollTop = oldTop;
+    nextList.scrollLeft = oldLeft;
+  }
+  ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
+  const action = navigationAction ?? activeAction;
+  if (action === 'page') {
+    focusPageRow();
+    return;
+  }
+  if (action === 'prev-page' || action === 'next-page') {
+    const otherAction = action === 'prev-page' ? 'next-page' : 'prev-page';
+    const preferred = app.querySelector(`[data-action="${action}"]`);
+    const other = app.querySelector(`[data-action="${otherAction}"]`);
+    const target = preferred && !preferred.disabled ? preferred : other && !other.disabled ? other : app.querySelector('[data-page-viewport]');
+    target?.focus?.({ preventScroll: true });
+    return;
+  }
+  if (document.activeElement && document.activeElement !== document.body) return;
+  app.querySelector('[data-page-viewport]')?.focus?.({ preventScroll: true });
+}
+
+function showAdjacentPage(offset, navigationAction) {
+  const { doc, page } = current();
+  const targetId = adjacentPageId(doc?.pages ?? [], page?.id, offset);
+  if (!targetId) return false;
+  showPage(targetId, navigationAction);
+  return true;
 }
 
 function render(focusTarget) {
@@ -1106,6 +1146,8 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
+      case 'prev-page': showAdjacentPage(-1, action); break;
+      case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': scan(doc, false); break;
       case 'import': scan(doc, true); break;
       case 'help': help(); break;
@@ -1355,6 +1397,15 @@ app.addEventListener('change', (event) => {
     sort = event.target.value;
     refreshResults();
   }
+});
+document.addEventListener('keydown', (event) => {
+  if (!summaries || libraryClosed || reordering) return;
+  const { doc, page } = current();
+  if (!doc || !page) return;
+  const offset = pageNavigationOffsetForKeyEvent(event, { dialogOpen: hasOpenDialog(), zoomScale: pageZoom.getZoomScale() });
+  if (!offset) return;
+  if (!showAdjacentPage(offset)) return;
+  event.preventDefault();
 });
 new MutationObserver(() => {
   if (libraryClosed && !versionChangeScreenShown) {

@@ -162,6 +162,9 @@ const pageTool = (name, label, action, disabled = false) => `<button type="butto
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
+  const pageCounter = count > 1
+    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp"${index === 0 ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${index + 1} / ${count}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown"${index === count - 1 ? ' disabled' : ''}>${icon('right')}</button></div>`
+    : `<span class="page-counter">${index + 1} / ${count}</span>`;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
@@ -172,8 +175,8 @@ export function documentView(doc, selected, imageURL) {
     </header>
     <div class="document-layout">
       <section class="page-view" aria-label="선택한 페이지">
-        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지" draggable="false"><span class="page-counter">${index + 1} / ${count}</span></div>
-          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
+        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지" draggable="false">${pageCounter}</div>
+          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.${count > 1 ? ' 100% 배율에서 PageUp이나 [ 키로 이전 페이지로, PageDown이나 ] 키로 다음 페이지로 이동할 수 있어요.' : ''}</p>
           <div class="page-toolbar">
             <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${selected.ocr?.text ? '<span class="ocr-chip">텍스트 있음</span>' : ''}</div>
             <div class="zoom-tools" role="group" aria-label="페이지 확대">
