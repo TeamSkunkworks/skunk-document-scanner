@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from '../src/main/page-navigation.js';
-import { documentView } from '../src/views.js';
+import { documentPageState, documentView } from '../src/views.js';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 
@@ -43,6 +43,18 @@ test('페이지 탐색 키는 대화상자, 입력 요소, 조합 중 입력, �
   assert.equal(pageNavigationOffsetForKeyEvent({ key: 'PageDown', target: { closest: () => null, isContentEditable: true } }), undefined);
   assert.equal(pageNavigationOffsetForKeyEvent(undefined), undefined);
   assert.equal(pageNavigationOffsetForKeyEvent(null, { dialogOpen: true }), undefined);
+});
+
+test('문서 페이지 상태는 이전 다음 버튼 비활성화와 다중 페이지 여부를 함께 계산한다', () => {
+  assert.equal(documentPageState(0, 3, { ocr: null }).prevPageDisabled, true);
+  assert.equal(documentPageState(0, 3, { ocr: null }).nextPageDisabled, false);
+  assert.equal(documentPageState(1, 3, { ocr: null }).prevPageDisabled, false);
+  assert.equal(documentPageState(1, 3, { ocr: null }).nextPageDisabled, false);
+  assert.equal(documentPageState(2, 3, { ocr: null }).prevPageDisabled, false);
+  assert.equal(documentPageState(2, 3, { ocr: null }).nextPageDisabled, true);
+  assert.equal(documentPageState(0, 1, { ocr: null }).hasMultiplePages, false);
+  assert.equal(documentPageState(0, 1, { ocr: null }).prevPageDisabled, true);
+  assert.equal(documentPageState(0, 1, { ocr: null }).nextPageDisabled, true);
 });
 
 test('문서 보기는 두 장 이상에서만 이전 다음 버튼을 켜고 끄며 보여준다', () => {
@@ -204,8 +216,18 @@ test('이전 다음 버튼과 키보드로 페이지를 넘기고 읽기 위치�
   assert.equal(await prevButton(page).isDisabled(), true);
   assert.equal(await nextButton(page).isDisabled(), false);
 
+  await page.evaluate(() => {
+    window.__navList = document.querySelector('.page-list');
+    window.__navImg = document.querySelector('.page-preview img');
+  });
   await nextButton(page).click();
   await assertCurrentPage(page, '2 / 6', 'nav-2');
+  assert.deepEqual(await page.evaluate(() => ({
+    sameList: document.querySelector('.page-list') === window.__navList,
+    sameImg: document.querySelector('.page-preview img') === window.__navImg,
+    prevDisabled: document.querySelector('[data-action="prev-page"]').disabled,
+    nextDisabled: document.querySelector('[data-action="next-page"]').disabled,
+  })), { sameList: true, sameImg: true, prevDisabled: false, nextDisabled: false });
   await page.waitForFunction(() => location.hash.includes('page=nav-2'));
   assert.equal(await storedPageId(page), 'nav-2');
 
@@ -227,6 +249,7 @@ test('이전 다음 버튼과 키보드로 페이지를 넘기고 읽기 위치�
   await assertCurrentPage(page, '6 / 6', 'nav-6');
   assert.equal(await nextButton(page).isDisabled(), true);
   assert.equal(await prevButton(page).isDisabled(), false);
+  assert.equal((await focusedState(page)).action, 'prev-page');
   const lastInside = await currentRowInsideList(page);
   assert.equal(lastInside.topInside, true);
   assert.equal(lastInside.bottomInside, true);
@@ -268,6 +291,8 @@ test('이전 다음 버튼과 키보드로 페이지를 넘기고 읽기 위치�
 
   await page.locator('[data-action="page"]').nth(1).click();
   await assertCurrentPage(page, '2 / 6', 'nav-2');
+  assert.equal(await prevButton(page).isDisabled(), false);
+  assert.equal(await nextButton(page).isDisabled(), false);
   assert.deepEqual(await focusedState(page), { hasViewport: false, action: 'page', current: 'true' });
   await page.keyboard.press('PageDown');
   await assertCurrentPage(page, '3 / 6', 'nav-3');

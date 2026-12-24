@@ -281,7 +281,7 @@ test('thumbnail backfill pauses for documents and dialogs and resumes afterward'
   });
   await page.reload();
   await page.locator('.document-card[data-doc-id="pause-test"]').click();
-  await page.waitForSelector('.page-row[data-id="p1"]');
+  await page.locator('.page-row[data-id="p1"]').waitFor();
   await page.evaluate(() => {
     for (const task of window.idleTasks.filter((item) => item.timeout === 2000)) task.callback();
     window.idleTasks = window.idleTasks.filter((item) => item.timeout !== 2000);
@@ -357,7 +357,7 @@ test('opening a legacy document persists page thumbnails without bumping revisio
 
   await page.reload();
   await page.locator('.document-card[data-doc-id="legacy-e2e"]').click();
-  await page.waitForSelector('.page-row[data-id="lp1"]');
+  await page.locator('.page-row[data-id="lp1"]').waitFor();
 
   let persisted = null;
   for (let attempt = 0; attempt < 40; attempt += 1) {

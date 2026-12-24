@@ -1,21 +1,46 @@
-import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from '../zoom.js';
+import { handoffFocusOnDisable } from '../ui.js';
+import { createViewportZoomController, defaultPanStep, formatZoom, maxZoom } from '../zoom.js';
 
 export function createPageZoomController({ app, getCurrentPage }) {
-  let pageZoom = { scale: 1, x: 0, y: 0 };
   let pageZoomPageId;
-  let pagePanDrag = null;
-  const pagePanStep = 56;
-  const pagePinch = createPinchController({
-    getState: () => pageZoom,
-    getCenter: () => {
-      const rect = app.querySelector('[data-page-viewport]')?.getBoundingClientRect();
-      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
-    },
-    apply: ({ scale, x, y }) => {
-      pageZoom.scale = scale;
-      pageZoom.x = x;
-      pageZoom.y = y;
-      applyPageZoom();
+  const controller = createViewportZoomController({
+    getViewport: () => app.querySelector('[data-page-viewport]'),
+    getContent: (viewport) => viewport?.querySelector('img'),
+    onApply: ({ state, viewport }) => {
+      const level = app.querySelector('[data-zoom-level]');
+      if (level) level.textContent = formatZoom(state.scale);
+      const panTools = app.querySelector('[data-pan-tools]');
+      const zoomInButton = app.querySelector('[data-action="zoom-in"]');
+      const zoomOutButton = app.querySelector('[data-action="zoom-out"]');
+      const states = [
+        ['zoom-out', state.scale > 1],
+        ['zoom-fit', state.scale > 1],
+        ['zoom-in', state.scale < maxZoom],
+        ['pan-up', state.scale > 1],
+        ['pan-down', state.scale > 1],
+        ['pan-left', state.scale > 1],
+        ['pan-right', state.scale > 1],
+      ];
+      if (panTools && state.scale > 1) panTools.hidden = false;
+      for (const [action, enabled] of states) {
+        if (!enabled) continue;
+        const button = app.querySelector(`[data-action="${action}"]`);
+        if (button) button.disabled = false;
+      }
+      if (panTools && state.scale <= 1) {
+        handoffFocusOnDisable(panTools, () => (zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport));
+        panTools.hidden = true;
+      }
+      for (const [action, enabled] of states) {
+        if (enabled) continue;
+        const button = app.querySelector(`[data-action="${action}"]`);
+        if (!button) continue;
+        const fallback = action === 'zoom-in'
+          ? () => (zoomOutButton && !zoomOutButton.disabled ? zoomOutButton : viewport)
+          : () => (zoomInButton && !zoomInButton.disabled ? zoomInButton : viewport);
+        handoffFocusOnDisable(button, fallback);
+        button.disabled = true;
+      }
     },
   });
 
@@ -25,117 +50,34 @@ export function createPageZoomController({ app, getCurrentPage }) {
     if (!viewport || !image) return;
     const page = getCurrentPage();
     if (pageZoomPageId !== page?.id) {
-      pageZoom = { scale: 1, x: 0, y: 0 };
+      controller.reset({ apply: false });
       pageZoomPageId = page?.id;
     }
-    pageZoom.scale = clampZoom(pageZoom.scale);
-    if (pageZoom.scale <= 1) {
-      pageZoom.scale = 1;
-      pageZoom.x = 0;
-      pageZoom.y = 0;
-    } else if (image.offsetWidth && image.offsetHeight) {
-      const style = getComputedStyle(viewport);
-      const pan = clampedPan(pageZoom, {
-        contentWidth: image.offsetWidth,
-        contentHeight: image.offsetHeight,
-        viewportWidth: viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-        viewportHeight: viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
-        scale: pageZoom.scale,
-      });
-      pageZoom.x = pan.x;
-      pageZoom.y = pan.y;
-    }
-    image.style.transform = pageZoom.scale === 1 ? '' : `translate(${pageZoom.x}px, ${pageZoom.y}px) scale(${pageZoom.scale})`;
-    viewport.classList.toggle('zoomed', pageZoom.scale > 1);
-    const level = app.querySelector('[data-zoom-level]');
-    if (level) level.textContent = formatZoom(pageZoom.scale);
-    const states = [
-      ['zoom-out', pageZoom.scale > 1],
-      ['zoom-fit', pageZoom.scale > 1],
-      ['zoom-in', pageZoom.scale < maxZoom],
-      ['pan-up', pageZoom.scale > 1],
-      ['pan-down', pageZoom.scale > 1],
-      ['pan-left', pageZoom.scale > 1],
-      ['pan-right', pageZoom.scale > 1],
-    ];
-    for (const [action, enabled] of states) {
-      const button = app.querySelector(`[data-action="${action}"]`);
-      if (button) button.disabled = !enabled;
-    }
-  }
-
-  function setPageZoom(scale) {
-    pageZoom.scale = clampZoom(scale);
-    applyPageZoom();
-  }
-
-  function panPageZoom(dx, dy) {
-    if (pageZoom.scale <= 1) return;
-    pageZoom.x += dx;
-    pageZoom.y += dy;
-    applyPageZoom();
-  }
-
-  function endPagePan(event) {
-    pagePinch.up(event);
-    if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
-    pagePanDrag.viewport.classList.remove('dragging');
-    pagePanDrag = null;
+    controller.apply();
   }
 
   app.addEventListener('keydown', (event) => {
     const viewport = event.target.closest?.('[data-page-viewport]');
-    if (!viewport || event.target !== viewport) return;
-    const directions = { ArrowUp: [0, -pagePanStep], ArrowDown: [0, pagePanStep], ArrowLeft: [-pagePanStep, 0], ArrowRight: [pagePanStep, 0] };
-    const direction = directions[event.key];
-    if (direction) {
-      event.preventDefault();
-      panPageZoom(direction[0], direction[1]);
-    } else if (event.key === '+' || event.key === '=') {
-      event.preventDefault();
-      setPageZoom(nextZoom(pageZoom.scale, 1));
-    } else if (event.key === '-' || event.key === '_') {
-      event.preventDefault();
-      setPageZoom(nextZoom(pageZoom.scale, -1));
-    } else if (event.key === '0') {
-      event.preventDefault();
-      setPageZoom(1);
-    }
+    if (viewport) controller.handleKeyDown(event, viewport);
   });
 
   app.addEventListener('wheel', (event) => {
-    if (!event.target.closest?.('[data-page-viewport]') || !(event.ctrlKey || event.metaKey)) return;
-    event.preventDefault();
-    const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
-    setPageZoom(pageZoom.scale * Math.exp(-deltaY * 0.0015));
+    const viewport = event.target.closest?.('[data-page-viewport]');
+    if (viewport) controller.handleWheel(event, viewport);
   }, { passive: false });
 
   app.addEventListener('pointerdown', (event) => {
     const viewport = event.target.closest?.('[data-page-viewport]');
-    if (!viewport || event.target.closest('button')) return;
-    if (pagePinch.down(event)) {
-      if (pagePanDrag) {
-        pagePanDrag.viewport.classList.remove('dragging');
-        pagePanDrag = null;
-      }
-      return;
-    }
-    if (pagePinch.active() || pageZoom.scale <= 1 || event.button !== 0) return;
-    pagePanDrag = { pointerId: event.pointerId, viewport, startX: event.clientX, startY: event.clientY, originX: pageZoom.x, originY: pageZoom.y };
-    viewport.setPointerCapture?.(event.pointerId);
-    viewport.classList.add('dragging');
+    if (viewport) controller.handlePointerDown(event, viewport);
   });
 
-  app.addEventListener('pointermove', (event) => {
-    if (pagePinch.move(event)) return;
-    if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
-    pageZoom.x = pagePanDrag.originX + event.clientX - pagePanDrag.startX;
-    pageZoom.y = pagePanDrag.originY + event.clientY - pagePanDrag.startY;
-    applyPageZoom();
+  app.addEventListener('pointermove', controller.handlePointerMove);
+  app.addEventListener('pointerup', controller.handlePointerUp);
+  app.addEventListener('pointercancel', controller.handlePointerUp);
+  app.addEventListener('lostpointercapture', (event) => {
+    const viewport = event.target.closest?.('[data-page-viewport]');
+    if (viewport) controller.handleLostPointerCapture(event, viewport);
   });
-
-  app.addEventListener('pointerup', endPagePan);
-  app.addEventListener('pointercancel', endPagePan);
 
   window.addEventListener('resize', () => {
     if (app.querySelector('[data-page-viewport]')) applyPageZoom();
@@ -143,13 +85,12 @@ export function createPageZoomController({ app, getCurrentPage }) {
 
   return {
     applyPageZoom,
-    setPageZoom,
-    panPageZoom,
-    zoomIn: () => setPageZoom(nextZoom(pageZoom.scale, 1)),
-    zoomOut: () => setPageZoom(nextZoom(pageZoom.scale, -1)),
-    zoomFit: () => setPageZoom(1),
-    panStep: pagePanStep,
-    getZoomScale: () => pageZoom.scale,
-    resetPinch: () => pagePinch.reset(),
+    panPageZoom: (dx, dy) => controller.panBy(dx, dy),
+    zoomIn: () => controller.stepZoom(1),
+    zoomOut: () => controller.stepZoom(-1),
+    zoomFit: () => controller.reset(),
+    panStep: defaultPanStep,
+    getZoomScale: () => controller.getState().scale,
+    resetPinch: () => controller.resetGestures(),
   };
 }

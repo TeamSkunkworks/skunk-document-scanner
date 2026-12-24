@@ -1,39 +1,45 @@
 import { SEARCH_EXCERPT_LIMIT, pageThumbnail, summaryThumbnail } from './store.js';
-import { escape, icon } from './ui.js';
+import { contextualLabel, escape, icon } from './ui.js';
 import { storageStatusCopy } from './storage.js';
 
 const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
 const date = (value) => day.format(new Date(value));
-const brand = `<button type="button" class="brand" data-action="home" aria-label="스컹크 스캔 보관함">
-  <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small>SKUNK SCAN</small></span></button>`;
+const brand = `<button type="button" class="brand" data-action="home" aria-label="${escape(contextualLabel('스컹크 스캔', '보관함', ' '))}">
+  <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small aria-hidden="true">SKUNK SCAN</small></span></button>`;
 const originNote = '앱은 스캔과 OCR을 올리지 않습니다. 데이터는 이 브라우저 출처에 있으며 같은 출처와 격리되지 않습니다. 신뢰하는 HTTPS 전용 주소가 안전하고, 브라우저 데이터 삭제는 막지 않습니다.';
 const footerNote = '스캔과 OCR은 올리지 않습니다. 저장은 이 브라우저 출처이며 전용 금고가 아닙니다. 신뢰하는 HTTPS 전용 주소가 안전합니다.';
 const local = `<span class="local-badge">${icon('lock')}<span data-local>이 브라우저에 저장</span></span>`;
 
-export function storagePanel(status, messageText = '') {
+export function storagePanel(status, messageText = '', options = {}) {
   const copy = storageStatusCopy(status);
+  const open = copy.needsAttention || options.open === true;
   return `<section class="storage-panel${copy.warning ? ' warning' : ''}" aria-labelledby="storage-heading" data-storage-panel>
-    <div class="storage-panel-copy">${icon(copy.warning ? 'info' : 'shield')}<div>
-      <h2 id="storage-heading">브라우저 저장 상태</h2>
-      <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
-      <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
-      <p role="status" aria-live="polite"><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
-      ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
-      <p>${escape(copy.exportGuidance)}</p>
-    </div></div>
-    <div class="storage-panel-actions">
-      ${copy.swUpdateWaiting ? '<button type="button" class="button primary" data-action="apply-sw-update">새 버전 적용하기</button>' : ''}
-      ${copy.canRetrySw ? '<button type="button" class="button secondary" data-action="retry-sw">오프라인 설치 다시 시도</button>' : ''}
-      ${copy.canRetrySwUpdate ? '<button type="button" class="button secondary" data-action="retry-sw-update">업데이트 다시 시도</button>' : ''}
-      ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
-      <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
-      <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>
+    <div class="storage-bar">
+      <details class="storage-disclosure" data-storage-details${open ? ' open' : ''}>
+        <summary class="storage-summary" id="storage-summary">${icon(copy.warning ? 'info' : 'shield')}<h2 id="storage-heading">브라우저 저장 상태</h2><span class="storage-summary-line">${escape(copy.summaryLine)}</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+        <div class="storage-panel-copy">
+          <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
+          <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
+          <p><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
+          ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
+          <p>${escape(copy.exportGuidance)}</p>
+        </div>
+      </details>
+      <div class="storage-panel-actions">
+        ${copy.swUpdateWaiting ? '<button type="button" class="button primary" data-action="apply-sw-update">새 버전 적용하기</button>' : ''}
+        ${copy.canRetrySw ? '<button type="button" class="button secondary" data-action="retry-sw">오프라인 설치 다시 시도</button>' : ''}
+        ${copy.canRetrySwUpdate ? '<button type="button" class="button secondary" data-action="retry-sw-update">업데이트 다시 시도</button>' : ''}
+        ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
+        <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
+        <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>
+      </div>
     </div>
   </section>`;
 }
 
 export function frame(content, atHome) {
-  return `<aside class="desktop-rail">
+  return `<a class="skip-link" href="#workspace">본문으로 건너뛰기</a>
+  <aside class="desktop-rail" aria-label="보관함 도구">
     ${brand}
     <div class="rail-section"><p>작업 공간</p>
       <nav aria-label="작업 공간"><button type="button" data-action="home" class="rail-button${atHome ? ' active' : ''}"${atHome ? ' aria-current="page"' : ''}>${icon('library')}내 보관함</button>
@@ -44,7 +50,7 @@ export function frame(content, atHome) {
       <button type="button" data-action="help" class="rail-button">${icon('info')}사용 방법</button></div>
   </aside>
   <header class="mobile-header">${brand}${local}</header>
-  <main class="workspace" id="workspace">${content}</main>
+  <main class="workspace" id="workspace" tabindex="-1">${content}</main>
   <nav class="mobile-nav" aria-label="빠른 스캔">
     <button type="button" data-action="home"${atHome ? ' aria-current="page"' : ''}>${icon('library')}보관함</button>
     <button type="button" data-action="scan" class="mobile-scan" aria-label="카메라 스캔">${icon('scan')}<span>스캔</span></button>
@@ -83,23 +89,7 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
 </svg>`;
 
 export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true) {
-  return `<header class="workspace-header">
-      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
-      ${local}
-    </header>
-    ${storagePanel(storageStatus, storageMessage)}
-    <section class="storage-panel" aria-labelledby="backup-heading">
-      <div class="storage-panel-copy">${icon('shield')}<div>
-        <h2 id="backup-heading">백업과 복원</h2>
-        <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
-        <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
-      </div></div>
-      <div class="storage-panel-actions">
-        <button type="button" class="button primary" data-action="backup-library"${hasDocuments ? '' : ' disabled'}>${icon('download')}전체 백업 만들기</button>
-        <button type="button" class="button secondary" data-action="restore-backup">${icon('upload')}백업 복원하기</button>
-      </div>
-    </section>
-    <section class="hero" aria-label="스캔 시작">
+  const hero = `<section class="hero${hasDocuments ? ' hero-compact' : ''}" aria-label="스캔 시작">
       ${heroArt}
       <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
         <h2>종이 위의 기록,<br>한 장씩 선명하게.</h2>
@@ -109,7 +99,30 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
           <button type="button" class="button secondary" data-action="import">${icon('upload')}사진 가져오기</button>
         </div>
       </div>
+    </section>`;
+  return `<header class="workspace-header">
+      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1 tabindex="-1" data-library-title>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
+      ${local}
+    </header>
+    <div class="library-manage">
+    ${storagePanel(storageStatus, storageMessage)}
+    <section class="storage-panel" aria-labelledby="backup-heading">
+      <div class="storage-bar">
+        <details class="storage-disclosure" data-backup-details>
+          <summary class="storage-summary" id="backup-summary">${icon('shield')}<h2 id="backup-heading">백업과 복원</h2><span class="storage-summary-line">편집 전 원본 사진을 담은 백업</span><span class="storage-summary-toggle" aria-hidden="true">${icon('chevron')}</span></summary>
+          <div class="storage-panel-copy">
+            <p>편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서를 담은 백업 파일을 만들면 새 브라우저에서도 문서를 다시 편집할 수 있어요.</p>
+            <p><strong>주의</strong> 백업 파일에는 편집 전 원본 사진이 포함돼요. 믿을 수 있는 곳에만 보관하세요.</p>
+          </div>
+        </details>
+        <div class="storage-panel-actions">
+          <button type="button" class="button primary" data-action="backup-library"${hasDocuments ? '' : ' disabled'}>${icon('download')}전체 백업 만들기</button>
+          <button type="button" class="button secondary" data-action="restore-backup">${icon('upload')}백업 복원하기</button>
+        </div>
+      </div>
     </section>
+    </div>
+    ${hasDocuments ? '' : hero}
     <section class="library-section" aria-labelledby="library-heading">
       <div class="library-tools"><div class="section-title"><h2 id="library-heading">스캔 문서</h2><span id="doc-count" class="count" aria-live="polite"></span></div>
         <div class="library-filters"><label class="search-field">${icon('search')}<input type="search" id="document-search" value="${escape(query)}" placeholder="제목 또는 텍스트 검색" aria-label="제목 또는 텍스트 검색"></label>
@@ -117,23 +130,49 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
       </div>
       <div id="library-results"></div>
     </section>
+    ${hasDocuments ? hero : ''}
     <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
+}
+
+function eagerExtraHitsCount(allHits) {
+  const descriptor = Object.getOwnPropertyDescriptor(allHits, 'extraHits');
+  return descriptor && !descriptor.get && Array.isArray(descriptor.value) ? descriptor.value.length : 0;
+}
+
+function resolvedExtraHits(allHits) {
+  if (allHits.length > SEARCH_EXCERPT_LIMIT) return allHits.slice(SEARCH_EXCERPT_LIMIT);
+  const candidate = allHits.extraHits;
+  return Array.isArray(candidate) ? candidate : [];
+}
+
+export function searchHitsKey(doc, expandedIds = new Set()) {
+  const hits = Array.isArray(doc.matches) ? doc.matches : [];
+  const expanded = expandedIds?.has?.(doc.id) ?? false;
+  if (!expanded) {
+    return JSON.stringify([false, hits, hits.omittedCount ?? 0, eagerExtraHitsCount(hits)]);
+  }
+  return JSON.stringify([true, hits, resolvedExtraHits(hits), hits.omittedCount ?? 0]);
 }
 
 export function searchHitsMarkup(doc, expandedIds = new Set()) {
   const allHits = Array.isArray(doc.matches) ? doc.matches : [];
   const initialHits = allHits.slice(0, SEARCH_EXCERPT_LIMIT);
-  const extraHits = allHits.length > SEARCH_EXCERPT_LIMIT
-    ? allHits.slice(SEARCH_EXCERPT_LIMIT)
-    : (Array.isArray(allHits.extraHits) ? allHits.extraHits : []);
-  const omitted = Math.max(0, allHits.omittedCount ?? 0, extraHits.length);
   const expanded = expandedIds?.has?.(doc.id) ?? false;
+  const inlineExtraCount = Math.max(0, allHits.length - SEARCH_EXCERPT_LIMIT);
+  const extraHits = expanded ? resolvedExtraHits(allHits) : null;
+  const omitted = Math.max(
+    0,
+    allHits.omittedCount ?? 0,
+    expanded ? extraHits.length : Math.max(inlineExtraCount, eagerExtraHitsCount(allHits)),
+  );
   const shownHits = expanded ? [...initialHits, ...extraHits] : initialHits;
   if (!shownHits.length) return '';
-  const toggleLabel = expanded
-    ? `${doc.title} 나머지 ${omitted}페이지 검색 결과 접기`
-    : `${doc.title} 나머지 ${omitted}페이지 검색 결과 더 보기`;
-  return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`}</button></li>` : ''}</ul>`;
+  const toggleText = expanded ? `접기 (${omitted}페이지)` : `외 ${omitted}페이지`;
+  const toggleLabel = contextualLabel(
+    toggleText,
+    expanded ? `${doc.title} 검색 결과` : `${doc.title} 검색 결과 더 보기`,
+  );
+  return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${toggleText}</button></li>` : ''}</ul>`;
 }
 
 export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
@@ -157,14 +196,52 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set()) {
   }).join('')}</div>`;
 }
 
-const pageTool = (name, label, action, disabled = false) => `<button type="button" class="button secondary" data-action="${action}"${disabled ? ' disabled' : ''}>${icon(name)}${label}</button>`;
+const pageTool = (name, label, action) => `<button type="button" class="button secondary" data-action="${action}">${icon(name)}${label}</button>`;
+
+export function documentPageState(index, count, page) {
+  const number = index + 1;
+  return {
+    previewAlt: `스캔 문서 ${number}페이지`,
+    counterText: `${number} / ${count}`,
+    hasOcrText: Boolean(page?.ocr?.text),
+    ocrChipText: '텍스트 있음',
+    moveBeforeDisabled: index === 0,
+    moveAfterDisabled: index === count - 1,
+    moveHintText: `현재 ${number}페이지`,
+    hasMultiplePages: count > 1,
+    prevPageDisabled: index === 0 || count <= 1,
+    nextPageDisabled: index === count - 1 || count <= 1,
+  };
+}
+
+export function pageOcrChipMarkup(pageState) {
+  return pageState.hasOcrText ? `<span class="ocr-chip">${pageState.ocrChipText}</span>` : '';
+}
+
+export function syncPageOcrChip(container, pageState) {
+  if (!container) return;
+  const existing = container.querySelector('.ocr-chip');
+  if (pageState.hasOcrText) {
+    if (existing) {
+      existing.textContent = pageState.ocrChipText;
+    } else {
+      const chip = (container.ownerDocument ?? document).createElement('span');
+      chip.className = 'ocr-chip';
+      chip.textContent = pageState.ocrChipText;
+      container.append(chip);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
 
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
-  const pageCounter = count > 1
-    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp"${index === 0 ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${index + 1} / ${count}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown"${index === count - 1 ? ' disabled' : ''}>${icon('right')}</button></div>`
-    : `<span class="page-counter">${index + 1} / ${count}</span>`;
+  const pageState = selected ? documentPageState(index, count, selected) : null;
+  const pageCounter = pageState?.hasMultiplePages
+    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp"${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
+    : `<span class="page-counter">${pageState?.counterText ?? `${index + 1} / ${count}`}</span>`;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
@@ -175,29 +252,31 @@ export function documentView(doc, selected, imageURL) {
     </header>
     <div class="document-layout">
       <section class="page-view" aria-label="선택한 페이지">
-        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지" draggable="false">${pageCounter}</div>
-          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.${count > 1 ? ' 100% 배율에서 PageUp이나 [ 키로 이전 페이지로, PageDown이나 ] 키로 다음 페이지로 이동할 수 있어요.' : ''}</p>
+        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="${pageState.previewAlt}" draggable="false">${pageCounter}</div>
+          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.${pageState.hasMultiplePages ? ' 100% 배율에서 PageUp이나 [ 키로 이전 페이지로, PageDown이나 ] 키로 다음 페이지로 이동할 수 있어요.' : ''}</p>
           <div class="page-toolbar">
-            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${selected.ocr?.text ? '<span class="ocr-chip">텍스트 있음</span>' : ''}</div>
+            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${pageOcrChipMarkup(pageState)}</div>
             <div class="zoom-tools" role="group" aria-label="페이지 확대">
               <button type="button" class="icon-button" data-action="zoom-out" aria-label="축소" disabled>${icon('zoom-out')}</button>
               <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
               <button type="button" class="icon-button" data-action="zoom-in" aria-label="확대">${icon('zoom-in')}</button>
               <button type="button" class="button secondary zoom-fit-button" data-action="zoom-fit" disabled>${icon('fit')}화면 맞춤</button>
             </div>
-            <div class="zoom-tools" role="group" aria-label="확대한 페이지 이동">
+            <div class="zoom-tools" role="group" aria-label="확대한 페이지 이동" data-pan-tools hidden>
               <button type="button" class="icon-button" data-action="pan-up" aria-label="위로 이동" disabled>${icon('up')}</button>
               <button type="button" class="icon-button" data-action="pan-down" aria-label="아래로 이동" disabled>${icon('down')}</button>
               <button type="button" class="icon-button" data-action="pan-left" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>
               <button type="button" class="icon-button" data-action="pan-right" aria-label="오른쪽으로 이동" disabled>${icon('right')}</button>
             </div>
-            <div><button type="button" class="icon-button" aria-label="페이지를 앞으로 이동" data-action="move-before"${index === 0 ? ' disabled' : ''}>${icon('up')}</button>
-              <button type="button" class="icon-button" aria-label="페이지를 뒤로 이동" data-action="move-after"${index === count - 1 ? ' disabled' : ''}>${icon('down')}</button>
+            <div><span class="page-order-tools" role="group" aria-label="페이지 순서 이동"><button type="button" class="button secondary page-order-button" data-action="move-before" aria-label="페이지를 앞으로 이동" title="페이지를 앞으로 이동"${pageState.moveBeforeDisabled ? ' disabled' : ''}>${icon('page-before')}<span>앞으로</span></button>
+              <button type="button" class="button secondary page-order-button" data-action="move-after" aria-label="페이지를 뒤로 이동" title="페이지를 뒤로 이동"${pageState.moveAfterDisabled ? ' disabled' : ''}>${icon('page-after')}<span>뒤로</span></button></span>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
           </div>
-          ${count > 1 ? `<form class="page-toolbar" data-page-move novalidate>
-            <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required></label>
+          ${count > 1 ? `<form class="page-toolbar page-move-form" data-page-move novalidate>
+            <div><label class="search-field"><span>이동할 페이지 번호</span><input name="position" type="number" inputmode="numeric" min="1" max="${count}" step="1" required aria-describedby="page-move-hint"></label>
               <button type="submit" class="button secondary">이동</button></div>
+            <p id="page-move-hint" class="field-hint">${pageState.moveHintText}</p>
+            <p id="page-move-error" class="field-error" data-page-move-error role="alert"></p>
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
       <aside class="page-stack" aria-label="페이지 목록">

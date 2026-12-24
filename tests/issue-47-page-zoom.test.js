@@ -120,7 +120,7 @@ async function countCanvasColors(page, selector) {
 function rectOf(page, selector) {
   return page.locator(selector).evaluate((el) => {
     const rect = el.getBoundingClientRect();
-    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    return { x: rect.x, y: rect.y, pageY: rect.y + window.scrollY, width: rect.width, height: rect.height };
   });
 }
 
@@ -158,7 +158,7 @@ test('selected page can be zoomed, panned by drag buttons and keyboard, and rese
   const zoomIn = page.getByRole('button', { name: '확대', exact: true });
   const zoomOut = page.getByRole('button', { name: '축소', exact: true });
   const zoomFit = page.getByRole('button', { name: /화면 맞춤/ });
-  const panUp = page.getByRole('button', { name: '위로 이동', exact: true });
+  const panUp = page.locator('[data-action="pan-up"]');
   assert.equal(await level.textContent(), '100%');
   assert.equal(await zoomOut.isDisabled(), true);
   assert.equal(await zoomFit.isDisabled(), true);
@@ -183,7 +183,7 @@ test('selected page can be zoomed, panned by drag buttons and keyboard, and rese
 
   await page.getByRole('button', { name: '아래로 이동', exact: true }).click();
   const afterPanButton = await rectOf(page, '.page-preview img');
-  assert.ok(Math.abs(afterPanButton.y - (afterDrag.y + 56)) < 6);
+  assert.ok(Math.abs(afterPanButton.pageY - (afterDrag.pageY + 56)) < 6);
 
   await page.locator('[data-page-viewport]').focus();
   await page.keyboard.press('ArrowLeft');
@@ -247,8 +247,8 @@ test('editor crop zoom keeps handle ratios and saved corner coordinates unchange
 
   await dialog.getByRole('button', { name: '오른쪽 아래', exact: true }).click();
   for (let i = 0; i < 20; i++) {
-    await dialog.getByRole('button', { name: '선택한 모서리 왼쪽으로 이동' }).click();
-    await dialog.getByRole('button', { name: '선택한 모서리 위로 이동' }).click();
+    await dialog.getByRole('button', { name: '왼쪽, 선택한 모서리 이동' }).click();
+    await dialog.getByRole('button', { name: '위, 선택한 모서리 이동' }).click();
   }
   assert.match(await dialog.locator('[data-editor-status]').textContent(), /오른쪽 아래 모서리 위치 가로 60%, 세로 60%/);
   assert.equal(await level.textContent(), '200%');

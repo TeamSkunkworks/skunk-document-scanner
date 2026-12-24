@@ -1,6 +1,7 @@
-export const zoomLevels = [1, 1.5, 2, 2.5, 3, 4];
+const zoomLevels = [1, 1.5, 2, 2.5, 3, 4];
 export const minZoom = zoomLevels[0];
 export const maxZoom = zoomLevels[zoomLevels.length - 1];
+export const defaultPanStep = 56;
 
 export function clampZoom(value) {
   if (!Number.isFinite(value)) return minZoom;
@@ -113,5 +114,231 @@ export function createPinchController({ getState, getCenter, apply }) {
     up,
     reset,
     active: () => pointers.size >= 2,
+    pointerCount: () => pointers.size,
+  };
+}
+
+export function createViewportZoomController({
+  getViewport,
+  getContent,
+  panStep = defaultPanStep,
+  canInteract = () => true,
+  canPinch = (event) => !event.target?.closest?.('button'),
+  canPan = (event) => !event.target?.closest?.('button'),
+  shouldClamp = () => true,
+  onPinchStart,
+  onPinchEnd,
+  onApply,
+}) {
+  let state = { scale: minZoom, x: 0, y: 0 };
+  let panDrag = null;
+  let pinchSession = false;
+
+  const pinch = createPinchController({
+    getState: () => state,
+    getCenter: () => {
+      const rect = getViewport?.()?.getBoundingClientRect?.();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
+    apply: ({ scale, x, y }) => {
+      state.scale = scale;
+      state.x = x;
+      state.y = y;
+      apply();
+    },
+  });
+
+  function clearDrag() {
+    if (panDrag) {
+      panDrag.viewport.classList.remove('dragging');
+      panDrag = null;
+    } else {
+      getViewport?.()?.classList.remove('dragging');
+    }
+  }
+
+  function apply() {
+    const viewport = getViewport?.();
+    const content = getContent?.(viewport);
+    if (!viewport || !content) return;
+    state.scale = clampZoom(state.scale);
+    if (state.scale <= minZoom) {
+      state.scale = minZoom;
+      state.x = 0;
+      state.y = 0;
+    } else if (shouldClamp() && content.offsetWidth && content.offsetHeight && viewport.clientWidth && viewport.clientHeight) {
+      const style = globalThis.getComputedStyle?.(viewport);
+      const pan = clampedPan(state, {
+        contentWidth: content.offsetWidth,
+        contentHeight: content.offsetHeight,
+        viewportWidth: viewport.clientWidth - (parseFloat(style?.paddingLeft) || 0) - (parseFloat(style?.paddingRight) || 0),
+        viewportHeight: viewport.clientHeight - (parseFloat(style?.paddingTop) || 0) - (parseFloat(style?.paddingBottom) || 0),
+        scale: state.scale,
+      });
+      state.x = pan.x;
+      state.y = pan.y;
+    }
+    content.style.transform = state.scale === minZoom ? '' : `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
+    viewport.classList.toggle('zoomed', state.scale > minZoom);
+    onApply?.({ state: { ...state }, viewport, content });
+  }
+
+  function setScale(scale) {
+    state.scale = clampZoom(scale);
+    apply();
+  }
+
+  function stepZoom(direction) {
+    setScale(nextZoom(state.scale, direction));
+  }
+
+  function panBy(dx, dy) {
+    if (state.scale <= minZoom) return;
+    state.x += dx;
+    state.y += dy;
+    apply();
+  }
+
+  function resetGestures() {
+    pinchSession = false;
+    pinch.reset();
+    clearDrag();
+  }
+
+  function reset({ apply: shouldApply = true } = {}) {
+    state = { scale: minZoom, x: 0, y: 0 };
+    resetGestures();
+    if (shouldApply) apply();
+  }
+
+  function handleKeyDown(event, viewport = getViewport?.()) {
+    if (!viewport || event.target !== viewport || !canInteract(event)) return false;
+    const directions = {
+      ArrowUp: [0, -panStep],
+      ArrowDown: [0, panStep],
+      ArrowLeft: [-panStep, 0],
+      ArrowRight: [panStep, 0],
+    };
+    const direction = directions[event.key];
+    if (direction) {
+      event.preventDefault();
+      panBy(direction[0], direction[1]);
+      return true;
+    }
+    if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      stepZoom(1);
+      return true;
+    }
+    if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      stepZoom(-1);
+      return true;
+    }
+    if (event.key === '0') {
+      event.preventDefault();
+      reset();
+      return true;
+    }
+    return false;
+  }
+
+  function handleWheel(event, viewport = getViewport?.()) {
+    if (!viewport || !(event.ctrlKey || event.metaKey) || !canInteract(event)) return false;
+    event.preventDefault();
+    const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, globalThis.window?.innerHeight || 400);
+    setScale(state.scale * Math.exp(-deltaY * 0.0015));
+    return true;
+  }
+
+  function handlePointerDown(event, viewport = getViewport?.()) {
+    if (!viewport || !canInteract(event)) return false;
+    if (canPinch(event) && pinch.down(event)) {
+      pinchSession = true;
+      clearDrag();
+      onPinchStart?.();
+      return true;
+    }
+    if (pinch.active() || state.scale <= minZoom || event.button !== 0 || !canPan(event)) return false;
+    panDrag = {
+      pointerId: event.pointerId,
+      viewport,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: state.x,
+      originY: state.y,
+    };
+    viewport.setPointerCapture?.(event.pointerId);
+    viewport.classList.add('dragging');
+    return true;
+  }
+
+  function handlePointerMove(event) {
+    if (pinch.move(event)) return true;
+    if (!panDrag || event.pointerId !== panDrag.pointerId) return false;
+    state.x = panDrag.originX + event.clientX - panDrag.startX;
+    state.y = panDrag.originY + event.clientY - panDrag.startY;
+    apply();
+    return true;
+  }
+
+  function handlePointerUp(event) {
+    pinch.up(event);
+    if (pinchSession && pinch.pointerCount() === 0) {
+      pinchSession = false;
+      onPinchEnd?.();
+    }
+    if (!panDrag || event.pointerId !== panDrag.pointerId) return false;
+    clearDrag();
+    return true;
+  }
+
+  function handleLostPointerCapture(event, viewport = getViewport?.()) {
+    if (!viewport || event.target !== viewport) return false;
+    return handlePointerUp(event);
+  }
+
+  function bind(viewport = getViewport?.()) {
+    if (!viewport) return () => {};
+    const onKeyDown = (event) => handleKeyDown(event, viewport);
+    const onWheel = (event) => handleWheel(event, viewport);
+    const onPointerDown = (event) => handlePointerDown(event, viewport);
+    const onLostPointerCapture = (event) => handleLostPointerCapture(event, viewport);
+    viewport.addEventListener('keydown', onKeyDown);
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    viewport.addEventListener('pointerdown', onPointerDown);
+    viewport.addEventListener('pointermove', handlePointerMove);
+    viewport.addEventListener('pointerup', handlePointerUp);
+    viewport.addEventListener('pointercancel', handlePointerUp);
+    viewport.addEventListener('lostpointercapture', onLostPointerCapture);
+    return () => {
+      viewport.removeEventListener('keydown', onKeyDown);
+      viewport.removeEventListener('wheel', onWheel);
+      viewport.removeEventListener('pointerdown', onPointerDown);
+      viewport.removeEventListener('pointermove', handlePointerMove);
+      viewport.removeEventListener('pointerup', handlePointerUp);
+      viewport.removeEventListener('pointercancel', handlePointerUp);
+      viewport.removeEventListener('lostpointercapture', onLostPointerCapture);
+    };
+  }
+
+  return {
+    getState: () => ({ ...state }),
+    apply,
+    setScale,
+    stepZoom,
+    panBy,
+    reset,
+    resetGestures,
+    pinchActive: () => pinch.active(),
+    pointerCount: () => pinch.pointerCount(),
+    panStep,
+    handleKeyDown,
+    handleWheel,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handleLostPointerCapture,
+    bind,
   };
 }

@@ -1,9 +1,10 @@
-import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, rebindSpreadErasures, renderPages } from './vision.js';
-import { message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, planForMode, showModeConfirm, syncModeUi, zoomPanStep } from './editor/markup.js';
+import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
+import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
+import { defaultPanStep } from './zoom.js';
 
 function canonicalValue(value) {
   if (Array.isArray(value)) return value.map(canonicalValue);
@@ -44,9 +45,24 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
-  if (settings.mode === 'book' && settings.erasures.length) {
+  const isBook = () => settings.mode === 'book';
+  let autoSplitCache;
+  const autoSplitKey = () => JSON.stringify({
+    corners: canonicalValue(settings.corners),
+    spreadTurns: quarterTurns(settings.spreadTurns),
+  });
+  const hasAutoSplit = () => autoSplitCache?.key === autoSplitKey();
+  const automaticSplit = () => {
+    const key = autoSplitKey();
+    if (autoSplitCache?.key !== key) {
+      autoSplitCache = { key, value: detectSpreadGutter(pixels, settings.corners, quarterTurns(settings.spreadTurns)) };
+    }
+    return autoSplitCache.value;
+  };
+  const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
+  if (isBook() && settings.erasures.length) {
     try {
-      settings.erasures = rebindSpreadErasures(pixels, settings);
+      settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
     } catch {
     }
   }
@@ -55,28 +71,54 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const hasChanges = () => canonicalSettingsKey(settings) !== initial;
   const book = settings.mode === 'book';
   const originalMode = settings.mode;
-  const isBook = () => settings.mode === 'book';
   const modeChanged = () => settings.mode !== originalMode;
-  let activeSide = side;
+  const initialSide = book ? normalizeSide(side) : 0;
+  let activeSide = initialSide;
   let tab = 'crop';
   let erase = false;
   let selectedCorner = 0;
   let eraserPos = { x: 0.5, y: 0.5 };
   let previewReady = false;
   let frame;
+  let autoSplitTimer = null;
+  const autoSplitDebounceMs = 150;
   let changed = false;
   let working = false;
   let confirmingDiscard = false;
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
-  let autoSplit;
   const bookKeys = ['split', 'spreadTurns', 'straighten'];
   let bookDraft;
   const renderCache = createRenderCache();
   let previewGeneration = 0;
 
-  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side }), () => {
+  function cancelPendingAutoSplit() {
+    if (autoSplitTimer == null) return;
+    clearTimeout(autoSplitTimer);
+    autoSplitTimer = null;
+  }
+
+  function syncAutoSplitInput() {
+    if (!dialog.open || !isBook() || settings.split != null) return;
+    try {
+      splitInput.valueAsNumber = automaticSplit() * 100;
+    } catch {
+    }
+  }
+
+  function scheduleAutoSplitRefresh() {
+    cancelPendingAutoSplit();
+    if (!isBook() || tab === 'result' || settings.split != null || hasAutoSplit()) return;
+    autoSplitTimer = setTimeout(() => {
+      autoSplitTimer = null;
+      if (!dialog.open || working || confirmingDiscard) return;
+      refresh();
+    }, autoSplitDebounceMs);
+  }
+
+  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
+    cancelPendingAutoSplit();
     cancelAnimationFrame(frame);
     pixels.close?.();
     if (changed) onSaved();
@@ -85,12 +127,16 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function warnBeforeUnload(event) {
     if (!dialog.open) return;
     event.preventDefault();
+    // WebKit still presents the prompt only when returnValue is set.
     event.returnValue = true;
   }
 
   const sourceSheet = dialog.querySelector('.source-sheet');
-  sourceSheet.prepend(imageCanvas(pixels, 900));
-  const polygon = sourceSheet.querySelector('polygon');
+  const sourceCanvas = imageCanvas(pixels, 900);
+  sourceCanvas.setAttribute('role', 'img');
+  sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
+  sourceSheet.prepend(sourceCanvas);
+  const polygons = [...sourceSheet.querySelectorAll('.crop-outline polygon')];
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
   const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
   const cropControls = dialog.querySelector('[data-crop-controls]');
@@ -100,6 +146,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const eraseTarget = dialog.querySelector('[data-erase-target]');
   const eraseXInput = dialog.querySelector('[data-erase-x]');
   const eraseYInput = dialog.querySelector('[data-erase-y]');
+  const eraseError = dialog.querySelector('[data-erase-error]');
   const applyEraseButton = dialog.querySelector('[data-apply-erase]');
   const editorStatus = dialog.querySelector('[data-editor-status]');
   const crop = dialog.querySelector('.crop-stage');
@@ -121,11 +168,18 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const modeConfirmText = dialog.querySelector('[data-mode-confirm-text]');
   const modeCancelButton = dialog.querySelector('[data-mode-cancel]');
   const modeApplyButton = dialog.querySelector('[data-mode-apply]');
-  const conflictPanel = dialog.querySelector('[data-conflict-panel]');
-  const conflictText = dialog.querySelector('[data-conflict-text]');
-  const conflictReapply = dialog.querySelector('[data-conflict-reapply]');
-  const conflictPreserve = dialog.querySelector('[data-conflict-preserve]');
-  const conflictCancel = dialog.querySelector('[data-conflict-cancel]');
+  const conflict = createConflictController(dialog, {
+    reload,
+    saveAsNew,
+    fallbackMessage: '보정을 저장하지 못했어요.',
+    onShow: () => {
+      saveButton.hidden = true;
+      warning.textContent = '';
+    },
+    onClear: (restoreSave = true) => {
+      if (restoreSave && modeConfirm.hidden) saveButton.hidden = false;
+    },
+  });
   const zoomLevel = dialog.querySelector('[data-zoom-level]');
   const zoomOutButton = dialog.querySelector('[data-zoom-out]');
   const zoomInButton = dialog.querySelector('[data-zoom-in]');
@@ -149,8 +203,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     onCropPinchStart: () => handleDragController?.cancelActiveDrag(),
   });
 
-  const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
-  const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
   const renderEditedPages = (maxSide, onlySide) => renderPages(pixels, effectiveSettings(), maxSide, { onlySide, cache: renderCache });
   let legacyChecked = false;
   function upgradeLegacyErasures() {
@@ -167,6 +219,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function syncMode() {
     syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
+    sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   }
 
   const INVALID_CORNERS_GUIDANCE = '먼저 테두리 네 모서리가 서로 교차하지 않게 맞춰 주세요. 테두리를 고친 뒤 다시 시도해 주세요.';
@@ -231,11 +284,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }
     const settingsSnapshot = structuredClone(settings);
     const activeSideSnapshot = activeSide;
-    const autoSplitSnapshot = autoSplit;
     try {
       upgradeLegacyErasures();
       settings.mode = nextMode;
-      autoSplit = undefined;
       if (nextMode === 'book') {
         if (bookDraft) {
           for (const key of bookKeys) {
@@ -253,7 +304,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           settings.spreadTurns ??= 0;
           settings.straighten ??= true;
         }
-        settings.erasures = rebindSpreadErasures(pixels, settings);
+        if (settings.erasures.length) {
+          settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
+        }
         straightenInput.checked = Boolean(settings.straighten);
       } else {
         for (const key of bookKeys) {
@@ -267,7 +320,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } catch (error) {
       restoreSettingsSnapshot(settingsSnapshot);
       activeSide = activeSideSnapshot;
-      autoSplit = autoSplitSnapshot;
       legacyChecked = false;
       showOperationFailure(error, '스캔 유형을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
       return;
@@ -284,7 +336,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function setDiscardPrompt(open) {
-    if (open) hideModeConfirm(modeConfirm, saveButton, false);
+    if (open) {
+      cancelPendingAutoSplit();
+      hideModeConfirm(modeConfirm, saveButton, false);
+    }
     if (open && !confirmingDiscard) {
       focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
         ? document.activeElement
@@ -323,13 +378,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function moveCorner(index, dx, dy, step) {
-    upgradeLegacyErasures();
     selectCorner(index, false);
-    const { x, y } = settings.corners[index];
-    settings.corners[index] = { x: fraction(x + dx * step), y: fraction(y + dy * step) };
-    autoSplit = undefined;
-    refresh();
-    const next = settings.corners[index];
+    const current = settings.corners[index];
+    const next = { x: fraction(current.x + dx * step), y: fraction(current.y + dy * step) };
+    if (next.x !== current.x || next.y !== current.y) {
+      upgradeLegacyErasures();
+      settings.corners[index] = next;
+      refresh({ deferAutoSplit: true });
+      scheduleAutoSplitRefresh();
+    }
     announce(`${cornerNames[index]} 모서리 위치 가로 ${Math.round(next.x * 100)}%, 세로 ${Math.round(next.y * 100)}%`);
   }
 
@@ -346,6 +403,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       eraseTarget,
       eraseXInput,
       eraseYInput,
+      eraseError,
       applyEraseButton,
       eraserPos,
       editable: erase && previewIsCurrent() && !working,
@@ -389,12 +447,13 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }
   }
 
-  function refresh() {
+  function refresh({ deferAutoSplit = false } = {}) {
+    if (!deferAutoSplit) cancelPendingAutoSplit();
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
-    drawOutline({ polygon, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
-    if (settings.erasures.length && !(isBook() && settings.split == null && autoSplit == null)) {
+    drawOutline({ polygons, handles, corners: settings.corners, selectedCorner, onSelectCorner: selectCorner });
+    if (isBook() && settings.erasures.length && (settings.split != null || hasAutoSplit())) {
       try {
         settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
       } catch {
@@ -411,12 +470,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     frame = requestAnimationFrame(() => {
       if (working || generation !== previewGeneration) return;
       try {
-        if (isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
+        const shouldSkipAutoSplit = deferAutoSplit && tab !== 'result' && settings.split == null && !hasAutoSplit();
+        if (isBook() && !shouldSkipAutoSplit) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
-          const previews = renderEditedPages(650, activeSide);
+          const previewSide = isBook() ? normalizeSide(activeSide) : 0;
+          const previews = renderEditedPages(650, previewSide);
+          const previewCanvas = previews[previewSide];
+          previewCanvas.setAttribute('role', 'img');
+          previewCanvas.setAttribute('aria-label', resultCanvasLabel({ book: isBook(), side: previewSide }));
           const oldCanvas = resultSheet.querySelector('canvas');
-          if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
-          else resultSheet.prepend(previews[activeSide]);
+          if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
+          else resultSheet.prepend(previewCanvas);
           previewReady = true;
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
@@ -431,6 +495,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function showTab(next) {
+    cancelPendingAutoSplit();
     zoomPan.resetPinches();
     handleDragController?.clearActiveDrag();
     tab = next;
@@ -442,13 +507,14 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     for (const button of dialog.querySelectorAll('[data-tab]')) button.setAttribute('aria-pressed', String(button.dataset.tab === next));
     zoomPan.updateZoomToolbar();
     refresh();
+    if (next === 'result') result.scrollIntoView({ block: 'start', inline: 'nearest' });
   }
 
   function setPoint(event, index) {
     upgradeLegacyErasures();
     settings.corners[index] = pointerToNormalized(event, sourceSheet.getBoundingClientRect());
-    autoSplit = undefined;
-    refresh();
+    cancelPendingAutoSplit();
+    refresh({ deferAutoSplit: true });
   }
 
   handleDragController = bindHandleEvents({
@@ -457,12 +523,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     selectCorner,
     setPoint,
     moveCorner,
+    onDragEnd: () => refresh(),
     isPinchActive: () => zoomPan.pinchActive('crop'),
-    snapshotPoint: (index) => ({ corner: { ...settings.corners[index] }, autoSplit }),
+    snapshotPoint: (index) => ({ ...settings.corners[index] }),
     restorePoint: (index, snapshot) => {
       if (!snapshot) return;
-      settings.corners[index] = snapshot.corner;
-      autoSplit = snapshot.autoSplit;
+      settings.corners[index] = snapshot;
       refresh();
     },
   });
@@ -499,7 +565,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     else if (button.hasAttribute('data-zoom-fit')) zoomPan.fitEditorZoom(tab);
     else if (button.dataset.pan) {
       const [dx, dy] = button.dataset.pan.split(',').map(Number);
-      zoomPan.panEditorZoom(tab, dx * zoomPanStep, dy * zoomPanStep);
+      zoomPan.panEditorZoom(tab, dx * defaultPanStep, dy * defaultPanStep);
     }
     else if (button.dataset.selectCorner != null) selectCorner(Number(button.dataset.selectCorner), true);
     else if (button.dataset.nudge) {
@@ -508,7 +574,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === eraseTarget || button.hasAttribute('data-apply-erase')) {
       if (!previewIsCurrent()) return;
       if (!eraseCoordsValid(eraseXInput, eraseYInput)) {
-        announce('지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
+        announce(eraseError.textContent || '지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
         return;
       }
       applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);
@@ -519,8 +585,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === resetButton) {
       if (!hasChanges()) return;
       restoreSettingsSnapshot(structuredClone(initialSettings));
-      activeSide = side;
-      autoSplit = undefined;
+      activeSide = initialSide;
       bookDraft = undefined;
       legacyChecked = false;
       syncControlsFromSettings();
@@ -532,18 +597,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         guideToFixCorners();
       } else {
         const settingsSnapshot = structuredClone(settings);
-        const autoSplitSnapshot = autoSplit;
         let applied = false;
         try {
           upgradeLegacyErasures();
           settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
           settings.split = null;
-          autoSplit = undefined;
-          settings.erasures = rebindSpreadErasures(pixels, settings);
+          if (settings.erasures.length) {
+            settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
+          }
           applied = true;
         } catch (error) {
           restoreSettingsSnapshot(settingsSnapshot);
-          autoSplit = autoSplitSnapshot;
           legacyChecked = false;
           showOperationFailure(error, '펼친 면 회전을 바꾸지 못했어요. 테두리를 확인한 뒤 다시 시도해 주세요.');
         }
@@ -557,7 +621,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       if (outline) {
         upgradeLegacyErasures();
         settings.corners = outline.corners;
-        autoSplit = undefined;
         showTab('crop');
       } else {
         if (confirmingDiscard) setDiscardPrompt(false);
@@ -566,7 +629,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button.hasAttribute('data-full')) {
       upgradeLegacyErasures();
       settings.corners = fullCorners();
-      autoSplit = undefined;
       showTab('crop');
     } else if (button.hasAttribute('data-auto-split')) {
       try {
@@ -611,8 +673,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     else if (target.hasAttribute('data-straighten')) {
       upgradeLegacyErasures();
       settings.straighten = target.checked;
-    } else if (target.hasAttribute('data-side')) activeSide = Number(target.value);
-    else return;
+    } else if (target.hasAttribute('data-side')) {
+      activeSide = isBook() ? normalizeSide(Number(target.value)) : 0;
+      announce(`${activeSide === 1 ? '오른쪽' : '왼쪽'} 페이지 미리보기로 전환했습니다.`);
+    } else return;
     showTab('result');
   });
   for (const input of [eraseXInput, eraseYInput]) {
@@ -646,31 +710,18 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       : fallback;
     focusBeforeDiscard = null;
     target?.focus();
+    scheduleAutoSplitRefresh();
   });
   discardChangesButton.addEventListener('click', () => {
     if (working) return;
     confirmingDiscard = false;
     dialog.close();
   });
-  let conflictError = null;
-  function showConflict(error) {
-    conflictError = error;
-    conflictText.textContent = message(error, '보정을 저장하지 못했어요.');
-    conflictPanel.hidden = false;
-    conflictReapply.hidden = error.code !== 'changed' || typeof reload !== 'function';
-    conflictPreserve.hidden = typeof saveAsNew !== 'function';
-    saveButton.hidden = true;
-    warning.textContent = '';
-    (conflictReapply.hidden ? conflictPreserve : conflictReapply).focus({ preventScroll: true });
-  }
-  function clearConflict(restoreSave = true) {
-    conflictError = null;
-    conflictPanel.hidden = true;
-    conflictText.textContent = '';
-    if (restoreSave && modeConfirm.hidden) saveButton.hidden = false;
-  }
-  async function attemptSave(saveFn) {
+  async function attemptSave(saveFn, existingFocus = null) {
     if (working) return;
+    cancelPendingAutoSplit();
+    const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+    const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
@@ -679,15 +730,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     discardChangesButton.disabled = true;
     modeCancelButton.disabled = true;
     modeApplyButton.disabled = true;
-    conflictReapply.disabled = true;
-    conflictPreserve.disabled = true;
+    conflict.reapplyButton.disabled = true;
+    conflict.preserveButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
       await saveFn(settings, (side) => renderEditedPages(2048, side)[side]);
       changed = true;
       dialog.close();
     } catch (error) {
-      if (isLibraryConflict(error) && (reload || saveAsNew)) showConflict(error);
+      if (isLibraryConflict(error) && (reload || saveAsNew)) conflict.show(error);
       else warning.textContent = message(error, '보정을 저장하지 못했어요.');
     } finally {
       working = false;
@@ -698,46 +749,61 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
       modeApplyButton.disabled = false;
-      conflictReapply.disabled = false;
-      conflictPreserve.disabled = false;
-      if (conflictPanel.hidden) saveButton.hidden = false;
+      conflict.reapplyButton.disabled = false;
+      conflict.preserveButton.disabled = false;
+      if (!conflict.isOpen()) saveButton.hidden = false;
+      finishFocus?.(conflict.isOpen()
+        ? conflict.primaryAction()
+        : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
+          ? active
+          : saveButton);
+      if (dialog.open) syncAutoSplitInput();
     }
   }
-  async function performSave() {
-    await attemptSave(save);
+  async function performSave(existingFocus = null) {
+    await attemptSave(save, existingFocus);
   }
-  conflictCancel.addEventListener('click', () => {
+  conflict.cancelButton.addEventListener('click', () => {
     if (working) return;
-    clearConflict();
+    conflict.clear();
     warning.textContent = '보정 내용은 그대로 남아 있어요.';
     saveButton.focus();
   });
-  conflictReapply.addEventListener('click', async () => {
-    if (working || !conflictError || typeof reload !== 'function') return;
+  conflict.reapplyButton.addEventListener('click', async () => {
+    if (working || !conflict.current() || typeof reload !== 'function') return;
+    cancelPendingAutoSplit();
+    const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
     warning.textContent = '최신 버전을 불러오는 중…';
+    let failed = false;
     try {
       await reload();
     } catch (error) {
-      if (isLibraryConflict(error)) showConflict(error);
+      failed = true;
+      if (isLibraryConflict(error)) conflict.show(error);
       warning.textContent = message(error, '최신 버전을 불러오지 못했어요.');
       return;
     } finally {
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
+      if (failed) {
+        finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : saveButton);
+        if (dialog.open) syncAutoSplitInput();
+      }
     }
-    clearConflict(false);
+    conflict.clear(false);
     syncMode();
-    await performSave();
-    if (!dialog.open && conflictPanel.hidden) saveButton.hidden = false;
+    await performSave(finishFocus);
+    if (!dialog.open && !conflict.isOpen()) saveButton.hidden = false;
   });
-  conflictPreserve.addEventListener('click', async () => {
-    if (working || !conflictError || typeof saveAsNew !== 'function') return;
-    clearConflict(false);
-    await attemptSave(saveAsNew);
+  conflict.preserveButton.addEventListener('click', async () => {
+    if (working || !conflict.current() || typeof saveAsNew !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
+    conflict.clear(false);
+    await attemptSave(saveAsNew, finishFocus);
   });
   saveButton.addEventListener('click', async () => {
     if (!hasChanges()) { dialog.close(); return; }
@@ -755,8 +821,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   });
   modeApplyButton.addEventListener('click', async () => {
     if (working) return;
-    hideModeConfirm(modeConfirm, saveButton, false);
     saveButton.hidden = false;
+    handoffFocusOnDisable(modeApplyButton, () => saveButton);
+    hideModeConfirm(modeConfirm, saveButton, false);
     await performSave();
   });
   syncMode();

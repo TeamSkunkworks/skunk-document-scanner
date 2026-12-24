@@ -1,6 +1,7 @@
 import { MAX_SOURCE_SIDE, MAX_PAGE_SIDE, MAX_PIXELS, clamp, luma, fit, makeCanvas } from './decode.js';
 import { ANALYSIS_SIDE, percentile } from './detect.js';
 import {
+  GUTTER_SIDE,
   cropGeometry,
   readSource,
   putSample,
@@ -10,6 +11,7 @@ import {
   rectify,
   grayRegion,
   inkAt,
+  gutterFromSpread,
   spreadGutter,
   invertMatrix,
 } from './geometry.js';
@@ -566,7 +568,10 @@ export function renderPages(source, settings, maxSide = 2048, option) {
   const [width, height] = spreadWarpSize(geometry, pageLimit, spreadTurns);
   const spread = spreadForRender(renderCache, source, geometry, sourceLimit, width, height, spreadTurns);
   const orientedWidth = spread.image.width;
-  const split = settings.split ?? spreadGutter(source, geometry, spreadTurns);
+  const targetGutterSide = Math.min(GUTTER_SIDE, Math.max(1, Math.round(Math.max(geometry.width, geometry.height))));
+  const split = settings.split ?? (Math.max(spread.image.width, spread.image.height) >= targetGutterSide
+    ? gutterFromSpread(spread.image)
+    : spreadGutter(source, geometry, spreadTurns));
   const seam = Math.round(split * orientedWidth);
   if (!Number.isFinite(split) || split <= 0 || split >= 1 || seam < 1 || seam >= orientedWidth ||
     Math.min(split, 1 - split) * spreadAxis(geometry, spreadTurns) < 8) {
