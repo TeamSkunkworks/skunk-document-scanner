@@ -9,13 +9,13 @@ export function prepareShareFile(blob, filename) {
   return new File([blob], filename, { type });
 }
 
-export function openConfirm({ title, description, confirm, onSaved }) {
+export function openConfirm({ title, description, confirm, onSaved, confirmLabel = '삭제' }) {
   let removed = false;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader(title)}
     <div class="action-body"><p class="confirmation">${escape(description)}</p><p class="inline-message" role="status" aria-busy="false"></p></div>
     <footer class="dialog-footer"><button type="button" class="button secondary" data-cancel>취소</button>
-      <button type="button" class="button danger" data-confirm>삭제</button></footer>`, () => { if (removed) onSaved(); });
+      <button type="button" class="button danger" data-confirm>${escape(confirmLabel)}</button></footer>`, () => { if (removed) onSaved(); });
   const remove = dialog.querySelector('[data-confirm]');
   const cancel = dialog.querySelector('[data-cancel]');
   cancel.addEventListener('click', () => dialog.close());
