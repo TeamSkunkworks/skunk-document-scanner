@@ -136,8 +136,6 @@ test('issue #308: mobile document view exposes help and diagnostics links cleanl
           headerItems: headerItems.map((el) => ({ className: el.className, box: toBox(el) })),
           nav: toBox(mobileNav),
           navButtons: navButtons.map((el) => ({ text: el.textContent.trim(), box: toBox(el) })),
-          scrollHeight: document.documentElement.scrollHeight,
-          innerHeight: window.innerHeight,
         };
       });
 
@@ -190,7 +188,7 @@ test('issue #308: mobile document view exposes help and diagnostics links cleanl
       await helpButton.scrollIntoViewIfNeeded();
       await helpButton.focus();
       await page.keyboard.press('Enter');
-      const helpDialog = page.getByRole('dialog');
+      const helpDialog = page.getByRole('dialog', { name: '설치 및 사용 방법' });
       await helpDialog.waitFor({ state: 'visible' });
       await helpDialog.getByRole('button', { name: '닫기' }).click();
       await helpDialog.waitFor({ state: 'hidden' });
