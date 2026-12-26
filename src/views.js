@@ -298,5 +298,6 @@ export function documentView(doc, selected, imageURL) {
         <div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>
           <button type="button" class="button quiet" data-action="import">${icon('images')}사진 추가</button></div>
       </aside>
-    </div>`;
+    </div>
+    <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button><button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button></div></footer>`;
 }
