@@ -32,6 +32,7 @@ test('library selection markup exposes labelled checkboxes only in selection mod
 
 test('library view renders the selection toggle and bulk action bar', () => {
   const idle = libraryView('', 'newest', undefined, '', true);
+  assert.doesNotMatch(idle, />undefined<\/svg>/);
   assert.match(idle, /data-action="toggle-selection" aria-pressed="false">문서 선택<\/button>/);
   assert.match(idle, /data-selection-bar[^>]* hidden>/);
   assert.match(idle, /data-selection-count[^>]*>0개 선택됨<\/p>/);
@@ -40,9 +41,11 @@ test('library view renders the selection toggle and bulk action bar', () => {
   assert.match(idle, /data-action="backup-selected"[^>]* disabled>.*선택 백업 만들기<\/button>/);
   assert.match(idle, /data-action="delete-selected"[^>]* disabled>.*선택 문서 삭제<\/button>/);
   const active = libraryView('', 'newest', undefined, '', true, { mode: true, selectedCount: 2 });
+  assert.doesNotMatch(active, />undefined<\/svg>/);
   assert.match(active, /data-action="toggle-selection" aria-pressed="true">문서 선택<\/button>/);
   assert.doesNotMatch(active, /data-selection-bar[^>]* hidden>/);
   assert.match(active, /data-selection-count[^>]*>2개 선택됨<\/p>/);
+  assert.match(active, /data-action="select-all-visible"[^>]*><svg[^>]*><path d="m5 12\.5 4\.5 4\.5L19 7\.5"\/><\/svg>전체 선택<\/button>/);
   assert.match(active, /data-action="backup-selected">.*선택 백업 만들기<\/button>/);
   assert.match(active, /data-action="delete-selected">.*선택 문서 삭제<\/button>/);
 });
@@ -100,7 +103,11 @@ async function openCard(page, title) {
 
 test('library selection supports keyboard selection, visible-only select all, selected backup, and restore', { timeout: 180_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const mainContext = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: true });
+  t.after(async () => {
+    await mainContext.close();
+  });
+  const page = await mainContext.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(10_000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -164,6 +171,34 @@ test('library selection supports keyboard selection, visible-only select all, se
 
   await alphaBox.check();
   await page.getByRole('checkbox', { name: 'beta300 선택' }).check();
+  assert.equal(await selectionCount.textContent(), '2개 선택됨');
+
+  let releaseBackupChunk;
+  const backupChunkHeld = new Promise((resolve) => {
+    releaseBackupChunk = resolve;
+  });
+  let backupChunkIntercepted;
+  const backupChunkRequested = new Promise((resolve) => {
+    backupChunkIntercepted = resolve;
+  });
+  const routePattern = '**/assets/backup*.js';
+  await page.route(routePattern, async (route) => {
+    backupChunkIntercepted();
+    await backupChunkHeld;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: '선택 백업 만들기' }).click();
+  await backupChunkRequested;
+  await alphaBox.uncheck();
+  assert.equal(await selectionCount.textContent(), '1개 선택됨');
+  releaseBackupChunk();
+  const staleCheckDialog = page.getByRole('dialog', { name: '선택 백업' });
+  await staleCheckDialog.waitFor();
+  assert.match(await staleCheckDialog.textContent(), /선택한 문서 1개를/);
+  await staleCheckDialog.getByRole('button', { name: '닫기' }).click();
+  await staleCheckDialog.waitFor({ state: 'hidden' });
+  await page.unroute(routePattern);
+  await alphaBox.check();
   assert.equal(await selectionCount.textContent(), '2개 선택됨');
 
   await page.getByRole('button', { name: '선택 백업 만들기' }).click();
@@ -325,7 +360,25 @@ test('bulk delete confirms the count, skips documents deleted in another tab, cl
   await toggle.click();
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(await page.locator('[data-select-doc]').count(), 0);
-  await openCard(page, 'delta400');
+  await toggle.click();
+  await page.getByRole('button', { name: '전체 선택' }).click();
+  assert.equal(await page.locator('[data-selection-count]').textContent(), '2개 선택됨');
+  await page.getByRole('button', { name: '선택 문서 삭제' }).click();
+  const finalDeleteDialog = page.getByRole('dialog', { name: '선택한 문서를 삭제할까요?' });
+  await finalDeleteDialog.getByRole('button', { name: '선택 문서 2개 삭제' }).click();
+  await page.getByText('2개 문서를 삭제했어요.', { exact: true }).waitFor();
+  await finalDeleteDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  assert.equal(await page.locator('.document-card').count(), 0);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(await toggle.isDisabled(), true);
+  assert.equal(await page.locator('[data-selection-bar]').isHidden(), true);
+  const heroBeforeLibrary = await page.evaluate(() => {
+    const hero = document.querySelector('.hero');
+    const library = document.querySelector('.library-section');
+    return Boolean(hero && library && (hero.compareDocumentPosition(library) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  assert.equal(heroBeforeLibrary, true);
   assert.deepEqual(errors, []);
   assert.deepEqual(secondErrors, []);
 });

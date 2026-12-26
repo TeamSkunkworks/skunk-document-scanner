@@ -897,11 +897,15 @@ function throwIfBackupAborted(signal) {
   if (signal.aborted) throw new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
 }
 
-async function loadBackupEntry(docId, signal) {
+async function loadBackupEntry(docId, signal, fallbackTitle = '') {
   throwIfBackupAborted(signal);
   const doc = await library.get(docId);
   throwIfBackupAborted(signal);
-  if (!doc) throw new Error('백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  if (!doc) {
+    throw new Error(fallbackTitle
+      ? `‘${fallbackTitle}’ 문서를 찾지 못해 백업을 만들 수 없어요. 목록을 새로 확인해 주세요.`
+      : '백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  }
   const sourceIds = [...new Set(doc.pages.map((page) => page.sourceId))];
   const loadedSources = await library.sources(sourceIds);
   throwIfBackupAborted(signal);
@@ -997,76 +1001,113 @@ async function openLibraryBackup(trigger) {
 }
 
 async function openSelectedBackup(trigger) {
-  const docIds = orderedSelectedDocuments(selectedDocIds, summaries.keys());
-  if (!docIds.length) return;
+  if (!selectionMode || !selectedDocIds.size) return;
   await runLazyWorkflow('backup-selected', () => activeDoc === null, async () => {
     const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
       import('./actions/backup.js'),
       import('./backup.js'),
     ]);
-    return () => openBackupDialog({
-      heading: '선택 백업',
-      description: `선택한 문서 ${docIds.length}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
-      async createBackup(onProgress, { signal }) {
-        async function* streamEntries() {
-          for (const docId of docIds) {
-            yield await loadBackupEntry(docId, signal);
+    return () => {
+      const docIds = selectionMode ? orderedSelectedDocuments(selectedDocIds, summaries.keys()) : [];
+      if (!docIds.length) {
+        if (selectionMode) toast('선택한 문서가 없어요.');
+        return;
+      }
+      const titles = new Map(docIds.map((docId) => [docId, summaries.get(docId)?.title ?? '']));
+      openBackupDialog({
+        heading: '선택 백업',
+        description: `선택한 문서 ${docIds.length}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
+        async createBackup(onProgress, { signal }) {
+          async function* streamEntries() {
+            for (const docId of docIds) {
+              yield await loadBackupEntry(docId, signal, titles.get(docId));
+            }
           }
-        }
-        return createBackupBlob(streamEntries(), {
-          filename: '스컹크 스캔 선택 백업.zip',
-          totalDocuments: docIds.length,
-          onProgress,
-          signal,
-        });
-      },
-    });
+          return createBackupBlob(streamEntries(), {
+            filename: '스컹크 스캔 선택 백업.zip',
+            totalDocuments: docIds.length,
+            onProgress,
+            signal,
+          });
+        },
+      });
+    };
   }, trigger);
+}
+
+function applyLibraryAfterBulkDelete() {
+  if (!summaries.size) render();
+  else refreshResults();
+}
+
+function clearDeletedDocumentState(docId) {
+  summaries.delete(docId);
+  selectedDocIds.delete(docId);
+  clearReadingPageId(readingStorage(), docId);
+  libraryCards.delete(docId);
+  dropLegacyOcrPages(docId);
 }
 
 async function deleteSelectedDocuments(docIds) {
   let deleted = 0;
   let alreadyDeleted = 0;
   let failed = 0;
-  for (const docId of docIds) {
-    let outcome;
-    try {
-      const doc = await library.get(docId);
-      if (!doc) {
-        outcome = 'already';
-      } else {
-        try {
-          await library.remove(doc);
-          outcome = 'deleted';
-        } catch (error) {
-          if (!isLibraryConflict(error)) throw error;
-          if (error.code === 'deleted') {
-            outcome = 'already';
-          } else {
-            const latest = await library.get(docId);
-            if (!latest) outcome = 'already';
-            else {
-              await library.remove(latest);
-              outcome = 'deleted';
+  let changed = false;
+  try {
+    for (const docId of docIds) {
+      let outcome;
+      try {
+        const doc = await library.get(docId);
+        if (!doc) {
+          outcome = 'already';
+        } else {
+          try {
+            await library.remove(doc);
+            outcome = 'deleted';
+          } catch (error) {
+            if (!isLibraryConflict(error)) throw error;
+            if (error.code === 'deleted') {
+              outcome = 'already';
+            } else {
+              const latest = await library.get(docId);
+              if (!latest) {
+                outcome = 'already';
+              } else {
+                try {
+                  await library.remove(latest);
+                  outcome = 'deleted';
+                } catch (retryError) {
+                  if (isLibraryConflict(retryError) && retryError.code === 'deleted') {
+                    outcome = 'already';
+                  } else {
+                    throw retryError;
+                  }
+                }
+              }
             }
           }
         }
+      } catch (error) {
+        if (isLibraryConflict(error)) {
+          failed += 1;
+          continue;
+        }
+        recordStorageWriteFailure('delete-selected', error);
+        throw error;
       }
-    } catch {
-      failed += 1;
-      continue;
+      if (outcome === 'deleted') deleted += 1;
+      else alreadyDeleted += 1;
+      changed = true;
+      clearDeletedDocumentState(docId);
     }
-    if (outcome === 'deleted') deleted += 1;
-    else alreadyDeleted += 1;
-    summaries.delete(docId);
-    selectedDocIds.delete(docId);
-    clearReadingPageId(readingStorage(), docId);
-    libraryCards.delete(docId);
-    dropLegacyOcrPages(docId);
+  } finally {
+    pruneSelection();
+    pruneLibraryUrls();
+    if (changed) applyLibraryAfterBulkDelete();
+    try {
+      await storageUI.refreshStatus();
+    } catch {}
   }
-  pruneSelection();
-  pruneLibraryUrls();
-  await storageUI.refreshStatus();
   return { deleted, alreadyDeleted, failed };
 }
 
@@ -1082,7 +1123,6 @@ function openSelectedDelete() {
       result = await deleteSelectedDocuments(docIds);
     },
     onSaved() {
-      refreshResults();
       const deleteButton = app.querySelector('[data-action="delete-selected"]');
       const toggleButton = app.querySelector('[data-action="toggle-selection"]');
       const focusTarget = (!deleteButton?.disabled && deleteButton)
