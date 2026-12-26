@@ -207,6 +207,7 @@ export function openExport(doc, currentPage = null) {
     </label>`).join('');
   let url;
   let file;
+  let activeExportController = null;
   const dialog = openDialog('action-dialog', `
     ${dialogHeader('내보내기', `${totalPages}장 · ${doc.title}`)}
     <div class="action-body">
@@ -268,7 +269,12 @@ export function openExport(doc, currentPage = null) {
       <div class="export-ready" hidden><p class="filename"></p><p class="confirmation" data-file-size></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
       <p class="share-status" role="status" aria-busy="false"></p>
-    </div>`, () => { if (url) URL.revokeObjectURL(url); });
+    </div>`, () => {
+    if (activeExportController && !activeExportController.signal.aborted) {
+      activeExportController.abort();
+    }
+    if (url) URL.revokeObjectURL(url);
+  });
   const ready = dialog.querySelector('.export-ready');
   const fileSize = ready.querySelector('[data-file-size]');
   const anchor = ready.querySelector('a');
@@ -292,7 +298,6 @@ export function openExport(doc, currentPage = null) {
   const pdfResourceStatus = dialog.querySelector('[data-pdf-resource-status]');
   const preparePdfButton = dialog.querySelector('[data-prepare-pdf]');
   const cancelExportButton = dialog.querySelector('[data-export-cancel]');
-  let activeExportController = null;
   const pdfEngineResourceStatus = dialog.querySelector('[data-pdf-engine-resource-status]');
   const preparePdfEngineButton = dialog.querySelector('[data-prepare-pdf-engine]');
   const pdfImageOnlyRow = dialog.querySelector('[data-pdf-image-only-row]');
