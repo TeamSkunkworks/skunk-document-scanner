@@ -67,6 +67,8 @@ test('문서 보기는 두 장 이상에서만 이전 다음 버튼을 켜고 �
   assert.match(first, /data-action="next-page"(?![^>]*disabled)/);
   assert.match(first, /aria-label="이전 페이지"/);
   assert.match(first, /aria-label="다음 페이지"/);
+  assert.match(first, /aria-keyshortcuts="PageUp \["/);
+  assert.match(first, /aria-keyshortcuts="PageDown \]"/);
   assert.match(first, /<span class="page-counter">1 \/ 3<\/span>/);
   const last = documentView(threeDoc, threePages[2], imageURL);
   assert.match(last, /data-action="prev-page"(?![^>]*disabled)/);
@@ -242,9 +244,11 @@ test('이전 다음 버튼과 키보드로 페이지를 넘기고 읽기 위치�
   await page.keyboard.press('PageDown');
   await assertCurrentPage(page, '4 / 6', 'nav-4');
   assert.equal((await focusedState(page)).hasViewport, true);
+  assert.equal(await page.locator('#live-polite').textContent(), '4 / 6');
 
   await page.keyboard.press(']');
   await assertCurrentPage(page, '5 / 6', 'nav-5');
+  assert.equal(await page.locator('#live-polite').textContent(), '5 / 6');
   await nextButton(page).click();
   await assertCurrentPage(page, '6 / 6', 'nav-6');
   assert.equal(await nextButton(page).isDisabled(), true);
@@ -254,11 +258,46 @@ test('이전 다음 버튼과 키보드로 페이지를 넘기고 읽기 위치�
   assert.equal(lastInside.topInside, true);
   assert.equal(lastInside.bottomInside, true);
 
+  await page.evaluate(() => {
+    window.__filler = document.createElement('div');
+    window.__filler.style.height = '1600px';
+    document.body.append(window.__filler);
+    window.scrollTo(0, 0);
+  });
   await page.locator('[data-page-viewport]').focus();
   await page.keyboard.press('PageDown');
   await assertCurrentPage(page, '6 / 6', 'nav-6');
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  await page.locator('[data-action="page"]').first().click();
+  await assertCurrentPage(page, '1 / 6', 'nav-1');
+  await page.evaluate(() => {
+    window.scrollTo(0, 400);
+  });
+  const scrollBeforeFirst = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => document.querySelector('[data-page-viewport]').focus({ preventScroll: true }));
+  await page.keyboard.press('PageUp');
+  await assertCurrentPage(page, '1 / 6', 'nav-1');
+  assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeFirst);
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    window.__filler?.remove();
+  });
+  await page.locator('[data-action="page"]').nth(5).click();
+  await assertCurrentPage(page, '6 / 6', 'nav-6');
+  await page.evaluate(() => document.querySelector('[data-page-viewport]').focus({ preventScroll: true }));
   await page.keyboard.press('[');
   await assertCurrentPage(page, '5 / 6', 'nav-5');
+  await page.keyboard.press('PageUp');
+  await assertCurrentPage(page, '4 / 6', 'nav-4');
+
+  await page.evaluate(() => {
+    document.activeElement?.blur?.();
+    document.querySelector('.page-counter')?.remove();
+  });
+  await page.keyboard.press('PageDown');
+  await assertCurrentPage(page, '5 / 6', 'nav-5');
+  assert.equal((await focusedState(page)).hasViewport, true);
+  assert.equal(await page.locator('#live-polite').textContent(), '5 / 6');
   await page.keyboard.press('PageUp');
   await assertCurrentPage(page, '4 / 6', 'nav-4');
 

@@ -524,6 +524,7 @@ function updateActivePageInPlace(doc, page, clickedRow, navigationAction) {
   } else if (!activeElement || activeElement === document.body) {
     viewport.focus({ preventScroll: true });
   }
+  if (document.activeElement === viewport) announce(pageState.counterText);
   ensurePageRowVisible(targetRow);
   return true;
 }
@@ -534,6 +535,7 @@ function showPage(nextPageId, navigationAction) {
   if (doc && nextPage && updateActivePageInPlace(doc, nextPage, null, navigationAction)) return;
   const activeElement = document.activeElement;
   const activeAction = navigationAction ?? activeElement?.dataset?.action;
+  const shouldFocusViewport = !activeElement || activeElement === document.body;
   readingPositionPersistSuppressed = false;
   pageId = nextPageId;
   const oldList = app.querySelector('.page-list');
@@ -550,16 +552,22 @@ function showPage(nextPageId, navigationAction) {
     return;
   }
   ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
+  const viewport = app.querySelector('[data-page-viewport]');
   if (activeAction === 'prev-page' || activeAction === 'next-page') {
     const otherAction = activeAction === 'prev-page' ? 'next-page' : 'prev-page';
     const preferred = app.querySelector(`[data-action="${activeAction}"]`);
     const other = app.querySelector(`[data-action="${otherAction}"]`);
-    const target = preferred && !preferred.disabled ? preferred : other && !other.disabled ? other : app.querySelector('[data-page-viewport]');
+    const target = preferred && !preferred.disabled ? preferred : other && !other.disabled ? other : viewport;
     target?.focus?.({ preventScroll: true });
+    if (viewport && document.activeElement === viewport && doc && nextPage) {
+      announce(documentPageState(doc.pages.indexOf(nextPage), doc.pages.length, nextPage).counterText);
+    }
     return;
   }
-  if (document.activeElement && document.activeElement !== document.body) return;
-  app.querySelector('[data-page-viewport]')?.focus?.({ preventScroll: true });
+  if (shouldFocusViewport) viewport?.focus?.({ preventScroll: true });
+  if (viewport && document.activeElement === viewport && doc && nextPage) {
+    announce(documentPageState(doc.pages.indexOf(nextPage), doc.pages.length, nextPage).counterText);
+  }
 }
 
 function showAdjacentPage(offset, navigationAction) {
@@ -1640,8 +1648,8 @@ document.addEventListener('keydown', (event) => {
   if (!doc || !page) return;
   const offset = pageNavigationOffsetForKeyEvent(event, { dialogOpen: hasOpenDialog(), zoomScale: pageZoom.getZoomScale() });
   if (!offset) return;
-  if (!showAdjacentPage(offset)) return;
-  event.preventDefault();
+  if (doc.pages.length > 1) event.preventDefault();
+  showAdjacentPage(offset);
 });
 new MutationObserver(() => {
   if (libraryClosed && !versionChangeScreenShown) {

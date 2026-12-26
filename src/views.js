@@ -240,7 +240,7 @@ export function documentView(doc, selected, imageURL) {
   const count = doc.pages.length;
   const pageState = selected ? documentPageState(index, count, selected) : null;
   const pageCounter = pageState?.hasMultiplePages
-    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp"${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
+    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
     : `<span class="page-counter">${pageState?.counterText ?? `${index + 1} / ${count}`}</span>`;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
