@@ -5,7 +5,7 @@ const recentFailures = [];
 let deploymentRevision = 'unknown';
 
 const offlineCodes = new Set(['connection', 'quota', 'integrity', 'unavailable', 'unknown']);
-const storageWriteSteps = new Set(['save', 'append', 'rename', 'update-texts', 'reorder', 'restore']);
+const storageWriteSteps = new Set(['save', 'append', 'rename', 'update-texts', 'reorder', 'restore', 'remove']);
 const backupCodes = new Set(['corrupt', 'unsupported-version', 'too-large', 'quota', 'connection', 'unknown']);
 const backupSteps = new Set(['create', 'restore']);
 const failureLabels = {
@@ -17,6 +17,7 @@ const failureLabels = {
   'storage/update-texts': '보관함 텍스트 저장',
   'storage/reorder': '보관함 페이지 순서 변경',
   'storage/restore': '보관함 복원',
+  'storage/remove': '보관함 문서 삭제',
   'offline/prepare': '오프라인 준비',
   'export/create-file': '내보내기 파일 만들기',
   'ocr/recognize': '문자 인식',
@@ -79,7 +80,7 @@ function isAbortError(error) {
   return error?.name === 'AbortError';
 }
 
-function classifyError(error) {
+export function classifyError(error) {
   let current = error;
   for (let depth = 0; current && depth < 4; depth += 1) {
     if (current.name === 'QuotaExceededError' || current.name === 'NS_ERROR_DOM_QUOTA_REACHED' || current.code === 22) return 'quota';
@@ -93,7 +94,7 @@ function classifyError(error) {
   return 'unknown';
 }
 
-function storageCode(error) {
+export function storageCode(error) {
   if (error?.name === 'SecurityError' || error?.name === 'NotAllowedError') return 'permission';
   if (error?.name === 'VersionError') return 'version';
   return classifyError(error);

@@ -1092,7 +1092,7 @@ async function deleteSelectedDocuments(docIds) {
           failed += 1;
           continue;
         }
-        recordStorageWriteFailure('delete-selected', error);
+        recordStorageWriteFailure('remove', error);
         throw error;
       }
       if (outcome === 'deleted') deleted += 1;
@@ -1631,10 +1631,20 @@ app.addEventListener('click', async (event) => {
           try {
             await library.remove(doc);
           } catch (error) {
-            if (!isLibraryConflict(error)) throw error;
+            if (!isLibraryConflict(error)) {
+              recordStorageWriteFailure('remove', error);
+              throw error;
+            }
             if (error.code !== 'deleted') {
               const latest = await library.get(doc.id);
-              if (latest) await library.remove(latest);
+              if (latest) {
+                try {
+                  await library.remove(latest);
+                } catch (retryError) {
+                  recordStorageWriteFailure('remove', retryError);
+                  throw retryError;
+                }
+              }
             }
           }
           summaries.delete(doc.id);
