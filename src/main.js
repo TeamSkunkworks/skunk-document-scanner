@@ -3,10 +3,11 @@ import { openConfirm, openRename } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
-import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
+import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
+import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -499,13 +500,14 @@ function focusPageRow() {
   return document.activeElement === row;
 }
 
-function updateActivePageInPlace(doc, page, clickedRow) {
+function updateActivePageInPlace(doc, page, clickedRow, navigationAction) {
   if (!doc || !page) return false;
   const viewport = app.querySelector('[data-page-viewport]');
   const image = viewport?.querySelector('img');
   const counter = viewport?.querySelector('.page-counter');
   const toolbar = app.querySelector('.page-toolbar');
-  const targetRow = clickedRow?.matches?.('.page-row[data-action="page"]') && clickedRow.dataset.id === page.id
+  const isPageRowClick = clickedRow?.matches?.('.page-row[data-action="page"]') && clickedRow.dataset.id === page.id;
+  const targetRow = isPageRowClick
     ? clickedRow
     : app.querySelector(`.page-row[data-action="page"][data-id="${CSS.escape(page.id)}"]`);
   if (!viewport || !image || !counter || !toolbar || !targetRow) return false;
@@ -513,6 +515,9 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   if (index < 0) return false;
   const count = doc.pages.length;
   const pageState = documentPageState(index, count, page);
+  const activeElement = document.activeElement;
+  const activeAction = activeElement?.dataset?.action;
+  const focusAction = navigationAction ?? (activeAction === 'prev-page' || activeAction === 'next-page' || activeAction === 'page' ? activeAction : undefined);
 
   readingPositionPersistSuppressed = false;
   pageId = page.id;
@@ -524,6 +529,17 @@ function updateActivePageInPlace(doc, page, clickedRow) {
   image.setAttribute('height', String(page.height));
   image.alt = pageState.previewAlt;
   counter.textContent = pageState.counterText;
+
+  const prevPageButton = viewport.querySelector('[data-action="prev-page"]');
+  const nextPageButton = viewport.querySelector('[data-action="next-page"]');
+  for (const [button, disabled] of [[prevPageButton, pageState.prevPageDisabled], [nextPageButton, pageState.nextPageDisabled]]) {
+    if (button && !disabled) button.disabled = false;
+  }
+  for (const [button, disabled, fallback] of [[prevPageButton, pageState.prevPageDisabled, nextPageButton], [nextPageButton, pageState.nextPageDisabled, prevPageButton]]) {
+    if (!button || !disabled) continue;
+    handoffFocusOnDisable(button, () => (fallback && !fallback.disabled ? fallback : viewport));
+    button.disabled = true;
+  }
 
   syncPageOcrChip(toolbar.querySelector('[data-action="ocr"]')?.parentElement, pageState);
 
@@ -550,8 +566,67 @@ function updateActivePageInPlace(doc, page, clickedRow) {
     if (activeRow !== targetRow) activeRow.removeAttribute('aria-current');
   }
   targetRow.setAttribute('aria-current', 'true');
-  targetRow.focus({ preventScroll: true });
+  if (isPageRowClick || focusAction === 'page') {
+    targetRow.focus({ preventScroll: true });
+  } else if (focusAction === 'prev-page' || focusAction === 'next-page') {
+    const preferred = focusAction === 'prev-page' ? prevPageButton : nextPageButton;
+    const other = focusAction === 'prev-page' ? nextPageButton : prevPageButton;
+    const target = preferred && !preferred.disabled ? preferred : other && !other.disabled ? other : viewport;
+    target?.focus?.({ preventScroll: true });
+  } else if (!activeElement || activeElement === document.body) {
+    viewport.focus({ preventScroll: true });
+  }
+  if (document.activeElement === viewport) announce(pageState.counterText);
   ensurePageRowVisible(targetRow);
+  return true;
+}
+
+function showPage(nextPageId, navigationAction) {
+  const { doc } = current();
+  const nextPage = doc?.pages.find((item) => item.id === nextPageId);
+  if (doc && nextPage && updateActivePageInPlace(doc, nextPage, null, navigationAction)) return;
+  const activeElement = document.activeElement;
+  const activeAction = navigationAction ?? activeElement?.dataset?.action;
+  const shouldFocusViewport = !activeElement || activeElement === document.body;
+  readingPositionPersistSuppressed = false;
+  pageId = nextPageId;
+  const oldList = app.querySelector('.page-list');
+  const oldTop = oldList?.scrollTop ?? 0;
+  const oldLeft = oldList?.scrollLeft ?? 0;
+  render();
+  const nextList = app.querySelector('.page-list');
+  if (nextList) {
+    nextList.scrollTop = oldTop;
+    nextList.scrollLeft = oldLeft;
+  }
+  if (activeAction === 'page') {
+    focusPageRow();
+    return;
+  }
+  ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
+  const viewport = app.querySelector('[data-page-viewport]');
+  if (activeAction === 'prev-page' || activeAction === 'next-page') {
+    const otherAction = activeAction === 'prev-page' ? 'next-page' : 'prev-page';
+    const preferred = app.querySelector(`[data-action="${activeAction}"]`);
+    const other = app.querySelector(`[data-action="${otherAction}"]`);
+    const target = preferred && !preferred.disabled ? preferred : other && !other.disabled ? other : viewport;
+    target?.focus?.({ preventScroll: true });
+    if (viewport && document.activeElement === viewport && doc && nextPage) {
+      announce(documentPageState(doc.pages.indexOf(nextPage), doc.pages.length, nextPage).counterText);
+    }
+    return;
+  }
+  if (shouldFocusViewport) viewport?.focus?.({ preventScroll: true });
+  if (viewport && document.activeElement === viewport && doc && nextPage) {
+    announce(documentPageState(doc.pages.indexOf(nextPage), doc.pages.length, nextPage).counterText);
+  }
+}
+
+function showAdjacentPage(offset, navigationAction) {
+  const { doc, page } = current();
+  const targetId = adjacentPageId(doc?.pages ?? [], page?.id, offset);
+  if (!targetId) return false;
+  showPage(targetId, navigationAction);
   return true;
 }
 
@@ -1475,6 +1550,8 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
+      case 'prev-page': showAdjacentPage(-1, action); break;
+      case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': await scan(doc, false, button); break;
       case 'import': await scan(doc, true, button); break;
       case 'help': help(); break;
@@ -1787,6 +1864,15 @@ app.addEventListener('change', (event) => {
     sort = event.target.value;
     refreshResults();
   }
+});
+document.addEventListener('keydown', (event) => {
+  if (!summaries || libraryClosed || reordering) return;
+  const { doc, page } = current();
+  if (!doc || !page) return;
+  const offset = pageNavigationOffsetForKeyEvent(event, { dialogOpen: hasOpenDialog(), zoomScale: pageZoom.getZoomScale() });
+  if (!offset) return;
+  if (doc.pages.length > 1) event.preventDefault();
+  showAdjacentPage(offset);
 });
 new MutationObserver(() => {
   if (libraryClosed && !versionChangeScreenShown) {

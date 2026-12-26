@@ -90,6 +90,7 @@ export function createPageZoomController({ app, getCurrentPage }) {
     zoomOut: () => controller.stepZoom(-1),
     zoomFit: () => controller.reset(),
     panStep: defaultPanStep,
+    getZoomScale: () => controller.getState().scale,
     resetPinch: () => controller.resetGestures(),
   };
 }
