@@ -1713,14 +1713,12 @@ app.addEventListener('click', async (event) => {
               throw error;
             }
             if (error.code !== 'deleted') {
-              const latest = await library.get(doc.id);
-              if (latest) {
-                try {
-                  await library.remove(latest);
-                } catch (retryError) {
-                  recordStorageWriteFailure('remove', retryError);
-                  throw retryError;
-                }
+              try {
+                const latest = await library.get(doc.id);
+                if (latest) await library.remove(latest);
+              } catch (retryError) {
+                recordStorageWriteFailure('remove', retryError);
+                throw retryError;
               }
             }
           }

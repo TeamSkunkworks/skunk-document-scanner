@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyError,
-  openDiagnostics,
-  recordStorageWriteFailure,
-  setDiagnosticRevision,
   storageCode,
 } from '../src/diagnostics.js';
 import { LibraryConflictError } from '../src/store.js';
@@ -48,7 +45,7 @@ function withFakeDocument(run) {
   }
 }
 
-function readDiagnostics(dialogs) {
+function readDiagnostics(openDiagnostics, dialogs) {
   openDiagnostics();
   const dialog = dialogs.at(-1);
   const value = dialog.querySelector('textarea').value;
@@ -108,7 +105,8 @@ test('storageCode checks root storage names and falls back to classifyError', ()
   assert.equal(storageCode(null), 'unknown');
 });
 
-test('recordStorageWriteFailure records sanitized remove failures and enforces allowlist', () => {
+test('recordStorageWriteFailure records sanitized remove failures and enforces allowlist', async () => {
+  const { openDiagnostics, recordStorageWriteFailure, setDiagnosticRevision } = await import(`../src/diagnostics.js?case=${Date.now()}`);
   const revision = '0123456789abcdef';
   const secret = '비밀문서-secret-339';
   setDiagnosticRevision(revision);
@@ -120,14 +118,14 @@ test('recordStorageWriteFailure records sanitized remove failures and enforces a
     recordStorageWriteFailure(null, { name: 'QuotaExceededError', message: secret });
     recordStorageWriteFailure('remove', { name: 'AbortError', message: secret });
     recordStorageWriteFailure('remove', new LibraryConflictError('changed', secret));
-    assert.deepEqual(readDiagnostics(dialogs).records, []);
+    assert.deepEqual(readDiagnostics(openDiagnostics, dialogs).records, []);
 
     const wrappedQuota = new Error(secret, { cause: { name: 'QuotaExceededError', message: secret } });
     recordStorageWriteFailure('remove', wrappedQuota);
     recordStorageWriteFailure('remove', { name: 'SecurityError', message: secret });
     recordStorageWriteFailure('remove', { name: 'CustomError', code: 'freeform', message: secret });
 
-    const { html, records } = readDiagnostics(dialogs);
+    const { html, records } = readDiagnostics(openDiagnostics, dialogs);
     assert.match(html, /보관함 문서 삭제/);
     assert.doesNotMatch(html, /secret-339/);
     assert.doesNotMatch(JSON.stringify(records), /secret-339/);
