@@ -168,6 +168,15 @@ function createInstrumentedSwEnv(release, {
       });
       return responsePromise;
     },
+    async navigate(url, resultingClientId) {
+      let responsePromise;
+      listeners.get('fetch')({
+        request: { method: 'GET', mode: 'navigate', url },
+        resultingClientId,
+        respondWith(p) { responsePromise = p; },
+      });
+      return responsePromise;
+    },
   };
 }
 
@@ -599,4 +608,54 @@ test('mapWithConcurrency stops scheduling remaining work and settles in-flight w
   assert.equal(reply.code, 'unavailable');
   assert.equal(inFlightMatches, 0);
   assert.ok(startedMatches < files.length, `expected remaining items not to start after failure, started ${startedMatches}/${files.length}`);
+});
+
+test('saveClientState quota failures do not abort navigation or legacy chunk fetches', async () => {
+  const release = buildRelease({
+    revision: 'rev-quota',
+    files: ['index.html', 'assets/new.js'],
+    contents: {
+      'index.html': '<html>shell</html>',
+      'assets/new.js': 'console.log("new")',
+    },
+  });
+  const legacyKey = `skunk-scan:${scope}:rev-old`;
+  const currentKey = `skunk-scan:${scope}:rev-quota`;
+  const store = new Map([
+    [currentKey, new Map([
+      [`${scope}index.html`, new Response('<html>shell</html>')],
+      [`${scope}assets/new.js`, new Response('console.log("new")')],
+    ])],
+    [legacyKey, new Map([
+      [`${scope}assets/old.js`, new Response('console.log("old")')],
+    ])],
+  ]);
+  const clientsState = { list: ['legacy-tab', 'nav-tab'] };
+  let failClientStatePut = true;
+
+  const env = createInstrumentedSwEnv(release, {
+    store,
+    clientsState,
+    async clientStatePutHook() {
+      if (failClientStatePut) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    },
+  });
+
+  const shell = await env.navigate(scope, 'nav-tab');
+  assert.equal(await shell.text(), '<html>shell</html>');
+
+  const legacyChunk = await env.fetch(`${scope}assets/old.js`, 'legacy-tab');
+  assert.equal(await legacyChunk.text(), 'console.log("old")');
+  assert.equal(store.has(legacyKey), true);
+
+  await env.sendMessage({ type: 'skunk:client-register', revision: 'rev-quota' }, 'nav-tab');
+  assert.equal(store.has(legacyKey), true);
+
+  failClientStatePut = false;
+  await env.sendMessage({ type: 'skunk:client-register', revision: 'rev-quota' }, 'nav-tab');
+  const persisted = store.get(`skunk-scan:${scope}:clients`)?.get(`${scope}.skunk-clients`);
+  assert.deepEqual(await persisted.json(), {
+    'legacy-tab': legacyKey,
+    'nav-tab': currentKey,
+  });
 });
