@@ -300,6 +300,7 @@ export function createViewportZoomController({
 
   function bind(viewport = getViewport?.()) {
     if (!viewport) return () => {};
+    const ownerWindow = viewport.ownerDocument?.defaultView ?? globalThis.window;
     const onKeyDown = (event) => handleKeyDown(event, viewport);
     const onWheel = (event) => handleWheel(event, viewport);
     const onPointerDown = (event) => handlePointerDown(event, viewport);
@@ -311,6 +312,8 @@ export function createViewportZoomController({
     viewport.addEventListener('pointerup', handlePointerUp);
     viewport.addEventListener('pointercancel', handlePointerUp);
     viewport.addEventListener('lostpointercapture', onLostPointerCapture);
+    ownerWindow?.addEventListener?.('pointerup', handlePointerUp, true);
+    ownerWindow?.addEventListener?.('pointercancel', handlePointerUp, true);
     return () => {
       viewport.removeEventListener('keydown', onKeyDown);
       viewport.removeEventListener('wheel', onWheel);
@@ -319,6 +322,8 @@ export function createViewportZoomController({
       viewport.removeEventListener('pointerup', handlePointerUp);
       viewport.removeEventListener('pointercancel', handlePointerUp);
       viewport.removeEventListener('lostpointercapture', onLostPointerCapture);
+      ownerWindow?.removeEventListener?.('pointerup', handlePointerUp, true);
+      ownerWindow?.removeEventListener?.('pointercancel', handlePointerUp, true);
     };
   }
 
