@@ -224,6 +224,9 @@ export function documentPageState(index, count, page) {
     moveBeforeDisabled: index === 0,
     moveAfterDisabled: index === count - 1,
     moveHintText: `현재 ${number}페이지`,
+    hasMultiplePages: count > 1,
+    prevPageDisabled: index === 0 || count <= 1,
+    nextPageDisabled: index === count - 1 || count <= 1,
   };
 }
 
@@ -252,6 +255,9 @@ export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
   const pageState = selected ? documentPageState(index, count, selected) : null;
+  const pageCounter = pageState?.hasMultiplePages
+    ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
+    : `<span class="page-counter">${pageState?.counterText ?? `${index + 1} / ${count}`}</span>`;
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
@@ -262,8 +268,8 @@ export function documentView(doc, selected, imageURL) {
     </header>
     <div class="document-layout">
       <section class="page-view" aria-label="선택한 페이지">
-        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="${pageState.previewAlt}" draggable="false"><span class="page-counter">${pageState.counterText}</span></div>
-          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
+        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="${pageState.previewAlt}" draggable="false">${pageCounter}</div>
+          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.${pageState.hasMultiplePages ? ' 100% 배율에서 PageUp이나 [ 키로 이전 페이지로, PageDown이나 ] 키로 다음 페이지로 이동할 수 있어요.' : ''}</p>
           <div class="page-toolbar">
             <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${pageOcrChipMarkup(pageState)}</div>
             <div class="zoom-tools" role="group" aria-label="페이지 확대">

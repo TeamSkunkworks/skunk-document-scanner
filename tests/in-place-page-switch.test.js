@@ -120,6 +120,9 @@ test('documentPageState computes shared page labels and move button states', () 
     moveBeforeDisabled: true,
     moveAfterDisabled: false,
     moveHintText: '현재 1페이지',
+    hasMultiplePages: true,
+    prevPageDisabled: true,
+    nextPageDisabled: false,
   });
   assert.deepEqual(documentPageState(5, 6, { ocr: null }), {
     previewAlt: '스캔 문서 6페이지',
@@ -129,6 +132,9 @@ test('documentPageState computes shared page labels and move button states', () 
     moveBeforeDisabled: false,
     moveAfterDisabled: true,
     moveHintText: '현재 6페이지',
+    hasMultiplePages: true,
+    prevPageDisabled: false,
+    nextPageDisabled: true,
   });
 });
 
