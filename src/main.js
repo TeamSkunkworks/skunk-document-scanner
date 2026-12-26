@@ -5,6 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
@@ -47,6 +48,9 @@ let pageBackfillDoc = null;
 let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
+let selectionMode = false;
+const selectedDocIds = new Set();
+let visibleDocIds = [];
 const SEARCH_DEBOUNCE_MS = 150;
 let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
@@ -158,6 +162,7 @@ function libraryCardStaticKey(doc) {
     doc.pageCount ?? 0,
     (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0,
     cover ? libraryImageURL(cover) : '',
+    selectionMode ? 'selection' : '',
   ]);
 }
 
@@ -175,7 +180,7 @@ function libraryCardHitsKey(doc) {
 
 function createLibraryCard(doc, needle) {
   const template = document.createElement('template');
-  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs);
+  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs, { mode: selectionMode, selectedIds: selectedDocIds });
   return template.content.querySelector('.document-card');
 }
 
@@ -306,6 +311,44 @@ function scheduleLegacyExcerpts(doc) {
   legacyLoads.set(key, pending);
 }
 
+function pruneSelection() {
+  if (!summaries) return;
+  pruneSelectedDocuments(selectedDocIds, summaries.keys());
+  if (!summaries.size) {
+    selectionMode = false;
+    selectedDocIds.clear();
+  }
+}
+
+function syncSelectionUI() {
+  const toggle = app.querySelector('[data-action="toggle-selection"]');
+  if (toggle) {
+    toggle.setAttribute('aria-pressed', selectionMode ? 'true' : 'false');
+    toggle.disabled = !summaries?.size;
+  }
+  const backupLibraryButton = app.querySelector('[data-action="backup-library"]');
+  if (backupLibraryButton) backupLibraryButton.disabled = !summaries?.size;
+  const bar = app.querySelector('[data-selection-bar]');
+  if (!bar) return;
+  bar.hidden = !selectionMode;
+  const countNode = bar.querySelector('[data-selection-count]');
+  if (countNode) countNode.textContent = `${selectedDocIds.size}개 선택됨`;
+  const selectAllButton = bar.querySelector('[data-action="select-all-visible"]');
+  if (selectAllButton) {
+    selectAllButton.disabled = !selectionMode || !visibleDocIds.length
+      || visibleDocIds.every((docId) => selectedDocIds.has(docId));
+  }
+  for (const action of ['clear-selection', 'backup-selected', 'delete-selected']) {
+    const button = bar.querySelector(`[data-action="${action}"]`);
+    if (button) button.disabled = !selectionMode || !selectedDocIds.size;
+  }
+  for (const input of app.querySelectorAll('[data-select-doc]')) {
+    const isSelected = selectedDocIds.has(input.dataset.selectDoc);
+    input.checked = isSelected;
+    input.closest('.document-card')?.classList.toggle('selected', isSelected);
+  }
+}
+
 function refreshResults() {
   cancelSearchDebounce(true);
   const needle = normalize(query.trim());
@@ -346,14 +389,20 @@ function refreshResults() {
     const countText = `${visible.length}개`;
     if (countNode.textContent !== countText) countNode.textContent = countText;
   }
+  visibleDocIds = visible.map((doc) => doc.id);
+  pruneSelection();
   const container = app.querySelector('#library-results');
-  if (!container || activeDoc) return;
+  if (!container || activeDoc) {
+    syncSelectionUI();
+    return;
+  }
   if (!visible.length) {
     const emptyKey = needle ? 'search' : 'empty';
     if (libraryEmptyKey !== emptyKey || container.querySelector('.document-grid') || !container.querySelector('.empty-state')) {
       container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs);
       libraryEmptyKey = emptyKey;
     }
+    syncSelectionUI();
     return;
   }
   libraryEmptyKey = '';
@@ -370,12 +419,14 @@ function refreshResults() {
     const staticKey = libraryCardStaticKey(doc);
     let entry = libraryCards.get(doc.id);
     if (!entry || entry.staticKey !== staticKey) {
+      const replaced = entry?.node;
       entry = {
         node: createLibraryCard(doc, needle),
         staticKey,
         hitsKey: libraryCardHitsKey(doc),
       };
       libraryCards.set(doc.id, entry);
+      replaced?.remove();
     } else {
       const hitsKey = libraryCardHitsKey(doc);
       if (entry.hitsKey !== hitsKey) {
@@ -396,6 +447,7 @@ function refreshResults() {
     if (currentNode) grid.insertBefore(node, currentNode);
     else grid.appendChild(node);
   }
+  syncSelectionUI();
 }
 
 function selectedPage(doc) {
@@ -528,7 +580,7 @@ function render(focusTarget) {
   } else {
     documentMediaUrls.release();
     pruneLibraryUrls();
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0), true);
+    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
     scheduleCoverThumbnailBackfill();
@@ -683,6 +735,7 @@ async function reorderDoc(doc, pageIds) {
 async function refreshSummaries() {
   try {
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+    pruneSelection();
   } catch (error) {
     recordStorageListFailure(error);
     throw error;
@@ -844,11 +897,15 @@ function throwIfBackupAborted(signal) {
   if (signal.aborted) throw new DOMException('백업 파일 만들기를 중단했어요.', 'AbortError');
 }
 
-async function loadBackupEntry(docId, signal) {
+async function loadBackupEntry(docId, signal, fallbackTitle = '') {
   throwIfBackupAborted(signal);
   const doc = await library.get(docId);
   throwIfBackupAborted(signal);
-  if (!doc) throw new Error('백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  if (!doc) {
+    throw new Error(fallbackTitle
+      ? `‘${fallbackTitle}’ 문서를 찾지 못해 백업을 만들 수 없어요. 목록을 새로 확인해 주세요.`
+      : '백업할 문서를 찾지 못했어요. 기존 문서는 그대로 있어요.');
+  }
   const sourceIds = [...new Set(doc.pages.map((page) => page.sourceId))];
   const loadedSources = await library.sources(sourceIds);
   throwIfBackupAborted(signal);
@@ -941,6 +998,140 @@ async function openLibraryBackup(trigger) {
       },
     });
   }, trigger);
+}
+
+async function openSelectedBackup(trigger) {
+  if (!selectionMode || !selectedDocIds.size) return;
+  await runLazyWorkflow('backup-selected', () => activeDoc === null, async () => {
+    const [{ openBackupDialog }, { createBackupBlob }] = await Promise.all([
+      import('./actions/backup.js'),
+      import('./backup.js'),
+    ]);
+    return () => {
+      const docIds = selectionMode ? orderedSelectedDocuments(selectedDocIds, summaries.keys()) : [];
+      if (!docIds.length) {
+        if (selectionMode) toast('선택한 문서가 없어요.');
+        return;
+      }
+      const titles = new Map(docIds.map((docId) => [docId, summaries.get(docId)?.title ?? '']));
+      openBackupDialog({
+        heading: '선택 백업',
+        description: `선택한 문서 ${docIds.length}개를 편집 전 원본 사진, 보정 설정, 문자 인식 텍스트와 페이지 순서까지 모두 담은 하나의 백업 파일로 만들어요. 새 브라우저에서는 백업 복원하기로 문서를 다시 편집할 수 있어요.`,
+        async createBackup(onProgress, { signal }) {
+          async function* streamEntries() {
+            for (const docId of docIds) {
+              yield await loadBackupEntry(docId, signal, titles.get(docId));
+            }
+          }
+          return createBackupBlob(streamEntries(), {
+            filename: '스컹크 스캔 선택 백업.zip',
+            totalDocuments: docIds.length,
+            onProgress,
+            signal,
+          });
+        },
+      });
+    };
+  }, trigger);
+}
+
+function applyLibraryAfterBulkDelete() {
+  if (!summaries.size) render();
+  else refreshResults();
+}
+
+function clearDeletedDocumentState(docId) {
+  summaries.delete(docId);
+  selectedDocIds.delete(docId);
+  clearReadingPageId(readingStorage(), docId);
+  libraryCards.delete(docId);
+  dropLegacyOcrPages(docId);
+}
+
+async function deleteSelectedDocuments(docIds) {
+  let deleted = 0;
+  let alreadyDeleted = 0;
+  let failed = 0;
+  let changed = false;
+  try {
+    for (const docId of docIds) {
+      let outcome;
+      try {
+        const doc = await library.get(docId);
+        if (!doc) {
+          outcome = 'already';
+        } else {
+          try {
+            await library.remove(doc);
+            outcome = 'deleted';
+          } catch (error) {
+            if (!isLibraryConflict(error)) throw error;
+            if (error.code === 'deleted') {
+              outcome = 'already';
+            } else {
+              const latest = await library.get(docId);
+              if (!latest) {
+                outcome = 'already';
+              } else {
+                try {
+                  await library.remove(latest);
+                  outcome = 'deleted';
+                } catch (retryError) {
+                  if (isLibraryConflict(retryError) && retryError.code === 'deleted') {
+                    outcome = 'already';
+                  } else {
+                    throw retryError;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (error) {
+        if (isLibraryConflict(error)) {
+          failed += 1;
+          continue;
+        }
+        recordStorageWriteFailure('delete-selected', error);
+        throw error;
+      }
+      if (outcome === 'deleted') deleted += 1;
+      else alreadyDeleted += 1;
+      changed = true;
+      clearDeletedDocumentState(docId);
+    }
+  } finally {
+    pruneSelection();
+    pruneLibraryUrls();
+    if (changed) applyLibraryAfterBulkDelete();
+    try {
+      await storageUI.refreshStatus();
+    } catch {}
+  }
+  return { deleted, alreadyDeleted, failed };
+}
+
+function openSelectedDelete() {
+  const docIds = orderedSelectedDocuments(selectedDocIds, summaries.keys());
+  if (!docIds.length) return;
+  let result = null;
+  openConfirm({
+    title: '선택한 문서를 삭제할까요?',
+    description: `선택한 문서 ${docIds.length}개와 원본 사진이 이 기기에서 삭제됩니다. 복원하려면 먼저 백업해 두세요.`,
+    confirmLabel: `선택 문서 ${docIds.length}개 삭제`,
+    async confirm() {
+      result = await deleteSelectedDocuments(docIds);
+    },
+    onSaved() {
+      const deleteButton = app.querySelector('[data-action="delete-selected"]');
+      const toggleButton = app.querySelector('[data-action="toggle-selection"]');
+      const focusTarget = (!deleteButton?.disabled && deleteButton)
+        || (!toggleButton?.disabled && toggleButton)
+        || app.querySelector('[data-library-title]');
+      focusTarget?.focus({ preventScroll: true });
+      toast(bulkDeleteResultMessage(result ?? {}));
+    },
+  });
 }
 
 async function openBackupRestore(trigger) {
@@ -1347,6 +1538,25 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
+      case 'toggle-selection': {
+        if (!summaries.size) break;
+        selectionMode = !selectionMode;
+        if (!selectionMode) selectedDocIds.clear();
+        refreshResults();
+        break;
+      }
+      case 'select-all-visible': {
+        for (const docId of visibleDocIds) if (summaries.has(docId)) selectedDocIds.add(docId);
+        syncSelectionUI();
+        break;
+      }
+      case 'clear-selection': {
+        selectedDocIds.clear();
+        syncSelectionUI();
+        break;
+      }
+      case 'backup-selected': await openSelectedBackup(button); break;
+      case 'delete-selected': openSelectedDelete(); break;
       case 'backup-doc': await openDocumentBackup(doc, button); break;
       case 'backup-library': await openLibraryBackup(button); break;
       case 'restore-backup': await openBackupRestore(button); break;
@@ -1559,6 +1769,19 @@ app.addEventListener('input', (event) => {
   }
 });
 app.addEventListener('change', (event) => {
+  const selectInput = event.target.closest?.('[data-select-doc]');
+  if (selectInput) {
+    const docId = selectInput.dataset.selectDoc;
+    if (!docId || !summaries?.has(docId)) {
+      selectInput.checked = false;
+      syncSelectionUI();
+      return;
+    }
+    if (selectInput.checked) selectedDocIds.add(docId);
+    else selectedDocIds.delete(docId);
+    syncSelectionUI();
+    return;
+  }
   if (event.target.id === 'document-sort') {
     cancelSearchDebounce(true);
     sort = event.target.value;
