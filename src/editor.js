@@ -42,8 +42,8 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, reload, saveAsNew }) {
-  const modeChangePlan = () => getModeChangePlan?.(settings) ?? null;
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, getOriginalMode, reload, saveAsNew }) {
+  const modeChangePlan = (currentSettings) => getModeChangePlan?.(currentSettings) ?? null;
   const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
@@ -81,8 +81,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const initial = canonicalSettingsKey(initialSettings);
   const hasChanges = () => canonicalSettingsKey(settings) !== initial;
   const book = settings.mode === 'book';
-  const originalMode = settings.mode;
-  const modeChanged = () => settings.mode !== originalMode;
+  const initialMode = settings.mode;
+  const originalMode = () => getOriginalMode?.() ?? initialMode;
+  const modeChanged = () => settings.mode !== originalMode();
   const initialSide = book ? normalizeSide(side) : 0;
   let activeSide = initialSide;
   let tab = 'crop';
@@ -257,7 +258,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     syncModeUi({
       dialog,
       settings,
-      originalMode,
+      originalMode: originalMode(),
       modeChangePlan: modeChangePlan(),
       bookControls,
       modeNote,
