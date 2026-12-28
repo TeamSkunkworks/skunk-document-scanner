@@ -638,7 +638,7 @@ dialog::backdrop { background: var(--backdrop); }
   .source-sheet canvas, .result-stage canvas { max-height: calc(clamp(185px, 34dvh, 330px) - 26px); }
   .ocr-dialog.ocr-photo-open .ocr-correction-layout { grid-template-columns: minmax(0, 1fr); }
   .ocr-photo-viewport { height: clamp(180px, 34dvh, 300px); }
-  input[type=search], .field :is(input:not([type=range]), textarea, select) { font-size: 16px; }
+  input[type=search], #document-sort, [data-page-move] input[name="position"], .export-range-field input, .field :is(input:not([type=range]), textarea, select) { font-size: 16px; }
 }
 @media (max-width: 390px) {
   .workspace-footer { align-items: flex-start; flex-direction: column; }
