@@ -4,28 +4,12 @@ import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { pageImageExtension, prepareJpgZip } from '../src/output/zip-limits.js';
+import { resolve as resolveAsset } from './partial-export-asset-loader.js';
 
-const assetResolve = (specifier, context, nextResolve) => {
-  const query = specifier.indexOf('?');
-  if (query === -1) return nextResolve(specifier, context);
-  const resolved = nextResolve(specifier.slice(0, query), context);
-  return {
-    shortCircuit: true,
-    format: 'module',
-    url: `data:text/javascript,${encodeURIComponent(`export default ${JSON.stringify(resolved.url)}`)}`,
-  };
-};
 if (typeof nodeModule.registerHooks === 'function') {
-  nodeModule.registerHooks({ resolve: assetResolve });
+  nodeModule.registerHooks({ resolve: resolveAsset });
 } else {
-  const { mkdtemp, writeFile } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { pathToFileURL } = await import('node:url');
-  const dir = await mkdtemp(join(tmpdir(), 'issue-380-'));
-  const file = join(dir, 'hooks.mjs');
-  await writeFile(file, `export function resolve(specifier, context, nextResolve) {\n  const query = specifier.indexOf('?');\n  if (query === -1) return nextResolve(specifier, context);\n  const resolved = nextResolve(specifier.slice(0, query), context);\n  return { shortCircuit: true, format: 'module', url: 'data:text/javascript,' + encodeURIComponent('export default ' + JSON.stringify(resolved.url)) };\n}\n`);
-  await nodeModule.register(pathToFileURL(file));
+  nodeModule.register(new URL('./partial-export-asset-loader.js', import.meta.url));
 }
 
 const { exportDocument } = await import('../src/output.js');
@@ -51,6 +35,9 @@ test('pageImageExtension maps supported MIME types and defaults to .jpg', () => 
   assert.equal(pageImageExtension({ type: 'IMAGE/PNG; charset=binary' }), '.png');
   assert.equal(pageImageExtension({ type: '' }), '.jpg');
   assert.equal(pageImageExtension({}), '.jpg');
+  assert.equal(pageImageExtension({ type: 'toString' }), '.jpg');
+  assert.equal(pageImageExtension({ type: 'constructor' }), '.jpg');
+  assert.equal(pageImageExtension({ type: '__proto__' }), '.jpg');
 });
 
 test('exportDocument exports PNG and mixed PNG+JPEG pages to valid PDF', async () => {

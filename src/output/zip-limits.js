@@ -21,7 +21,7 @@ const IMAGE_EXTENSIONS = {
 
 export function pageImageExtension(image) {
   const mime = typeof image?.type === 'string' ? image.type.split(';')[0].trim().toLowerCase() : '';
-  return IMAGE_EXTENSIONS[mime] || '.jpg';
+  return Object.hasOwn(IMAGE_EXTENSIONS, mime) ? IMAGE_EXTENSIONS[mime] : '.jpg';
 }
 
 export function prepareJpgZip(pages, basename) {
