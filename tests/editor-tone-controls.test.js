@@ -258,9 +258,7 @@ test('tone controls do not overlap or overflow on mobile and desktop viewports',
       });
 
       assert.ok(layout.toneRight <= layout.containerRight + 1);
-      if (viewport.width <= 730) {
-        assert.ok(layout.toneWidth >= layout.containerWidth - 2);
-      }
+      assert.ok(layout.toneWidth >= layout.containerWidth - 2);
       for (let i = 0; i < layout.children.length; i += 1) {
         for (let j = i + 1; j < layout.children.length; j += 1) {
           assert.equal(rectsOverlap(layout.children[i], layout.children[j]), false);

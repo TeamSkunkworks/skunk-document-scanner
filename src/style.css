@@ -464,7 +464,7 @@ dialog::backdrop { background: var(--backdrop); }
 .erase-coords .field input[type=number] { min-height: 34px; padding: 4px 7px; font-size: 12px; }
 [data-erase-tools] .field-hint, [data-erase-tools] .field-error:not(:empty) { margin-top: 6px; }
 .edit-controls .button { min-height: 34px; padding: 5px 8px; font-size: 12px; }
-.tone-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.tone-controls { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .tone-field { gap: 4px; }
 .tone-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tone-header label { color: var(--ink); font-size: 12px; font-weight: 700; }

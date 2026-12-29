@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizeSide, normalizeToneValue, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -22,8 +22,8 @@ export function normalizeSettingsForCompare(settings) {
   const mode = settings.mode === 'book' ? 'book' : 'document';
   const turns = ((settings.turns ?? 0) % 4 + 4) % 4;
   const spreadTurns = ((settings.spreadTurns ?? 0) % 4 + 4) % 4;
-  const brightness = Number.isFinite(settings.brightness) ? (settings.brightness || 0) : 0;
-  const contrast = Number.isFinite(settings.contrast) ? (settings.contrast || 0) : 0;
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return canonicalValue({
     ...settings,
     mode,
@@ -48,8 +48,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
-  settings.brightness = Number.isFinite(settings.brightness) ? (settings.brightness || 0) : 0;
-  settings.contrast = Number.isFinite(settings.contrast) ? (settings.contrast || 0) : 0;
+  settings.brightness = normalizeToneValue(settings.brightness);
+  settings.contrast = normalizeToneValue(settings.contrast);
   settings.erasures ??= [];
   const isBook = () => settings.mode === 'book';
   let autoSplitCache;
@@ -89,7 +89,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let autoSplitTimer = null;
   const autoSplitDebounceMs = 150;
   let toneTimer = null;
-  const toneDebounceMs = 60;
+  const toneDebounceMs = 150;
   let changed = false;
   let working = false;
   let confirmingDiscard = false;
@@ -268,8 +268,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function syncToneControls() {
-    const brightness = Number.isFinite(settings.brightness) ? (settings.brightness || 0) : 0;
-    const contrast = Number.isFinite(settings.contrast) ? (settings.contrast || 0) : 0;
+    const brightness = normalizeToneValue(settings.brightness);
+    const contrast = normalizeToneValue(settings.contrast);
     brightnessInput.value = String(brightness);
     contrastInput.value = String(contrast);
     brightnessValue.textContent = formatToneValue(brightness);
@@ -751,8 +751,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     input.addEventListener('input', () => {
       if (working) return;
       if (confirmingDiscard) setDiscardPrompt(false);
-      const value = Number.isFinite(input.valueAsNumber) ? Math.round(input.valueAsNumber) : 0;
-      settings[key] = value === 0 ? 0 : value;
+      settings[key] = normalizeToneValue(input.valueAsNumber);
       syncToneControls();
       syncDirtyState();
       if (tab !== 'result') showTab('result', { deferRefresh: true });

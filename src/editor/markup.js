@@ -7,9 +7,14 @@ export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
 
+export function normalizeToneValue(value) {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-100, Math.min(100, Math.round(value)));
+  return clamped === 0 ? 0 : clamped;
+}
+
 export function formatToneValue(value) {
-  const numeric = Number.isFinite(value) ? Math.round(value) : 0;
-  const normalized = numeric === 0 ? 0 : numeric;
+  const normalized = normalizeToneValue(value);
   return normalized > 0 ? `+${normalized}` : String(normalized);
 }
 
@@ -24,8 +29,8 @@ export function resultCanvasLabel({ book, side } = {}) {
 
 export function editorMarkup({ book, settings, side }) {
   const normalizedSide = normalizeSide(side);
-  const brightness = Number.isFinite(settings.brightness) ? settings.brightness : 0;
-  const contrast = Number.isFinite(settings.contrast) ? settings.contrast : 0;
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
