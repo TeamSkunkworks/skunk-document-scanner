@@ -208,7 +208,7 @@ test('reopening import dialog for the same document skips already-imported files
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle' });
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath]);
     await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
     await page.locator('dialog.scanner-dialog [data-done]').click();
@@ -257,7 +257,7 @@ test('different-folder files with identical name, size, and mtime but different 
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'networkidle' });
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathA]);
     await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
     await page.locator('dialog.scanner-dialog [data-done]').click();

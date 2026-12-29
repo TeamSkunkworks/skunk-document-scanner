@@ -34,7 +34,7 @@ test('live regions are present and visually hidden before startup and the first 
 
   await page.unroute(appAssets);
   await page.reload();
-  const button = page.locator('.hero').getByRole('button', { name: '사진 가져오기' });
+  const button = page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' });
   await button.focus();
   const toast = await page.locator('#toast').elementHandle();
   await page.goto(`${origin}/#doc=missing`);

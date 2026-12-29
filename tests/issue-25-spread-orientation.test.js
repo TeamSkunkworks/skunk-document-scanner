@@ -325,7 +325,7 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
   });
   await ui.goto(origin);
   await ui.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await ui.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await ui.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = ui.getByRole('dialog');
   await importDialog.getByText('책 · 두 장', { exact: true }).click();
   await importDialog.locator('input[type=file]').setInputFiles({

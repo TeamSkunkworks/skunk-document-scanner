@@ -183,8 +183,8 @@ test('mixed import shows the failed file, retry keeps prior failures, and succes
   await page.goto(origin, { waitUntil: 'networkidle' });
   const validBytes = await validPngBase64(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   const retry = dialog.locator('[data-retry-failed]');
   const failuresBox = dialog.locator('[data-import-failures]');

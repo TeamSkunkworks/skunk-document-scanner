@@ -34,7 +34,7 @@ test('E2E: closing the export dialog with dialog.close() aborts the active expor
       buffer: Buffer.from(data, 'base64'),
     }));
     await page.goto(origin, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
     await scanDialog.getByRole('button', { name: '완료 · 2장' }).click();

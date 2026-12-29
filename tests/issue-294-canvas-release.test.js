@@ -321,7 +321,7 @@ test('import and edit saves release encoded temporary canvases including on enco
   });
   await page.goto(origin);
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const scanner = page.getByRole('dialog');
   await scanner.locator('input[type=file]').setInputFiles([fixture]);
   await scanner.getByRole('button', { name: '완료 · 1장' }).click();

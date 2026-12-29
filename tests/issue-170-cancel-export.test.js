@@ -256,7 +256,7 @@ test('E2E: export dialog cancels by Escape and tap, offers no partial file, and 
       buffer: Buffer.from(data, 'base64'),
     }));
     await page.goto(origin, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
     await scanDialog.getByRole('button', { name: '완료 · 3장' }).click();

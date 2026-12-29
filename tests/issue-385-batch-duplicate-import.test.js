@@ -94,8 +94,8 @@ test('dropping duplicate files in one batch saves once and keeps duplicate failu
   await page.goto(origin, { waitUntil: 'networkidle' });
   const validBytes = await validPngBase64(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   const doneText = () => dialog.locator('[data-done]').textContent();
   const statusText = () => dialog.locator('.scan-status').textContent();

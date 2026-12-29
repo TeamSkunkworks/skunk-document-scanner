@@ -111,7 +111,7 @@ test('eraser supports keyboard positioning, apply, undo, and save without pointe
   const fixture = await createMarkerFixture(page);
 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(fixture);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -182,7 +182,7 @@ test('crop corners support drag-free tap selection and directional nudging while
   const fixture = await createMarkerFixture(page);
 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(fixture);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -241,7 +241,7 @@ test('eraser apply stays disabled until the current preview is visible and both 
   const fixture = await createMarkerFixture(page);
 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(fixture);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -327,7 +327,7 @@ test('editor canvases expose role="img" and dynamic Korean aria-label across mod
   const fixture = await createMarkerFixture(page);
 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(fixture);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();

@@ -242,7 +242,7 @@ test('preserves a rename draft and defers the refresh screen until the dialog cl
   };
 
   await page.goto(origin);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await page.locator('input[type=file]').setInputFiles({ ...photo, name: 'shared.png' });
   await page.getByRole('dialog').getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'shared' }).waitFor();

@@ -44,7 +44,7 @@ test('library reflects add rename and delete from another tab without reload', {
 
   await first.goto(origin);
   await second.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
 
@@ -64,7 +64,7 @@ test('library reflects add rename and delete from another tab without reload', {
   await second.getByRole('heading', { name: '바뀐 이름' }).waitFor();
 
   await first.getByRole('button', { name: '내 보관함' }).first().click();
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'second.png');
   await first.getByRole('heading', { name: 'second' }).waitFor();
   await second.getByRole('button', { name: '내 보관함' }).first().click();
@@ -90,7 +90,7 @@ test('scanner append rebases onto the latest version and delete page applies to 
   };
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   await stale.goto(first.url());
@@ -98,11 +98,11 @@ test('scanner append rebases onto the latest version and delete page applies to 
 
   await stale.bringToFront();
   await stale.getByRole('button', { name: '사진 추가' }).click();
-  const staleScanner = stale.getByRole('dialog', { name: '사진 가져오기' });
+  const staleScanner = stale.getByRole('dialog', { name: '사진·PDF 가져오기' });
 
   await first.bringToFront();
   await first.getByRole('button', { name: '사진 추가' }).click();
-  await importInto(first.getByRole('dialog', { name: '사진 가져오기' }), photo, 'added-first.png');
+  await importInto(first.getByRole('dialog', { name: '사진·PDF 가져오기' }), photo, 'added-first.png');
   await first.getByRole('button', { name: /^2페이지/ }).waitFor();
 
   await stale.bringToFront();
@@ -114,7 +114,7 @@ test('scanner append rebases onto the latest version and delete page applies to 
   const staleConfirm = stale.getByRole('dialog', { name: '이 페이지를 삭제할까요?' });
   await first.bringToFront();
   await first.getByRole('button', { name: '사진 추가' }).click();
-  await importInto(first.getByRole('dialog', { name: '사진 가져오기' }), photo, 'added-later.png');
+  await importInto(first.getByRole('dialog', { name: '사진·PDF 가져오기' }), photo, 'added-later.png');
   await first.getByRole('button', { name: /^4페이지/ }).waitFor();
 
   await stale.bringToFront();
@@ -136,7 +136,7 @@ test('scanner keeps captures as a separate document when the target was deleted'
   };
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   const deletedDocUrl = first.url();
@@ -151,7 +151,7 @@ test('scanner keeps captures as a separate document when the target was deleted'
   await first.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 
   await stale.bringToFront();
-  await importInto(stale.getByRole('dialog', { name: '사진 가져오기' }), photo, 'kept.png');
+  await importInto(stale.getByRole('dialog', { name: '사진·PDF 가져오기' }), photo, 'kept.png');
   await stale.getByRole('heading', { name: 'shared' }).waitFor();
   assert.equal(await stale.locator('.page-row').count(), 1);
   await stale.getByText(/새 문서로 따로 저장했어요/).waitFor();
@@ -173,7 +173,7 @@ test('editor reapplies onto the latest version and preserves edits as a new docu
   };
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   await stale.goto(first.url());
@@ -221,11 +221,11 @@ test('editor reapplies onto the latest version and preserves edits as a new docu
 });
 
 async function createTwoPageDocument(first, photo) {
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   await first.getByRole('button', { name: '사진 추가' }).click();
-  await importInto(first.getByRole('dialog', { name: '사진 가져오기' }), photo, 'shared-2.png');
+  await importInto(first.getByRole('dialog', { name: '사진·PDF 가져오기' }), photo, 'shared-2.png');
   await first.getByRole('button', { name: /^2페이지/ }).waitFor();
 }
 
@@ -275,7 +275,7 @@ test('preserved copy keeps its own originals after the source document is delete
   };
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   await stale.goto(first.url());
@@ -306,7 +306,7 @@ test('source document keeps its own originals after the preserved copy is delete
   };
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(first.getByRole('dialog'), photo, 'shared.png');
   await first.getByRole('heading', { name: 'shared' }).waitFor();
   await stale.goto(first.url());

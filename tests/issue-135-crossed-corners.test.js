@@ -89,7 +89,7 @@ async function openScenario(browser, origin, t) {
 }
 
 async function importDocument(page, file) {
-  const heroImport = page.locator('.hero').getByRole('button', { name: '사진 가져오기' });
+  const heroImport = page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' });
   if (await heroImport.isVisible()) await heroImport.click();
   else await page.getByRole('button', { name: '사진 추가' }).click();
   const dialog = page.getByRole('dialog');
