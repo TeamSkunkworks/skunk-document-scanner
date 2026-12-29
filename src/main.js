@@ -363,9 +363,9 @@ function syncSelectionUI() {
     if (badge) {
       badge.hidden = !order;
       badge.textContent = order ? String(order) : '';
-      if (order) badge.setAttribute('aria-label', `합치기 순서 ${order}번`);
-      else badge.removeAttribute('aria-label');
     }
+    const orderSr = card?.querySelector('[data-selection-order-sr]');
+    if (orderSr) orderSr.textContent = order ? `합치기 순서 ${order}번` : '';
   }
 }
 

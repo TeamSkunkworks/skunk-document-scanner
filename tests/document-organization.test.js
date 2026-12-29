@@ -78,13 +78,34 @@ async function seedLibrary(page, docs, sources) {
         createdAt: doc.updatedAt,
         updatedAt: doc.updatedAt,
         revision: doc.revision ?? 1,
-        pages,
+        pages: doc.incremental ? [] : pages,
       };
       const ocrPages = [];
       pages.forEach((p, idx) => {
         if (p.ocr?.text) ocrPages.push({ id: p.id, number: idx + 1, text: p.ocr.text });
       });
       docsStore.put(fullDoc);
+      if (doc.incremental) {
+        const legacyCount = Math.min(doc.legacyPageCount ?? 0, pages.length);
+        const legacyPages = pages.slice(0, legacyCount);
+        const orderedPages = pages.slice(legacyCount);
+        const tailRecord = {
+          id: `${doc.id}\0tail`,
+          count: orderedPages.length,
+          updatedAt: fullDoc.updatedAt,
+          revision: fullDoc.revision,
+        };
+        if (legacyPages.length) {
+          tailRecord.pageIds = legacyPages.map((p) => p.id);
+          for (const page of legacyPages) {
+            docsStore.put({ id: `${doc.id}\0page\0${page.id}`, page });
+          }
+        }
+        docsStore.put(tailRecord);
+        orderedPages.forEach((page, seq) => {
+          docsStore.put({ id: `${doc.id}\0ord\0${String(seq).padStart(8, '0')}`, page });
+        });
+      }
       summariesStore.put({
         id: fullDoc.id,
         title: fullDoc.title,
@@ -141,6 +162,10 @@ async function readDbSnapshot(page) {
         ocrPages: s.ocrPages ?? [],
       })),
       sourceIds: sources.map((s) => s.id).sort(),
+      incrementalKeys: documents
+        .filter((item) => String(item.id).includes('\0'))
+        .map((item) => item.id)
+        .sort(),
     };
   });
 }
@@ -486,4 +511,125 @@ test('aborts concurrent cross-tab merge and split with LibraryConflictError and 
   const afterMoveConflict = await readDbSnapshot(tab1);
   assert.equal(afterMoveConflict.documents.find((d) => d.id === 'c-doc-1').pages.length, 2);
   assert.equal(afterMoveConflict.documents.find((d) => d.id === 'c-doc-2').pages.length, 1);
+});
+
+test('cleans up incremental tail, order, and legacy page records after merge, split, and move', { timeout: 180_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  t.after(async () => { await context.close(); });
+  const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await seedLibrary(page, [
+    {
+      id: 'inc-a',
+      title: '증분 문서 A',
+      updatedAt: 4000,
+      incremental: true,
+      legacyPageCount: 1,
+      pages: [
+        { id: 'ia-1', sourceId: 'isrc-a1', ocrText: 'A 레거시' },
+        { id: 'ia-2', sourceId: 'isrc-a2', ocrText: 'A 순차' },
+      ],
+    },
+    {
+      id: 'inc-b',
+      title: '증분 문서 B',
+      updatedAt: 3000,
+      incremental: true,
+      pages: [
+        { id: 'ib-1', sourceId: 'isrc-b1', ocrText: 'B 첫장' },
+      ],
+    },
+    {
+      id: 'inc-c',
+      title: '증분 문서 C',
+      updatedAt: 2000,
+      incremental: true,
+      legacyPageCount: 1,
+      pages: [
+        { id: 'ic-1', sourceId: 'isrc-c1', ocrText: 'C 첫장' },
+        { id: 'ic-2', sourceId: 'isrc-c2', ocrText: 'C 둘째' },
+      ],
+    },
+    {
+      id: 'inc-d',
+      title: '증분 문서 D',
+      updatedAt: 1000,
+      incremental: true,
+      pages: [
+        { id: 'id-1', sourceId: 'isrc-d1', ocrText: 'D 첫장' },
+      ],
+    },
+  ], [
+    { id: 'isrc-a1' },
+    { id: 'isrc-a2' },
+    { id: 'isrc-b1' },
+    { id: 'isrc-c1' },
+    { id: 'isrc-c2' },
+    { id: 'isrc-d1' },
+  ]);
+
+  const initial = await readDbSnapshot(page);
+  assert.ok(initial.incrementalKeys.some((key) => key.startsWith('inc-a\0')));
+  assert.ok(initial.incrementalKeys.some((key) => key.startsWith('inc-b\0')));
+  assert.ok(initial.incrementalKeys.some((key) => key.startsWith('inc-c\0')));
+  assert.ok(initial.incrementalKeys.some((key) => key.startsWith('inc-d\0')));
+
+  await page.getByRole('button', { name: '문서 선택' }).click();
+  await page.getByRole('checkbox', { name: '증분 문서 A 선택' }).check();
+  await page.getByRole('checkbox', { name: '증분 문서 B 선택' }).check();
+  await page.getByRole('button', { name: '문서 합치기' }).click();
+  const mergeDialog = page.getByRole('dialog', { name: '문서 합치기' });
+  await mergeDialog.waitFor();
+  await mergeDialog.getByRole('textbox', { name: '합친 문서 이름' }).fill('증분 합본');
+  await mergeDialog.getByRole('button', { name: '문서 합치기' }).click();
+  await mergeDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '증분 합본' }).waitFor();
+
+  const afterMerge = await readDbSnapshot(page);
+  assert.equal(afterMerge.incrementalKeys.some((key) => key.startsWith('inc-a\0') || key.startsWith('inc-b\0')), false);
+  const mergedDoc = afterMerge.documents.find((d) => d.title === '증분 합본');
+  assert.deepEqual(mergedDoc.pages.map((p) => p.ocrText), ['A 레거시', 'A 순차', 'B 첫장']);
+
+  await page.locator('.back-link').click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+  await page.locator('.document-card[data-doc-id="inc-c"] .document-card-open').click();
+  await page.getByRole('heading', { name: '증분 문서 C' }).waitFor();
+  await page.getByRole('button', { name: '페이지 선택' }).click();
+  await page.getByRole('checkbox', { name: '1페이지 선택' }).check();
+  await page.getByRole('button', { name: '새 문서로 분리' }).click();
+  const splitDialog = page.getByRole('dialog', { name: '새 문서로 분리' });
+  await splitDialog.waitFor();
+  await splitDialog.getByRole('textbox', { name: '새 문서 이름' }).fill('증분 분리본');
+  await splitDialog.getByRole('button', { name: '새 문서로 분리' }).click();
+  await splitDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '증분 분리본' }).waitFor();
+
+  const afterSplit = await readDbSnapshot(page);
+  assert.equal(afterSplit.incrementalKeys.some((key) => key.startsWith('inc-c\0')), false);
+  assert.deepEqual(afterSplit.documents.find((d) => d.id === 'inc-c').pages.map((p) => p.ocrText), ['C 둘째']);
+
+  await page.locator('.back-link').click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+  await page.locator('.document-card[data-doc-id="inc-c"] .document-card-open').click();
+  await page.getByRole('button', { name: '페이지 선택' }).click();
+  await page.getByRole('checkbox', { name: '1페이지 선택' }).check();
+  await page.getByRole('button', { name: '다른 문서로 이동' }).click();
+  const moveDialog = page.getByRole('dialog', { name: '다른 문서로 이동' });
+  await moveDialog.waitFor();
+  await moveDialog.getByRole('combobox', { name: '이동할 문서' }).selectOption('inc-d');
+  await moveDialog.getByRole('button', { name: '페이지 이동' }).click();
+  await moveDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: '증분 문서 D' }).waitFor();
+
+  const afterMove = await readDbSnapshot(page);
+  assert.deepEqual(afterMove.incrementalKeys, []);
+  assert.equal(afterMove.documents.some((d) => d.id === 'inc-c'), false);
+  assert.deepEqual(afterMove.documents.find((d) => d.id === 'inc-d').pages.map((p) => p.ocrText), ['D 첫장', 'C 둘째']);
+  assert.deepEqual(errors, []);
 });

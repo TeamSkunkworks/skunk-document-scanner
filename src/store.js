@@ -552,14 +552,6 @@ function writeManyInDb(db, ensureOpen, stores, checks, enqueue) {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
     const summariesStore = tx.objectStore('summaries');
-    if (checks.length === 0) {
-      try {
-        enqueue(tx, new Map(), fail);
-      } catch (error) {
-        fail(error);
-      }
-      return;
-    }
     const currents = new Map();
     let remaining = checks.length;
     for (const check of checks) {

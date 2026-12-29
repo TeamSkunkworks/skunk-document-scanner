@@ -206,7 +206,7 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set(), s
     const isSelected = selectionMode && selectedIds.has(doc.id);
     const order = isSelected ? orderMap.get(doc.id) : undefined;
     return `<div class="document-card${isSelected ? ' selected' : ''}" data-doc-id="${escape(doc.id)}">
-    ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${isSelected ? ' checked' : ''}><span>선택</span><span class="selection-order-badge" data-selection-order${order ? ` aria-label="합치기 순서 ${order}번"` : ' hidden'}>${order ?? ''}</span></label>` : ''}
+    ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${isSelected ? ' checked' : ''}><span>선택</span><span class="selection-order-badge" data-selection-order aria-hidden="true"${order ? '' : ' hidden'}>${order ?? ''}</span><span class="sr-only" data-selection-order-sr>${order ? `합치기 순서 ${order}번` : ''}</span></label>` : ''}
     <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
     <span class="card-cover">${cover ? `<img src="${imageURL(cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
       <span class="page-chip">${doc.pageCount}장</span></span>

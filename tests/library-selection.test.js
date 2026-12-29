@@ -46,16 +46,16 @@ test('libraryResults renders numeric merge order badges according to selection o
     selectedIds,
     orderMap: selectionOrderMap(selectedIds, sampleDocs.map((doc) => doc.id)),
   });
-  assert.match(markup, /data-select-doc="doc-2"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-label="합치기 순서 1번">1<\/span>/);
-  assert.match(markup, /data-select-doc="doc-1"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-label="합치기 순서 2번">2<\/span>/);
-  assert.match(markup, /data-select-doc="doc-3"[^>]*><span>선택<\/span><span class="selection-order-badge" data-selection-order hidden><\/span>/);
+  assert.match(markup, /data-select-doc="doc-2"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-hidden="true">1<\/span><span class="sr-only" data-selection-order-sr>합치기 순서 1번<\/span>/);
+  assert.match(markup, /data-select-doc="doc-1"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-hidden="true">2<\/span><span class="sr-only" data-selection-order-sr>합치기 순서 2번<\/span>/);
+  assert.match(markup, /data-select-doc="doc-3"[^>]*><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-hidden="true" hidden><\/span><span class="sr-only" data-selection-order-sr><\/span>/);
 
   const fallbackMarkup = libraryResults(sampleDocs, '', () => 'blob:cover', new Set(), {
     mode: true,
     selectedIds: new Set(['deleted-doc', 'doc-2', 'doc-1']),
   });
-  assert.match(fallbackMarkup, /data-select-doc="doc-2"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-label="합치기 순서 1번">1<\/span>/);
-  assert.match(fallbackMarkup, /data-select-doc="doc-1"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-label="합치기 순서 2번">2<\/span>/);
+  assert.match(fallbackMarkup, /data-select-doc="doc-2"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-hidden="true">1<\/span><span class="sr-only" data-selection-order-sr>합치기 순서 1번<\/span>/);
+  assert.match(fallbackMarkup, /data-select-doc="doc-1"[^>]* checked><span>선택<\/span><span class="selection-order-badge" data-selection-order aria-hidden="true">2<\/span><span class="sr-only" data-selection-order-sr>합치기 순서 2번<\/span>/);
 });
 
 test('documentView renders page selection toggle, contextual bar, and row checkboxes only when enabled', () => {
