@@ -17,14 +17,14 @@ async function startApp(t) {
   return { browser, origin: `http://127.0.0.1:${server.httpServer.address().port}` };
 }
 
-async function createSamplePdf(pageCount, labelPrefix = 'PAGE') {
+async function createSamplePdf(pageCount, labelPrefix = 'PAGE', { width = 595, height = 842 } = {}) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.HelveticaBold);
   for (let i = 1; i <= pageCount; i += 1) {
-    const page = pdf.addPage([595, 842]);
-    page.drawRectangle({ x: 36, y: 36, width: 523, height: 770, color: rgb(0.98, 0.98, 0.97) });
-    page.drawText(`${labelPrefix} ${i}`, { x: 84, y: 640, size: 48, font, color: rgb(0.08, 0.12, 0.1) });
-    page.drawText('OFFLINE PDF IMPORT TEST', { x: 84, y: 560, size: 28, font, color: rgb(0.1, 0.25, 0.18) });
+    const page = pdf.addPage([width, height]);
+    page.drawRectangle({ x: 36, y: 36, width: width - 72, height: height - 72, color: rgb(0.98, 0.98, 0.97) });
+    page.drawText(`${labelPrefix} ${i}`, { x: 84, y: height - 200, size: 48, font, color: rgb(0.08, 0.12, 0.1) });
+    page.drawText('OFFLINE PDF IMPORT TEST', { x: 84, y: height - 280, size: 28, font, color: rgb(0.1, 0.25, 0.18) });
   }
   return Buffer.from(await pdf.save());
 }
@@ -208,6 +208,45 @@ test('cancelling mid-way through a multi-page PDF import stops remaining pages, 
   await dialog.locator('[data-done]').click();
   await page.getByRole('heading', { name: '긴문서', exact: true }).waitFor({ state: 'visible' });
   assert.equal(await page.locator('.page-row').count(), savedCount);
+
+  await page.getByRole('button', { name: '사진 추가' }).click();
+  const addDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
+  await addDialog.waitFor({ state: 'visible' });
+  await addDialog.locator('#scan-files').setInputFiles({
+    name: '긴문서.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdfBytes,
+  });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.scanner-dialog .scan-status');
+    return el && el.textContent.includes('이미 저장한 파일 1개');
+  });
+  await addDialog.locator('[data-done]').click();
+  assert.equal(await page.locator('.page-row').count(), savedCount);
+});
+
+test('importing a PDF with book mode selected splits each PDF page into two book pages', async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage();
+  t.after(async () => { await page.close(); });
+  await page.goto(origin, { waitUntil: 'networkidle' });
+
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.getByRole('radio', { name: '책 · 두 장' }).check();
+
+  const spreadPdf = await createSamplePdf(2, 'SPREAD', { width: 1190, height: 842 });
+  await dialog.locator('#scan-files').setInputFiles({
+    name: '펼친책.pdf',
+    mimeType: 'application/pdf',
+    buffer: spreadPdf,
+  });
+
+  await dialog.getByRole('button', { name: '완료 · 4장' }).waitFor({ state: 'visible', timeout: 25000 });
+  await dialog.getByRole('button', { name: '완료 · 4장' }).click();
+  await page.getByRole('heading', { name: '펼친책', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.page-row').count(), 4);
 });
 
 test('imported PDF pages support offline OCR, searchable PDF re-export, and offline PDF import after SW caching', async (t) => {
@@ -239,15 +278,22 @@ test('imported PDF pages support offline OCR, searchable PDF re-export, and offl
       };
       reg.active.postMessage({ type: 'skunk:prepare-optional-resources', groups }, [channel.port2]);
     });
-    await prepare(['pdf-import', 'ocr-eng', 'pdf-searchable']);
+    await prepare(['ocr-eng', 'pdf-searchable']);
   });
-
-  await context.setOffline(true);
-  const requestCountBeforeOffline = swRequests.length;
 
   await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
+  const preparePdfImport = dialog.getByRole('button', { name: 'PDF 가져오기 오프라인으로 준비' });
+  await preparePdfImport.waitFor({ state: 'visible', timeout: 15000 });
+  await preparePdfImport.click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.scanner-dialog [data-pdf-import-resource-status]');
+    return el && el.textContent.includes('PDF 가져오기 엔진을 오프라인으로 사용할 수 있어요.');
+  }, null, { timeout: 25000 });
+
+  await context.setOffline(true);
+  const requestCountBeforeOffline = swRequests.length;
 
   const pdfBytes = await createSamplePdf(2, 'OFFLINE');
   await dialog.locator('#scan-files').setInputFiles({

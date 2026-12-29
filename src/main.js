@@ -1296,28 +1296,58 @@ async function scan(doc, importOnly, trigger) {
           await pdfImport.rasterizePdf(blob, {
             signal,
             onProgress,
-            async onPage({ blob: pageBlob, thumbnail, width, height, pageNumber, totalPages }) {
+            async onPage({ blob: pageBlob, thumbnail, width, height }) {
               if (signal?.aborted) throw new DOMException('PDF 가져오기를 중단했어요.', 'AbortError');
               const source = {
                 id: id(),
                 blob: pageBlob,
-                settings: { mode: 'document', corners: fullCorners(), split: null, straighten: false, filter: 'color', turns: 0, erasures: [] },
+                settings: { mode, corners: fullCorners(), split: null, straighten: false, filter: 'color', turns: 0, erasures: [] },
               };
-              const page = {
-                id: id(),
-                sourceId: source.id,
-                side: 0,
-                width,
-                height,
-                image: pageBlob,
-                ocr: null,
-                ...(thumbnail ? { thumbnail } : {}),
-                ...(fileKey && pageNumber === totalPages ? { importedFileKey: fileKey } : {}),
-              };
+              let pages;
+              if (mode === 'book') {
+                const raw = await decodeImage(pageBlob);
+                try {
+                  pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
+                    try {
+                      const sideThumbnail = await thumbnailOrNull(canvas);
+                      return {
+                        id: id(),
+                        sourceId: source.id,
+                        side,
+                        width: canvas.width,
+                        height: canvas.height,
+                        image: await canvasBlob(canvas),
+                        ocr: null,
+                        ...(sideThumbnail ? { thumbnail: sideThumbnail } : {}),
+                        ...(fileKey ? { importedFileKey: fileKey } : {}),
+                      };
+                    } finally {
+                      if (canvas) {
+                        canvas.width = 0;
+                        canvas.height = 0;
+                      }
+                    }
+                  }));
+                } finally {
+                  raw.close?.();
+                }
+              } else {
+                pages = [{
+                  id: id(),
+                  sourceId: source.id,
+                  side: 0,
+                  width,
+                  height,
+                  image: pageBlob,
+                  ocr: null,
+                  ...(thumbnail ? { thumbnail } : {}),
+                  ...(fileKey ? { importedFileKey: fileKey } : {}),
+                }];
+              }
               const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-              await persistPages(receiving, [page], source);
-              savedPageCount += 1;
-              onPageSaved?.(1);
+              await persistPages(receiving, pages, source);
+              savedPageCount += pages.length;
+              onPageSaved?.(pages.length);
             },
           });
           return savedPageCount;

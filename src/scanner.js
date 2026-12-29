@@ -5,6 +5,13 @@ const IMPORT_HEADER_BYTES = 256 * 1024;
 export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
+import {
+  describePdfImportResourceStatus,
+  PDF_IMPORT_RESOURCE_GROUPS,
+  prepareDialogOptionalResources,
+  queryOptionalResources,
+  watchOptionalResourceConnection,
+} from './actions/optional-resources.js';
 
 const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
 const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
@@ -349,6 +356,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   let confirmingDiscard = false;
   let discardConfirmed = false;
   let focusBeforeDiscard = null;
+  let pdfImportResourceState = 'checking';
+  let pdfImportResourceRequest = 0;
 
   function warnBeforeUnload(event) {
     if (!dialog.open || ended) return;
@@ -396,6 +405,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <button type="button" class="button secondary" data-resume-cancelled hidden>중단한 파일 이어서 가져오기</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
+      ${importOnly ? `<section class="resource-panel" aria-label="PDF 가져오기 오프라인 준비">
+        <p aria-live="polite" tabindex="-1" data-pdf-import-resource-status>PDF 가져오기 엔진의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <button type="button" class="button secondary" data-prepare-pdf-import hidden>${icon('download')}PDF 가져오기 오프라인으로 준비</button>
+      </section>` : ''}
       <div class="scanner-discard-confirm" data-discard-confirm role="region" aria-label="미저장 촬영분 확인" hidden>
         <p id="scanner-discard-text" data-discard-text></p>
         <div class="actions-row">
@@ -451,6 +464,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const auto = dialog.querySelector('[data-auto]');
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
+  const pdfImportResourceStatus = dialog.querySelector('[data-pdf-import-resource-status]');
+  const preparePdfImportButton = dialog.querySelector('[data-prepare-pdf-import]');
   const discardConfirm = dialog.querySelector('[data-discard-confirm]');
   const discardText = dialog.querySelector('[data-discard-text]');
   const keepWorkingButton = dialog.querySelector('[data-keep-working]');
@@ -512,6 +527,32 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (key) cancelledFileKeys.set(file, key);
     }
   }
+  function applyPdfImportResourceState(progressData) {
+    if (!pdfImportResourceStatus || !preparePdfImportButton) return;
+    const progress = progressData && progressData.total ? ` (${progressData.completed}/${progressData.total})` : '';
+    if (pdfImportResourceState === 'preparing') {
+      pdfImportResourceStatus.textContent = `PDF 가져오기 엔진을 내려받는 중이에요.${progress} 창을 닫지 마세요.`;
+    } else if (pdfImportResourceState === 'checking') {
+      pdfImportResourceStatus.textContent = 'PDF 가져오기 엔진의 오프라인 준비 상태를 확인하는 중이에요…';
+    } else {
+      pdfImportResourceStatus.textContent = describePdfImportResourceStatus(pdfImportResourceState, navigator.onLine);
+    }
+    const showButton = pdfImportResourceState === 'missing' || pdfImportResourceState === 'error';
+    preparePdfImportButton.hidden = !showButton;
+    preparePdfImportButton.disabled = busy || !showButton || !navigator.onLine || pdfImportResourceState === 'preparing';
+  }
+
+  async function refreshPdfImportResourceStatus() {
+    if (!pdfImportResourceStatus || !preparePdfImportButton) return;
+    const request = ++pdfImportResourceRequest;
+    pdfImportResourceState = 'checking';
+    applyPdfImportResourceState();
+    const result = await queryOptionalResources(PDF_IMPORT_RESOURCE_GROUPS).catch(() => ({ state: 'unavailable' }));
+    if (request !== pdfImportResourceRequest || !dialog.isConnected) return;
+    pdfImportResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'missing';
+    applyPdfImportResourceState();
+  }
+
   function setImportProgress(current, total) {
     if (!importProgress) return;
     if (total > 0) {
@@ -681,6 +722,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
+    applyPdfImportResourceState();
   }
 
   function fitOverlay() {
@@ -1000,6 +1042,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               onPageSaved(savedCount) {
                 if (!(savedCount > 0)) return;
                 fileSavedPages += savedCount;
+                if (fileKey) {
+                  savedKeys.add(fileKey);
+                  resolvedIdentities.add(fileKey);
+                  resolvedIdentities.add(file);
+                }
                 noteSaved(savedCount);
                 pageCount += savedCount;
               },
@@ -1012,6 +1059,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             resolvedIdentities.add(fileKey);
             resolvedIdentities.add(file);
             savedFiles += 1;
+            if (pdf && pdfImportResourceState !== 'ready') void refreshPdfImportResourceStatus();
           } catch (error) {
             if (error?.name === 'AbortError' || importCancelRequested || ended) {
               if (fileSavedPages > 0) {
@@ -1023,7 +1071,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               break;
             }
             if (isQuotaError(error)) {
-              failed.push(...pending.slice(index).map((pendingFile) => ({
+              const remainingQuotaFiles = fileSavedPages > 0 ? pending.slice(index + 1) : pending.slice(index);
+              if (fileSavedPages > 0) partialCancelledPages += fileSavedPages;
+              failed.push(...remainingQuotaFiles.map((pendingFile) => ({
                 name: pendingFile.name,
                 reason: '저장 공간이 부족해 저장되지 않았어요',
                 file: pendingFile,
@@ -1033,12 +1083,16 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               quotaFailed = true;
               break;
             }
-            failed.push({
-              name: file.name,
-              reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
-              file,
-              key: fileKeys.get(file),
-            });
+            if (fileSavedPages > 0) {
+              partialCancelledPages += fileSavedPages;
+            } else {
+              failed.push({
+                name: file.name,
+                reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+                file,
+                key: fileKeys.get(file),
+              });
+            }
           }
         }
       }
@@ -1049,7 +1103,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       }
       if (partialCancelledPages > 0 && savedFiles === 0 && !failed.length && !batchCancelledFiles.length && !skipped.length) {
         syncUnresolvedFailures(failed, resolvedIdentities);
-        say([`PDF 변환을 중단했어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`, describeCancelledImport(cancelledFiles.length), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
+        say([
+          quotaFailed
+            ? `저장 공간이 부족해 PDF 변환을 멈췄어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`
+            : `PDF 변환을 중단했어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`,
+          quotaFailed ? quotaFailureGuidance('import') : '',
+          describeCancelledImport(cancelledFiles.length),
+          describeRemainingImportFailures(unresolvedFailures.length),
+        ].filter(Boolean).join(' '));
       } else {
         showImportResult({
           attempted: chosen.length - skipped.length,
@@ -1284,4 +1345,31 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     else void bring(dropped);
   });
   if (importOnly && trust.warnBeforePick) acknowledgeTrust();
+  preparePdfImportButton?.addEventListener('click', () => {
+    void prepareDialogOptionalResources({
+      dialog,
+      status: pdfImportResourceStatus,
+      trigger: preparePdfImportButton,
+      isPreparing: () => pdfImportResourceState === 'preparing',
+      nextRequest: () => ++pdfImportResourceRequest,
+      isCurrentRequest: (request) => request === pdfImportResourceRequest,
+      steps: [{ groups: PDF_IMPORT_RESOURCE_GROUPS }],
+      onStart: () => {
+        pdfImportResourceState = 'preparing';
+        applyPdfImportResourceState();
+      },
+      onProgress: applyPdfImportResourceState,
+      onComplete: (state) => {
+        pdfImportResourceState = state;
+        applyPdfImportResourceState();
+      },
+      focusTarget: (state) => (state === 'error' ? preparePdfImportButton : drop ?? done),
+    });
+  });
+  if (pdfImportResourceStatus && preparePdfImportButton) {
+    watchOptionalResourceConnection(dialog, () => {
+      if (pdfImportResourceState !== 'preparing') applyPdfImportResourceState();
+    });
+    void refreshPdfImportResourceStatus();
+  }
 }

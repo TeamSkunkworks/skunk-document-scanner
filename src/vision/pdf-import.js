@@ -58,19 +58,22 @@ export async function rasterizePdf(file, {
   ensurePdfWorker();
   const buffer = await file.arrayBuffer();
   throwIfAborted(signal);
-  const loadingTask = getDocument({
-    data: new Uint8Array(buffer),
-    isEvalSupported: false,
-    useSystemFonts: true,
-  });
+  let loadingTask;
   const onAbortLoad = () => {
     try {
-      void loadingTask.destroy();
+      void loadingTask?.destroy();
     } catch {}
   };
-  signal?.addEventListener('abort', onAbortLoad, { once: true });
   let pdfDoc;
   try {
+    signal?.addEventListener('abort', onAbortLoad, { once: true });
+    throwIfAborted(signal);
+    loadingTask = getDocument({
+      data: new Uint8Array(buffer),
+      isEvalSupported: false,
+      useSystemFonts: true,
+    });
+    if (signal?.aborted) onAbortLoad();
     pdfDoc = await loadingTask.promise;
   } catch (error) {
     if (signal?.aborted) throw pdfAbortError();
@@ -96,6 +99,7 @@ export async function rasterizePdf(file, {
       let page;
       let canvas;
       let renderTask;
+      let rendered;
       const onAbortRender = () => {
         try {
           renderTask?.cancel();
@@ -116,8 +120,10 @@ export async function rasterizePdf(file, {
         if (!ctx) throw new Error('캔버스를 초기화하지 못했어요.');
         ctx.fillStyle = WHITE;
         ctx.fillRect(0, 0, width, height);
-        renderTask = page.render({ canvasContext: ctx, viewport });
         signal?.addEventListener('abort', onAbortRender, { once: true });
+        throwIfAborted(signal);
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        if (signal?.aborted) onAbortRender();
         await renderTask.promise;
         throwIfAborted(signal);
         const [blob, thumbnail] = await Promise.all([
@@ -125,15 +131,7 @@ export async function rasterizePdf(file, {
           thumbnailOrNull(canvas),
         ]);
         throwIfAborted(signal);
-        if (canvas) {
-          canvas.width = 0;
-          canvas.height = 0;
-          canvas = null;
-        }
-        if (onPage) {
-          await onPage({ blob, thumbnail, width, height, pageNumber, totalPages });
-        }
-        renderedPages += 1;
+        rendered = { blob, thumbnail, width, height };
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError' || error?.name === 'RenderingCancelledException') {
           throw pdfAbortError();
@@ -149,6 +147,10 @@ export async function rasterizePdf(file, {
           page?.cleanup();
         } catch {}
       }
+      if (onPage) {
+        await onPage({ ...rendered, pageNumber, totalPages });
+      }
+      renderedPages += 1;
     }
     return { totalPages, renderedPages };
   } finally {

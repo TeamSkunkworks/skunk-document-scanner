@@ -1,4 +1,4 @@
-import { MAX_PAGE_SIDE, MAX_PIXELS } from './decode.js';
+import { fit, MAX_PAGE_SIDE, MAX_PIXELS } from './decode.js';
 
 export const DEFAULT_MAX_PDF_PAGES = 50;
 export const DEFAULT_PDF_RENDER_SCALE = 2.5;
@@ -27,18 +27,7 @@ export function pdfRenderScale(baseWidth, baseHeight, {
     throw new Error(PDF_IMPORT_INVALID_MESSAGE);
   }
   const safeTarget = Number.isFinite(targetScale) && targetScale > 0 ? targetScale : DEFAULT_PDF_RENDER_SCALE;
-  const sideScale = maxSide / Math.max(baseWidth, baseHeight);
-  const pixelScale = Math.sqrt(maxPixels / (baseWidth * baseHeight));
-  const scale = Math.min(safeTarget, sideScale, pixelScale);
-  let width = Math.max(1, Math.floor(baseWidth * scale));
-  let height = Math.max(1, Math.floor(baseHeight * scale));
-  if (width > maxSide) width = maxSide;
-  if (height > maxSide) height = maxSide;
-  while (width * height > maxPixels) {
-    if (width === 1 && height === 1) break;
-    if (width >= height && width > 1) width -= 1;
-    else height -= 1;
-  }
+  const [width, height] = fit(baseWidth * safeTarget, baseHeight * safeTarget, maxSide, maxPixels);
   return { scale: Math.min(width / baseWidth, height / baseHeight), width, height };
 }
 
@@ -62,13 +51,6 @@ export function classifyPdfError(error) {
   ) {
     return new Error(PDF_IMPORT_INVALID_MESSAGE, { cause: error });
   }
-  if (
-    msg === PDF_IMPORT_PASSWORD_MESSAGE
-    || msg === PDF_IMPORT_INVALID_MESSAGE
-    || msg === PDF_IMPORT_EMPTY_MESSAGE
-    || msg.startsWith('PDF는 한 파일당 최대 ')
-  ) {
-    return error;
-  }
-  return new Error(PDF_IMPORT_INVALID_MESSAGE, { cause: error });
+  if (error instanceof Error) return error;
+  return new Error('PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.', { cause: error });
 }

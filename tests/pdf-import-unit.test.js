@@ -63,6 +63,9 @@ test('classifyPdfError maps password, corrupt, and abort errors cleanly', () => 
   const aborted = new DOMException('cancelled', 'AbortError');
   assert.equal(classifyPdfError(aborted), aborted);
 
+  const canvasErr = new Error('Canvas context lost');
+  assert.equal(classifyPdfError(canvasErr), canvasErr);
+
   assert.equal(DEFAULT_MAX_PDF_PAGES, 50);
   assert.match(pdfTooManyPagesMessage(51), /50페이지/);
   assert.match(pdfTooManyPagesMessage(51), /51페이지/);
