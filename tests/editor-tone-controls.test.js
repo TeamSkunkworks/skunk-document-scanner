@@ -149,6 +149,7 @@ test('editor brightness and contrast sliders update preview, reset cleanly, pers
   const initialLuma = await canvasMeanLuma(initialCanvas);
 
   await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() => {
     window.__toneCanvasAdditions = 0;
     const stage = document.querySelector('.result-sheet');
