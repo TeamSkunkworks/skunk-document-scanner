@@ -59,9 +59,13 @@ export async function savePdfToBlob(pdf, pdfLib, options = {}) {
   checkAbort();
 
   const hasPassword = typeof password === 'string' && password.length > 0;
-  const encryptor = hasPassword ? await createPdfEncryptor(password) : null;
+  let encryptor = null;
   try {
     checkAbort();
+    if (hasPassword) {
+      encryptor = await createPdfEncryptor(password, { onAbortCheck: checkAbort });
+      checkAbort();
+    }
     const context = pdf.context;
     const {
       PDFCrossRefSection,

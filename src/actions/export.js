@@ -703,7 +703,7 @@ export function openExport(doc, currentPage = null) {
       clearPasswordErrors();
     }
     if (formatChanged || (!isPdfFormat && passwordEnabled)) {
-      clearPasswordInputs();
+      clearPasswordInputs({ uncheck: true });
     }
     lastExportFormat = format;
     const finishFocus = handoffDialogFocus(dialog, button);

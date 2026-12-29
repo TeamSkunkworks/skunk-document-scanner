@@ -45,22 +45,36 @@ function mod3First16Bytes(bytes) {
   return sum % 3;
 }
 
-async function computeHardenedHash(passwordBytes, salt, userKey48 = EMPTY_BYTES) {
-  let k = await digestBytes('SHA-256', concatBytes(passwordBytes, salt, userKey48));
+async function computeHardenedHash(passwordBytes, salt, userKey48 = EMPTY_BYTES, checkAbort = null) {
+  checkAbort?.();
+  const initialInput = concatBytes(passwordBytes, salt, userKey48);
+  let k = await digestBytes('SHA-256', initialInput);
+  initialInput.fill(0);
   let round = 0;
-  while (true) {
-    const unit = concatBytes(passwordBytes, k, userKey48);
-    const k1 = new Uint8Array(unit.byteLength * 64);
-    for (let i = 0; i < 64; i += 1) k1.set(unit, i * unit.byteLength);
-    const encrypted = await aesCbcEncryptNoPad(k.subarray(0, 16), k.subarray(16, 32), k1);
-    const rem = mod3First16Bytes(encrypted);
-    const algorithm = rem === 0 ? 'SHA-256' : rem === 1 ? 'SHA-384' : 'SHA-512';
-    k = await digestBytes(algorithm, encrypted);
-    const roundNumber = round + 1;
-    if (roundNumber >= 64 && encrypted[encrypted.byteLength - 1] <= roundNumber - 32) {
-      return k.subarray(0, 32);
+  try {
+    while (true) {
+      checkAbort?.();
+      const unit = concatBytes(passwordBytes, k, userKey48);
+      const k1 = new Uint8Array(unit.byteLength * 64);
+      for (let i = 0; i < 64; i += 1) k1.set(unit, i * unit.byteLength);
+      unit.fill(0);
+      const encrypted = await aesCbcEncryptNoPad(k.subarray(0, 16), k.subarray(16, 32), k1);
+      k1.fill(0);
+      const rem = mod3First16Bytes(encrypted);
+      const lastByte = encrypted[encrypted.byteLength - 1];
+      const algorithm = rem === 0 ? 'SHA-256' : rem === 1 ? 'SHA-384' : 'SHA-512';
+      const nextK = await digestBytes(algorithm, encrypted);
+      encrypted.fill(0);
+      k.fill(0);
+      k = nextK;
+      const roundNumber = round + 1;
+      if (roundNumber >= 64 && lastByte <= roundNumber - 32) {
+        return k.slice(0, 32);
+      }
+      round += 1;
     }
-    round += 1;
+  } finally {
+    k.fill(0);
   }
 }
 
@@ -88,43 +102,68 @@ function buildPermsPlaintext(permissions, encryptMetadata) {
   return perms;
 }
 
-export async function createPdfEncryptor(password) {
+export async function createPdfEncryptor(password, options = {}) {
   if (typeof password !== 'string' || password.length === 0) {
     throw new Error('PDF 비밀번호를 입력해 주세요.');
   }
+
+  const { signal, onAbortCheck } = options;
+  const checkAbort = onAbortCheck ?? (() => {
+    if (signal?.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
+  });
+  checkAbort();
 
   const userPasswordBytes = encodePasswordBytes(password);
   const ownerPasswordBytes = randomBytes(32);
   const fileKey = randomBytes(32);
   const fileId = randomBytes(16);
-
   const userSalt = randomBytes(16);
-  const userValidationSalt = userSalt.subarray(0, 8);
-  const userKeySalt = userSalt.subarray(8, 16);
-  const userHash = await computeHardenedHash(userPasswordBytes, userValidationSalt);
-  const uEntry = concatBytes(userHash, userValidationSalt, userKeySalt);
-  const userEncryptionKey = await computeHardenedHash(userPasswordBytes, userKeySalt);
-  const ueEntry = await aesCbcEncryptNoPad(userEncryptionKey, ZERO_IV, fileKey);
-
   const ownerSalt = randomBytes(16);
-  const ownerValidationSalt = ownerSalt.subarray(0, 8);
-  const ownerKeySalt = ownerSalt.subarray(8, 16);
-  const ownerHash = await computeHardenedHash(ownerPasswordBytes, ownerValidationSalt, uEntry);
-  const oEntry = concatBytes(ownerHash, ownerValidationSalt, ownerKeySalt);
-  const ownerEncryptionKey = await computeHardenedHash(ownerPasswordBytes, ownerKeySalt, uEntry);
-  const oeEntry = await aesCbcEncryptNoPad(ownerEncryptionKey, ZERO_IV, fileKey);
 
-  const permsPlaintext = buildPermsPlaintext(PERMISSIONS_ALL_USER, true);
-  const permsEntry = await aesCbcEncryptNoPad(fileKey, ZERO_IV, permsPlaintext);
+  let userHash = null;
+  let userEncryptionKey = null;
+  let ownerHash = null;
+  let ownerEncryptionKey = null;
+  let permsPlaintext = null;
+  let uEntry;
+  let ueEntry;
+  let oEntry;
+  let oeEntry;
+  let permsEntry;
+  let aesKey = null;
 
-  userPasswordBytes.fill(0);
-  ownerPasswordBytes.fill(0);
-  userEncryptionKey.fill(0);
-  ownerEncryptionKey.fill(0);
-  permsPlaintext.fill(0);
+  try {
+    const userValidationSalt = userSalt.subarray(0, 8);
+    const userKeySalt = userSalt.subarray(8, 16);
+    userHash = await computeHardenedHash(userPasswordBytes, userValidationSalt, EMPTY_BYTES, checkAbort);
+    uEntry = concatBytes(userHash, userValidationSalt, userKeySalt);
+    userEncryptionKey = await computeHardenedHash(userPasswordBytes, userKeySalt, EMPTY_BYTES, checkAbort);
+    ueEntry = await aesCbcEncryptNoPad(userEncryptionKey, ZERO_IV, fileKey);
 
-  let aesKey = await crypto.subtle.importKey('raw', fileKey, { name: 'AES-CBC' }, false, ['encrypt']);
-  fileKey.fill(0);
+    const ownerValidationSalt = ownerSalt.subarray(0, 8);
+    const ownerKeySalt = ownerSalt.subarray(8, 16);
+    ownerHash = await computeHardenedHash(ownerPasswordBytes, ownerValidationSalt, uEntry, checkAbort);
+    oEntry = concatBytes(ownerHash, ownerValidationSalt, ownerKeySalt);
+    ownerEncryptionKey = await computeHardenedHash(ownerPasswordBytes, ownerKeySalt, uEntry, checkAbort);
+    oeEntry = await aesCbcEncryptNoPad(ownerEncryptionKey, ZERO_IV, fileKey);
+
+    permsPlaintext = buildPermsPlaintext(PERMISSIONS_ALL_USER, true);
+    permsEntry = await aesCbcEncryptNoPad(fileKey, ZERO_IV, permsPlaintext);
+
+    checkAbort();
+    aesKey = await crypto.subtle.importKey('raw', fileKey, { name: 'AES-CBC' }, false, ['encrypt']);
+  } finally {
+    userPasswordBytes.fill(0);
+    ownerPasswordBytes.fill(0);
+    userSalt.fill(0);
+    ownerSalt.fill(0);
+    userHash?.fill(0);
+    userEncryptionKey?.fill(0);
+    ownerHash?.fill(0);
+    ownerEncryptionKey?.fill(0);
+    permsPlaintext?.fill(0);
+    fileKey.fill(0);
+  }
 
   async function encryptBytes(plaintext) {
     if (!aesKey) throw new Error('암호화 키가 이미 해제되었어요.');
@@ -200,6 +239,12 @@ export async function createPdfEncryptor(password) {
   function destroy() {
     aesKey = null;
     fileKey.fill(0);
+    fileId.fill(0);
+    uEntry.fill(0);
+    ueEntry.fill(0);
+    oEntry.fill(0);
+    oeEntry.fill(0);
+    permsEntry.fill(0);
   }
 
   return {

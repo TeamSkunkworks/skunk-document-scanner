@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as pdfLib from 'pdf-lib';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { describeExportFormats, validateExportPassword } from '../src/actions/export.js';
-import { encodePasswordBytes } from '../src/output/pdf-encrypt.js';
+import { createPdfEncryptor, encodePasswordBytes } from '../src/output/pdf-encrypt.js';
 import { savePdfToBlob } from '../src/output/pdf-stream-writer.js';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { resolve as resolveAsset } from './partial-export-asset-loader.js';
@@ -114,6 +115,70 @@ test('encodePasswordBytes truncates at UTF-8 codepoint boundaries within 127 byt
   assert.equal(decoder.decode(emojiLong), '😀'.repeat(31));
 });
 
+test('createPdfEncryptor rejects empty or non-string passwords', async () => {
+  for (const invalid of ['', null, undefined, 1234]) {
+    await assert.rejects(
+      () => createPdfEncryptor(invalid),
+      /PDF 비밀번호를 입력해 주세요/,
+    );
+  }
+});
+
+function deriveAlgorithm2BKey(passwordBytes, salt) {
+  let k = createHash('sha256').update(Buffer.concat([passwordBytes, salt])).digest();
+  let round = 0;
+  while (true) {
+    const unit = Buffer.concat([passwordBytes, k]);
+    const k1 = Buffer.alloc(unit.length * 64);
+    for (let i = 0; i < 64; i += 1) unit.copy(k1, i * unit.length);
+    const cipher = createCipheriv('aes-128-cbc', k.subarray(0, 16), k.subarray(16, 32));
+    cipher.setAutoPadding(false);
+    const encrypted = Buffer.concat([cipher.update(k1), cipher.final()]);
+    let sum = 0;
+    for (let i = 0; i < 16; i += 1) sum += encrypted[i];
+    const rem = sum % 3;
+    const alg = rem === 0 ? 'sha256' : rem === 1 ? 'sha384' : 'sha512';
+    k = createHash(alg).update(encrypted).digest();
+    const roundNumber = round + 1;
+    if (roundNumber >= 64 && encrypted[encrypted.length - 1] <= roundNumber - 32) {
+      return k.subarray(0, 32);
+    }
+    round += 1;
+  }
+}
+
+test('encrypted PDF /Perms decrypts to ISO 32000-2 Algorithm 10 plaintext (P=-4, 0xff*4, Tadb)', async () => {
+  const password = 'perms-verify-password';
+  const doc = makeDoc('권한검증', [{ text: '권한 테스트' }]);
+  const exported = await exportDocument(doc, 'pdf', undefined, { password });
+  const rawLatin1 = Buffer.from(await exported.blob.arrayBuffer()).toString('latin1');
+
+  const uHex = rawLatin1.match(/\/U\s*<([0-9a-fA-F]{96})>/)?.[1];
+  const ueHex = rawLatin1.match(/\/UE\s*<([0-9a-fA-F]{64})>/)?.[1];
+  const permsHex = rawLatin1.match(/\/Perms\s*<([0-9a-fA-F]{32})>/)?.[1];
+  assert.ok(uHex, 'missing /U hex string');
+  assert.ok(ueHex, 'missing /UE hex string');
+  assert.ok(permsHex, 'missing /Perms hex string');
+
+  const uBytes = Buffer.from(uHex, 'hex');
+  const ueBytes = Buffer.from(ueHex, 'hex');
+  const permsBytes = Buffer.from(permsHex, 'hex');
+  const userKeySalt = uBytes.subarray(40, 48);
+  const userEncryptionKey = deriveAlgorithm2BKey(Buffer.from(encodePasswordBytes(password)), userKeySalt);
+
+  const ueDecipher = createDecipheriv('aes-256-cbc', userEncryptionKey, Buffer.alloc(16));
+  ueDecipher.setAutoPadding(false);
+  const fileKey = Buffer.concat([ueDecipher.update(ueBytes), ueDecipher.final()]);
+
+  const permsDecipher = createDecipheriv('aes-256-ecb', fileKey, null);
+  permsDecipher.setAutoPadding(false);
+  const permsPlain = Buffer.concat([permsDecipher.update(permsBytes), permsDecipher.final()]);
+
+  assert.equal(permsPlain.readInt32LE(0), -4);
+  assert.deepEqual([...permsPlain.subarray(4, 8)], [0xff, 0xff, 0xff, 0xff]);
+  assert.equal(permsPlain.subarray(8, 12).toString('ascii'), 'Tadb');
+});
+
 test('encrypted PDF emits /Encrypt and /ID trailer entries, hides plaintext, and decrypts UTF-8 passwords via unpdf', async (t) => {
   const cases = [
     { password: 'SimplePass123!', openPasswords: ['SimplePass123!'] },
@@ -217,6 +282,28 @@ test('encrypted savePdfToBlob yields on large streams and aborts cleanly with Ab
     (error) => error?.name === 'AbortError',
   );
   assert.ok(yieldCount >= 1);
+});
+
+test('encrypted savePdfToBlob aborts cleanly during encryption key derivation', async () => {
+  const { PDFDocument } = pdfLib;
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+
+  const controller = new AbortController();
+  let checks = 0;
+  await assert.rejects(
+    savePdfToBlob(pdf, pdfLib, {
+      password: 'abort-during-kdf',
+      signal: controller.signal,
+      onAbortCheck: () => {
+        checks += 1;
+        if (checks >= 6) controller.abort();
+        if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
+      },
+    }),
+    (error) => error?.name === 'AbortError',
+  );
+  assert.ok(checks >= 6);
 });
 
 test('E2E: export dialog validates passwords, exports encrypted PDFs, clarifies non-PDF formats, and clears password state on close', { timeout: 90_000 }, async (t) => {
@@ -339,9 +426,15 @@ test('E2E: export dialog validates passwords, exports encrypted PDFs, clarifies 
   await dialog.locator('[data-format="txt"]').click();
   await ready.waitFor({ state: 'visible' });
   assert.match(await status.textContent(), /비밀번호 보호는 PDF 형식에만 적용돼요/);
+  assert.equal(await pwToggle.isChecked(), false);
+  assert.equal(await pwFields.isHidden(), true);
   assert.equal(await pwInput.inputValue(), '');
   assert.equal(await pwConfirm.inputValue(), '');
+  assert.doesNotMatch(await dialog.locator('[data-format="pdf"] small').textContent(), /비밀번호 보호/);
+  assert.doesNotMatch(await dialog.locator('[data-format="pdf-original"] small').textContent(), /비밀번호 보호/);
 
+  await pwToggle.check();
+  await pwFields.waitFor({ state: 'visible' });
   await pwInput.fill('임시비번');
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
