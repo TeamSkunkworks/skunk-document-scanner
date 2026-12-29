@@ -6,7 +6,8 @@ import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractImages, extractText, extractTextItems, getDocumentProxy } from 'unpdf';
-import { loadBookOrder, normalizeBookOrder, saveBookOrder } from '../src/scanner.js';
+import { normalizePageOrder, pageOrderLabel } from '../src/page-order.js';
+import { loadBookOrder, saveBookOrder } from '../src/scanner.js';
 import { build, preview } from './test-vite.js';
 
 async function videoFixture(path) {
@@ -679,9 +680,12 @@ test('book page-order storage helpers persist rtl and safely fall back to ltr', 
     getItem: (key) => (backing.has(key) ? backing.get(key) : null),
     setItem: (key, value) => backing.set(key, String(value)),
   };
-  assert.equal(normalizeBookOrder('rtl'), 'rtl');
-  assert.equal(normalizeBookOrder('ltr'), 'ltr');
-  assert.equal(normalizeBookOrder('unknown'), 'ltr');
+  assert.equal(normalizePageOrder('rtl'), 'rtl');
+  assert.equal(normalizePageOrder('ltr'), 'ltr');
+  assert.equal(normalizePageOrder('unknown'), 'ltr');
+  assert.equal(pageOrderLabel('rtl'), '우→좌');
+  assert.equal(pageOrderLabel('ltr'), '좌→우');
+  assert.equal(pageOrderLabel(undefined), '좌→우');
   assert.equal(loadBookOrder(storage), 'ltr');
   assert.equal(saveBookOrder('rtl', storage), 'rtl');
   assert.equal(loadBookOrder(storage), 'rtl');

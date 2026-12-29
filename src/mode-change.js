@@ -1,4 +1,5 @@
 import { isEditedOcr, preservedEditedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
+import { normalizePageOrder } from './page-order.js';
 
 function pageList(numbers) {
   return numbers.map((number) => `${number}페이지`).join(', ');
@@ -77,7 +78,7 @@ function splitPreserved(sourcePage, savedAt) {
 
 export function describeModeChange(pages, sourceId, toMode, pageOrder = 'ltr') {
   const to = toMode === 'book' ? 'book' : 'document';
-  const order = pageOrder === 'rtl' ? 'rtl' : 'ltr';
+  const order = normalizePageOrder(pageOrder);
   const entries = pages
     .map((page, index) => ({ page, number: index + 1 }))
     .filter(({ page }) => page.sourceId === sourceId);
@@ -126,7 +127,7 @@ export function buildModeChangePages({ pages, sourceId, mode, pageOrder = 'ltr',
     .sort((a, b) => (a.side ?? 0) - (b.side ?? 0));
   const importedFileKey = bySide.find((page) => page.importedFileKey)?.importedFileKey;
   if (mode === 'book') {
-    const order = pageOrder === 'rtl' ? 'rtl' : 'ltr';
+    const order = normalizePageOrder(pageOrder);
     const sides = order === 'rtl' && renders.length === 2 ? [1, 0] : renders.map((_, side) => side);
     const preserved = splitPreserved(bySide[0], savedAt);
     return sides.map((side, index) => {

@@ -12,6 +12,7 @@ import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
+import { normalizePageOrder } from './page-order.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -1266,7 +1267,7 @@ async function scan(doc, importOnly, trigger) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
-          const pageOrder = bookOrder === 'rtl' ? 'rtl' : 'ltr';
+          const pageOrder = normalizePageOrder(bookOrder);
           const source = {
             id: id(), blob,
             settings: {
@@ -1444,7 +1445,7 @@ async function editPage(doc, page, isCurrent) {
     const { erasures: oldSpots, filter: oldFilter, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
     const { erasures: newSpots, filter: newFilter, pageOrder: newPageOrder, ...newSpatial } = settings;
     const filterChanged = oldFilter !== newFilter;
-    const orderChanged = originalMode === 'book' && (oldPageOrder === 'rtl' ? 'rtl' : 'ltr') !== (newPageOrder === 'rtl' ? 'rtl' : 'ltr');
+    const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
     const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
     const changed = await settleAll(baseDoc.pages.map(async (item) => {

@@ -47,6 +47,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
+  if (settings.mode === 'book') settings.pageOrder = normalizePageOrder(settings.pageOrder);
   settings.erasures ??= [];
   const isBook = () => settings.mode === 'book';
   let autoSplitCache;
@@ -343,7 +344,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (sideSelect) sideSelect.value = String(activeSide);
     showTab('result');
     const modeMessage = nextMode === 'book'
-      ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.'
+      ? `책 모드로 바꿔 ${pageOrderLabel(settings.pageOrder)} 순으로 두 장 미리보기를 보여줘요.`
       : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.';
     const plan = planForMode(modeChangePlan(), settings);
     announce(plan ? `${modeMessage} ${plan.summaryText}` : modeMessage);

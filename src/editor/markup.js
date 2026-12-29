@@ -1,4 +1,7 @@
 import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
+import { normalizePageOrder, pageOrderLabel } from '../page-order.js';
+
+export { normalizePageOrder, pageOrderLabel };
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -6,8 +9,6 @@ export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
-export const normalizePageOrder = (order) => (order === 'rtl' ? 'rtl' : 'ltr');
-export const pageOrderLabel = (order) => (normalizePageOrder(order) === 'rtl' ? '우→좌' : '좌→우');
 
 export function sourceCanvasLabel(book) {
   return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
