@@ -71,6 +71,7 @@ test('E2E: closing the export dialog with dialog.close() aborts the active expor
 
     await page.getByRole('button', { name: '내보내기', exact: true }).click();
     const dialog = page.getByRole('dialog');
+    await dialog.waitFor({ state: 'visible' });
 
     await page.evaluate(() => {
       const OriginalAbortController = window.AbortController;
