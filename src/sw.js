@@ -98,8 +98,8 @@ function saveClientState() {
       headers: { 'content-type': 'application/json' },
     }));
     lastSavedClientState = serialized;
-  });
-  clientStateSaveQueue = task.catch(() => {});
+  }).catch(() => {});
+  clientStateSaveQueue = task;
   return task;
 }
 
