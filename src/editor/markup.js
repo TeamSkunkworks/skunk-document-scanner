@@ -1,4 +1,7 @@
 import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
+import { normalizePageOrder, pageOrderLabel } from '../page-order.js';
+
+export { normalizePageOrder, pageOrderLabel };
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -6,6 +9,17 @@ export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
+
+export function normalizeToneValue(value) {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-100, Math.min(100, Math.round(value)));
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function formatToneValue(value) {
+  const normalized = normalizeToneValue(value);
+  return normalized > 0 ? `+${normalized}` : String(normalized);
+}
 
 export function sourceCanvasLabel(book) {
   return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
@@ -16,8 +30,10 @@ export function resultCanvasLabel({ book, side } = {}) {
   return `보정 결과 미리보기 (${normalizeSide(side) === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
 }
 
-export function editorMarkup({ book, settings, side }) {
+export function editorMarkup({ book, settings, side, canSwapOrder = true }) {
   const normalizedSide = normalizeSide(side);
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
@@ -41,7 +57,7 @@ export function editorMarkup({ book, settings, side }) {
         <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
           <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
-        </div></div>
+        </div><div class="crop-magnifier" data-crop-magnifier aria-hidden="true" hidden><canvas width="112" height="112"></canvas></div></div>
         <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
         <p class="editor-hint" data-crop-hint>모서리를 끌거나, 모서리를 선택해 방향키·이동 버튼으로 테두리에 맞춰 주세요.</p>
         <p class="editor-hint" data-result-hint hidden>저장 전 스캔 결과를 확인하세요.</p>
@@ -55,6 +71,23 @@ export function editorMarkup({ book, settings, side }) {
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
+        <div class="tone-controls" data-tone-controls>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-brightness">밝기</label>
+              <span class="tone-value" data-brightness-value>${formatToneValue(brightness)}</span>
+            </div>
+            <input id="scan-brightness" type="range" min="-100" max="100" step="1" value="${brightness}">
+          </div>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-contrast">대비</label>
+              <span class="tone-value" data-contrast-value>${formatToneValue(contrast)}</span>
+            </div>
+            <input id="scan-contrast" type="range" min="-100" max="100" step="1" value="${contrast}">
+          </div>
+          <button type="button" class="button quiet tone-reset" data-tone-reset${brightness === 0 && contrast === 0 ? ' disabled' : ''}>밝기·대비 초기화</button>
+        </div>
         <div class="edit-pair">
           <button type="button" class="button secondary" data-rotate-left>${icon('rotate-left')}왼쪽으로 회전</button>
           <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
@@ -77,6 +110,8 @@ export function editorMarkup({ book, settings, side }) {
         </div>
         <div class="book-controls" data-book-controls${book ? '' : ' hidden'}>
           <label class="field">미리 볼 페이지<select data-side><option value="0"${normalizedSide === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${normalizedSide === 1 ? ' selected' : ''}>오른쪽</option></select></label>
+          <p class="field-hint" data-order-label>페이지 순서: ${pageOrderLabel(settings.pageOrder)}</p>
+          <button type="button" class="button quiet" data-swap-order${canSwapOrder ? '' : ' disabled'}>좌우 순서 바꾸기</button>
           <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
           <button type="button" class="button quiet" data-spread-rotate>펼친 면 회전</button>
@@ -137,9 +172,13 @@ export function showModeConfirm({ modeConfirm, modeConfirmText, saveButton, mode
   modeCancelButton.focus();
 }
 
-export function syncModeUi({ dialog, settings, originalMode, modeChangePlan, bookControls, modeNote, modeConfirm, saveButton }) {
+export function syncModeUi({ dialog, settings, originalMode, modeChangePlan, bookControls, modeNote, modeConfirm, saveButton, canSwapOrder = true }) {
   const isBook = settings.mode === 'book';
   bookControls.hidden = !isBook;
+  const orderLabel = bookControls.querySelector('[data-order-label]');
+  if (orderLabel) orderLabel.textContent = `페이지 순서: ${pageOrderLabel(settings.pageOrder)}`;
+  const swapOrderButton = bookControls.querySelector('[data-swap-order]');
+  if (swapOrderButton) swapOrderButton.disabled = !canSwapOrder;
   const plan = planForMode(modeChangePlan, settings);
   modeNote.hidden = !plan;
   if (plan) modeNote.textContent = plan.summaryText;

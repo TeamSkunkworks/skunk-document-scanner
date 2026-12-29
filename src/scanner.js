@@ -12,10 +12,39 @@ import {
   queryOptionalResources,
   watchOptionalResourceConnection,
 } from './actions/optional-resources.js';
+import { normalizePageOrder } from './page-order.js';
 
 const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
 const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
 const SHA256_YIELD_INTERVAL_MS = 16;
+const BOOK_ORDER_STORAGE_KEY = 'skunk.book-page-order';
+
+function scannerStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadBookOrder(storage = scannerStorage()) {
+  if (!storage) return 'ltr';
+  try {
+    return normalizePageOrder(storage.getItem(BOOK_ORDER_STORAGE_KEY));
+  } catch {
+    return 'ltr';
+  }
+}
+
+export function saveBookOrder(order, storage = scannerStorage()) {
+  const normalized = normalizePageOrder(order);
+  if (!storage) return normalized;
+  try {
+    storage.setItem(BOOK_ORDER_STORAGE_KEY, normalized);
+  } catch {
+  }
+  return normalized;
+}
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -325,6 +354,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const mediaDevices = navigator.mediaDevices;
   const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
+  let bookOrder = loadBookOrder();
   let saved = 0;
   const savedKeys = new Set(initialSavedKeys);
   let unresolvedFailures = [];
@@ -378,10 +408,16 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     ${dialogHeader(importOnly ? '사진·PDF 가져오기' : '새 스캔', importOnly ? '가져온 사진과 PDF는 이 브라우저 출처에 저장됩니다.' : '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
     <div class="scanner-body">
       <div class="scanner-options">
-        <fieldset class="segmented" aria-label="스캔 유형">
-          <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
-          <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
-        </fieldset>
+        <div class="scanner-mode-group">
+          <fieldset class="segmented" aria-label="스캔 유형">
+            <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
+            <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
+          </fieldset>
+          <fieldset class="segmented" aria-label="책 페이지 순서" data-book-order hidden>
+            <label><input type="radio" name="book-order" value="ltr"${bookOrder === 'ltr' ? ' checked' : ''}><span>좌→우</span></label>
+            <label><input type="radio" name="book-order" value="rtl"${bookOrder === 'rtl' ? ' checked' : ''}><span>우→좌</span></label>
+          </fieldset>
+        </div>
         ${liveCamera ? `<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>
           <select aria-label="카메라 선택" data-camera hidden disabled><option value="" disabled>연결된 카메라 없음</option></select>` : ''}
       </div>
@@ -462,6 +498,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const done = dialog.querySelector('[data-done]');
   const shutter = dialog.querySelector('[data-shutter]');
   const auto = dialog.querySelector('[data-auto]');
+  const bookOrderGroup = dialog.querySelector('[data-book-order]');
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
   const pdfImportResourceStatus = dialog.querySelector('[data-pdf-import-resource-status]');
@@ -757,7 +794,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
       shootSerial = ++captureSerial;
-      noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
+      noteSaved(await append(blob, { pixels, mode, bookOrder, corners: observation?.corners ?? null }));
       lastCapture = observation;
       lastCaptureSerial = shootSerial;
       stableFrames = 0;
@@ -767,7 +804,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (auto) auto.checked = false;
       if (blob) {
         const quota = isQuotaError(error);
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, bookOrder, corners: observation?.corners ?? null }, quota });
         updateRetryButton();
         say(quota
           ? quotaFailureGuidance('capture')
@@ -1033,6 +1070,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             const fileKey = fileKeys.get(file);
             const count = await append(file, {
               mode,
+              bookOrder,
               fileKey,
               signal: importAbortController.signal,
               onProgress({ pageNumber, totalPages }) {
@@ -1199,9 +1237,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
+  const bookOrderMessage = () => (bookOrder === 'rtl'
+    ? '펼친 책을 찍으면 오른쪽, 왼쪽 순으로 두 장을 저장해요.'
+    : '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.');
+
   dialog.addEventListener('change', (event) => {
     if (event.target.name === 'mode') {
       mode = event.target.value;
+      if (bookOrderGroup) bookOrderGroup.hidden = mode !== 'book';
       lastFrame = lastCapture = null;
       lastCaptureSerial = 0;
       stableFrames = 0;
@@ -1209,7 +1252,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (center) center.hidden = mode !== 'book';
       syncMutedVideoState();
       if (isVideoMuted()) say(mutedMessage);
-      else if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
+      else if (!hasLiveVideo()) say(mode === 'book' ? bookOrderMessage() : '종이 한 장을 스캔합니다.');
+    }
+    if (event.target.name === 'book-order') {
+      bookOrder = saveBookOrder(event.target.value);
+      syncMutedVideoState();
+      if (isVideoMuted()) say(mutedMessage);
+      else if (mode === 'book') say(bookOrderMessage());
     }
     if (event.target === auto) {
       stableFrames = 0;

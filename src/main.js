@@ -12,6 +12,7 @@ import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
+import { normalizePageOrder } from './page-order.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -852,7 +853,7 @@ async function saveAsNewDocument(doc, options = {}) {
       copiedSources.push({
         id: copyId,
         blob: page.image,
-        settings: { mode: 'document', corners: fullCorners(), split: null, straighten: true, filter: 'color', turns: 0, erasures: [] },
+        settings: { mode: 'document', corners: fullCorners(), split: null, straighten: true, filter: 'color', brightness: 0, contrast: 0, turns: 0, erasures: [] },
       });
     }
   }
@@ -1279,7 +1280,7 @@ async function scan(doc, importOnly, trigger) {
         added.push(...pages);
         newest = pages[0].id;
       }
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
         const { isPdfFile, loadPdfImporter, PDF_IMPORT_OFFLINE_MESSAGE } = await import('./vision/pdf-import-helpers.js');
         if (!pixels && isPdfFile(blob)) {
           let pdfImport;
@@ -1291,6 +1292,7 @@ async function scan(doc, importOnly, trigger) {
             }
             throw error;
           }
+          const pageOrder = normalizePageOrder(bookOrder);
           let savedPageCount = 0;
           await pdfImport.rasterizePdf(blob, {
             signal,
@@ -1300,13 +1302,28 @@ async function scan(doc, importOnly, trigger) {
               const source = {
                 id: id(),
                 blob: pageBlob,
-                settings: { mode, corners: fullCorners(), split: null, straighten: false, filter: 'color', turns: 0, erasures: [] },
+                settings: {
+                  mode,
+                  ...(mode === 'book' ? { pageOrder } : {}),
+                  corners: fullCorners(),
+                  split: null,
+                  straighten: false,
+                  filter: 'color',
+                  brightness: 0,
+                  contrast: 0,
+                  turns: 0,
+                  erasures: [],
+                },
               };
               let pages;
               if (mode === 'book') {
                 const raw = await decodeImage(pageBlob);
                 try {
-                  pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
+                  const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
+                  const ordered = pageOrder === 'rtl' && rendered.length === 2
+                    ? [rendered[1], rendered[0]]
+                    : rendered;
+                  pages = await settleAll(ordered.map(async ({ canvas, side }) => {
                     try {
                       const sideThumbnail = await thumbnailOrNull(canvas);
                       return {
@@ -1354,12 +1371,28 @@ async function scan(doc, importOnly, trigger) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
+          const pageOrder = normalizePageOrder(bookOrder);
           const source = {
             id: id(), blob,
-            settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+            settings: {
+              mode,
+              ...(mode === 'book' ? { pageOrder } : {}),
+              corners: detected ?? fullCorners(),
+              split: null,
+              straighten: true,
+              filter: 'auto',
+              brightness: 0,
+              contrast: 0,
+              turns: 0,
+              erasures: [],
+            },
           };
           const importedFileKey = pixels ? undefined : fileKey;
-          const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
+          const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
+          const ordered = mode === 'book' && pageOrder === 'rtl' && rendered.length === 2
+            ? [rendered[1], rendered[0]]
+            : rendered;
+          const pages = await settleAll(ordered.map(async ({ canvas, side }) => {
             try {
               const thumbnail = await thumbnailOrNull(canvas);
               return {
@@ -1432,13 +1465,24 @@ async function editPage(doc, page, isCurrent) {
   if (!isCurrent()) return;
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const targetMode = originalMode === 'book' ? 'document' : 'book';
-  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode);
+  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
   let preservedCount = 0;
   let modeChangeSaved = false;
   let preservedAsNew = false;
   let editorBase = doc;
-  function refreshModeChangePlan(baseDoc = editorBase) {
-    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode);
+  function hasBothSpreadSides(baseDoc = editorBase) {
+    if (originalMode !== 'book') return true;
+    let hasLeft = false;
+    let hasRight = false;
+    for (const item of baseDoc.pages) {
+      if (item.sourceId !== original.id) continue;
+      if (item.side === 0) hasLeft = true;
+      else if (item.side === 1) hasRight = true;
+    }
+    return hasLeft && hasRight;
+  }
+  function refreshModeChangePlan(baseDoc = editorBase, pageOrder = 'ltr') {
+    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode, pageOrder);
     return modeChangePlan;
   }
   async function buildEdited(baseDoc, settings, renderSide) {
@@ -1470,6 +1514,7 @@ async function editPage(doc, page, isCurrent) {
           pages: baseDoc.pages,
           sourceId: original.id,
           mode: settings.mode,
+          pageOrder: settings.pageOrder,
           renders: rendered,
           makeId: id,
           savedAt: Date.now(),
@@ -1489,16 +1534,18 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }
-    const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
-    const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
+    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
+    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, pageOrder: newPageOrder, ...newSpatial } = settings;
     const filterChanged = oldFilter !== newFilter;
+    const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
+    const toneChanged = oldFilter !== newFilter || oldBrightness !== newBrightness || oldContrast !== newContrast;
     const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
     const changed = await settleAll(baseDoc.pages.map(async (item) => {
       if (item.sourceId !== original.id) return item;
       const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
       const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
-      if (!filterChanged && !spatialChanged && !spotsChanged) return item;
+      if (!toneChanged && !spatialChanged && !spotsChanged) return item;
       const canvas = renderSide(item.side);
       try {
         const thumbnail = await thumbnailOrNull(canvas);
@@ -1522,7 +1569,15 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }));
-    return { nextDoc: { ...baseDoc, pages: changed }, nextPreservedCount };
+    const finalPages = [...changed];
+    if (orderChanged) {
+      const leftIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 0);
+      const rightIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 1);
+      if (leftIndex !== -1 && rightIndex !== -1) {
+        [finalPages[leftIndex], finalPages[rightIndex]] = [finalPages[rightIndex], finalPages[leftIndex]];
+      }
+    }
+    return { nextDoc: { ...baseDoc, pages: finalPages }, nextPreservedCount };
   }
   function noteBuilt(built) {
     if (built.replacements) {
@@ -1535,7 +1590,8 @@ async function editPage(doc, page, isCurrent) {
     }
   }
   await openEditor({ source: original, side: page.side, isCurrent,
-    getModeChangePlan: () => modeChangePlan,
+    getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
+    canSwapOrder: () => hasBothSpreadSides(editorBase),
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
