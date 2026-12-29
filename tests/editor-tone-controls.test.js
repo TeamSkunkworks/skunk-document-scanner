@@ -162,11 +162,12 @@ test('editor brightness and contrast sliders update preview, reset cleanly, pers
     observer.observe(stage, { childList: true });
     window.__stopToneObserver = () => observer.disconnect();
   });
-  const brighterCanvas = await waitForPreviewRender(page, async () => {
-    await setRangeValue(brightnessInput, 10);
-    await setRangeValue(brightnessInput, 20);
-    await setRangeValue(brightnessInput, 35);
-  });
+  const brighterCanvas = await waitForPreviewRender(page, () => brightnessInput.evaluate((el) => {
+    for (const value of [10, 20, 35]) {
+      el.value = String(value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }));
   await page.waitForTimeout(250);
   const renderCount = await page.evaluate(() => {
     window.__stopToneObserver?.();
