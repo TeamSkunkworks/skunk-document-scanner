@@ -985,7 +985,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
           ? active
           : saveButton.disabled
-            ? dialog.querySelector('[data-close]')
+            ? dialog.querySelector('[data-close]') ?? saveButton
             : saveButton);
       if (dialog.open) syncAutoSplitInput();
     }

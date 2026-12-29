@@ -115,10 +115,11 @@ async function crossTopRightPastBottomLeft(page, dialog) {
   await waitTwoFrames(page);
 }
 
-async function verifyForcedFailedSaveKeepsDisabled(page, dialog) {
+async function verifyForcedFailedSaveKeepsDisabled(page, dialog, { expectFocusOnClose = false } = {}) {
   await page.evaluate(() => {
     const button = document.querySelector('[data-save]');
     button.disabled = false;
+    button.focus();
     button.click();
   });
   await page.waitForFunction(() => {
@@ -128,6 +129,13 @@ async function verifyForcedFailedSaveKeepsDisabled(page, dialog) {
   await waitTwoFrames(page);
   assert.equal(await dialog.locator('[data-save]').isDisabled(), true);
   assert.match(await dialog.locator('.inline-message').textContent(), /문서 영역이 올바르지 않습니다/);
+  if (expectFocusOnClose) {
+    const focused = await page.evaluate(() => {
+      const active = document.activeElement;
+      return Boolean(active && active.hasAttribute('data-close'));
+    });
+    assert.equal(focused, true);
+  }
 }
 
 test('document mode disables save on crossed corners, keeps it disabled after failed save, and re-enables when restored', { timeout: 90_000 }, async (t) => {
@@ -146,6 +154,38 @@ test('document mode disables save on crossed corners, keeps it disabled after fa
   assert.match(await dialog.locator('.inline-message').textContent(), /문서 영역이 올바르지 않습니다/);
 
   await verifyForcedFailedSaveKeepsDisabled(page, dialog);
+
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+  await waitTwoFrames(page);
+  assert.equal(await dialog.locator('[data-save]').isDisabled(), false);
+  assert.equal((await dialog.locator('.inline-message').textContent()).trim(), '');
+
+  await dialog.getByRole('button', { name: '원래대로 되돌리기' }).click();
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('auto-spine book mode disables save on crossed corners, keeps it disabled after failed save, and re-enables when restored', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const fixture = await createFixture(browser, { book: true });
+  const { page, errors, externalRequests } = await openScenario(browser, origin, t);
+
+  await importPhoto(page, fixture, { book: true });
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('[data-corner="1"]').waitFor();
+  await waitTwoFrames(page);
+  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await waitTwoFrames(page);
+
+  await crossTopRightPastBottomLeft(page, dialog);
+  assert.equal(await dialog.locator('[data-save]').isDisabled(), true);
+  assert.match(await dialog.locator('.inline-message').textContent(), /문서 영역이 올바르지 않습니다/);
+
+  await verifyForcedFailedSaveKeepsDisabled(page, dialog, { expectFocusOnClose: true });
 
   await dialog.getByRole('button', { name: '전체 사진' }).click();
   await waitTwoFrames(page);
