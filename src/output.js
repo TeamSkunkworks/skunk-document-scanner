@@ -1,7 +1,7 @@
 import { resolveExportBasename, safeName } from './filename.js';
 import { makePdf, throwIfAborted, yieldToPaint } from './output/pdf-export.js';
 import { normalizeOcrText } from './output/search-lines.js';
-import { prepareJpgZip } from './output/zip-limits.js';
+import { pageImageExtension, prepareJpgZip } from './output/zip-limits.js';
 import { createZipPassThroughWriter } from './zip-stream.js';
 
 export { releaseOcrWorker, recognizePages } from './output/ocr-engine.js';
@@ -46,7 +46,13 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
   throwIfAborted(signal);
   const { pages, pageNumbers } = selectExportPages(doc, options);
   const targetDoc = pages === doc.pages ? doc : { ...doc, pages };
-  const extension = format === 'txt' ? '.txt' : format === 'pdf' || format === 'pdf-original' ? '.pdf' : format === 'jpg' ? (targetDoc.pages.length === 1 ? '.jpg' : '.zip') : '';
+  const extension = format === 'txt'
+    ? '.txt'
+    : format === 'pdf' || format === 'pdf-original'
+      ? '.pdf'
+      : format === 'jpg'
+        ? (targetDoc.pages.length === 1 ? pageImageExtension(targetDoc.pages[0].image) : '.zip')
+        : '';
   const basename = resolveExportBasename(options.customFilename, extension) || safeName(targetDoc.title);
   if (format === 'txt') {
     const text = formatTxtExport(targetDoc.pages, pageNumbers);
@@ -67,7 +73,7 @@ export async function exportDocument(doc, format, onProgress, options = {}) {
       throwIfAborted(signal);
       onProgress?.({ completed: 1, total: 1 });
       throwIfAborted(signal);
-      return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
+      return { blob: targetDoc.pages[0].image, filename: `${basename}${extension}` };
     }
     const entryName = prepareJpgZip(targetDoc.pages, basename);
     const writer = await createZipPassThroughWriter({

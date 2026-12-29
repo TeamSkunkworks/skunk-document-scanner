@@ -73,6 +73,44 @@ export function throwIfAborted(signal) {
   if (signal?.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
 }
 
+function isPngBytes(bytes) {
+  return bytes.length >= 8
+    && bytes[0] === 0x89
+    && bytes[1] === 0x50
+    && bytes[2] === 0x4e
+    && bytes[3] === 0x47
+    && bytes[4] === 0x0d
+    && bytes[5] === 0x0a
+    && bytes[6] === 0x1a
+    && bytes[7] === 0x0a;
+}
+
+function isJpegBytes(bytes) {
+  return bytes.length >= 3
+    && bytes[0] === 0xff
+    && bytes[1] === 0xd8
+    && bytes[2] === 0xff;
+}
+
+async function embedPageImage(pdf, imageBlob) {
+  const buffer = await imageBlob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const mime = typeof imageBlob?.type === 'string' ? imageBlob.type.split(';')[0].trim().toLowerCase() : '';
+  if (isJpegBytes(bytes)) {
+    return pdf.embedJpg(buffer);
+  }
+  if (isPngBytes(bytes)) {
+    return pdf.embedPng(buffer);
+  }
+  if (mime === 'image/jpeg') {
+    return pdf.embedJpg(buffer);
+  }
+  if (mime === 'image/png') {
+    return pdf.embedPng(buffer);
+  }
+  throw new Error('지원하지 않는 페이지 이미지 형식이에요. JPG 또는 PNG 형식만 PDF로 내보낼 수 있어요.');
+}
+
 export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {}) {
   const signal = options?.signal;
   throwIfAborted(signal);
@@ -106,7 +144,7 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
 
   for (const [pageIndex, source] of doc.pages.entries()) {
     throwIfAborted(signal);
-    const image = await pdf.embedJpg(await source.image.arrayBuffer());
+    const image = await embedPageImage(pdf, source.image);
     throwIfAborted(signal);
     const { width, height } = fitA4
       ? image.scaleToFit(...PageSizes.A4)

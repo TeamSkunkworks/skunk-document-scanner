@@ -34,7 +34,9 @@ export async function readAsset(url, label, signal) {
     if (signal?.aborted || isAbortError(error)) throw ocrAbortError();
     throw new Error(`${label} 파일을 불러올 수 없습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`, { cause: error });
   }
-  throw new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`);
+  const error = new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`);
+  error.code = 'connection';
+  throw error;
 }
 
 function createOcrWorker() {
