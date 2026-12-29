@@ -348,7 +348,12 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
     singleBox.y + singleBox.height * (180 / 600),
   ));
 
-  const countCanvasColors = (selector) => page.locator(selector).evaluate((el) => {
+  const countCanvasColors = async (selector) => {
+    await page.waitForFunction((sel) => {
+      const el = document.querySelector(sel);
+      return !el || el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0);
+    }, selector);
+    return page.locator(selector).evaluate((el) => {
     const canvas = document.createElement('canvas');
     canvas.width = el.naturalWidth || el.width;
     canvas.height = el.naturalHeight || el.height;
@@ -367,7 +372,8 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
       if (b > 170 && r < 80 && g < 80) blue++;
     }
     return { red, green, blue };
-  });
+    });
+  };
 
   const beforeSingle = await countCanvasColors('.result-stage canvas');
   assert.equal(beforeSingle.red, 0);
@@ -556,7 +562,12 @@ test('editor keeps erasure on the opposite page after the gutter crosses its cen
   const { page, errors, externalRequests } = await startBuiltApp(t);
   const fixtures = await createMarkerFixtures(page);
 
-  const countCanvasColors = (selector) => page.locator(selector).evaluate((el) => {
+  const countCanvasColors = async (selector) => {
+    await page.waitForFunction((sel) => {
+      const el = document.querySelector(sel);
+      return !el || el.tagName !== 'IMG' || (el.complete && el.naturalWidth > 0);
+    }, selector);
+    return page.locator(selector).evaluate((el) => {
     const canvas = document.createElement('canvas');
     canvas.width = el.naturalWidth || el.width;
     canvas.height = el.naturalHeight || el.height;
@@ -575,7 +586,8 @@ test('editor keeps erasure on the opposite page after the gutter crosses its cen
       if (b > 170 && r < 80 && g < 80) blue++;
     }
     return { red, green, blue };
-  });
+    });
+  };
 
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   await importDocument(page, fixtures.book, { book: true });
