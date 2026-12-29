@@ -36,6 +36,7 @@ export function saveBookOrder(order, storage = scannerStorage()) {
   } catch {
   }
   return normalized;
+}
 
 const CAPTURE_FILTER_ORDER = ['auto', 'color', 'gray', 'bw'];
 const CAPTURE_FILTER_LABELS = {
