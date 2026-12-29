@@ -215,13 +215,45 @@ function paperGrid({ width, height, data }) {
   return { grid, columns, rows };
 }
 
-function applyFilter(raster, filter) {
-  const { width, height, data } = raster;
-  if (filter === 'gray') {
-    for (let p = 0; p < data.length; p += 4) data[p] = data[p + 1] = data[p + 2] = luma(data[p], data[p + 1], data[p + 2]);
+function buildToneLut(brightness, contrast) {
+  const lut = new Uint8ClampedArray(256);
+  const offset = brightness * 1.28;
+  const factor = 2 ** (contrast / 50);
+  for (let i = 0; i < 256; i++) {
+    lut[i] = Math.round((i - 128) * factor + 128 + offset);
+  }
+  return lut;
+}
+
+function applyToneLut(data, lut, grayscale = false) {
+  if (grayscale) {
+    for (let p = 0; p < data.length; p += 4) {
+      const value = lut[data[p]];
+      data[p] = data[p + 1] = data[p + 2] = value;
+    }
     return;
   }
-  if (filter !== 'auto' && filter !== 'bw') return;
+  for (let p = 0; p < data.length; p += 4) {
+    data[p] = lut[data[p]];
+    data[p + 1] = lut[data[p + 1]];
+    data[p + 2] = lut[data[p + 2]];
+  }
+}
+
+export function applyFilter(raster, filter, tone) {
+  const { width, height, data } = raster;
+  const brightness = Number.isFinite(tone?.brightness) ? clamp(tone.brightness, -100, 100) : 0;
+  const contrast = Number.isFinite(tone?.contrast) ? clamp(tone.contrast, -100, 100) : 0;
+  const hasTone = brightness !== 0 || contrast !== 0;
+  if (filter === 'gray') {
+    for (let p = 0; p < data.length; p += 4) data[p] = data[p + 1] = data[p + 2] = luma(data[p], data[p + 1], data[p + 2]);
+    if (hasTone) applyToneLut(data, buildToneLut(brightness, contrast), true);
+    return;
+  }
+  if (filter !== 'auto' && filter !== 'bw') {
+    if (hasTone) applyToneLut(data, buildToneLut(brightness, contrast));
+    return;
+  }
   const { grid, columns, rows } = paperGrid(raster);
   const from = new Uint8Array(width);
   const blend = new Float32Array(width);
@@ -230,6 +262,8 @@ function applyFilter(raster, filter) {
     from[x] = Math.min(Math.max(0, columns - 2), Math.floor(column));
     blend[x] = column - from[x];
   }
+  const bwLumaOffset = brightness * 0.5;
+  const bwMarginScale = 2 ** (-contrast / 100);
   const row = new Float32Array(columns + 1);
   for (let y = 0; y < height; y++) {
     const r = clamp((y + 0.5) * rows / height - 0.5, 0, rows - 1);
@@ -248,8 +282,14 @@ function applyFilter(raster, filter) {
       const g = data[p + 1];
       const b = data[p + 2];
       if (filter === 'bw') {
-        const threshold = Math.max(8, paper - clamp(paper * 0.19, 16, 43));
-        data[p] = data[p + 1] = data[p + 2] = luma(r, g, b) < threshold ? 0 : 255;
+        if (hasTone) {
+          const adjustedLuma = clamp(luma(r, g, b) + bwLumaOffset, 0, 255);
+          const threshold = clamp(paper - clamp(paper * 0.19, 16, 43) * bwMarginScale, 8, 252);
+          data[p] = data[p + 1] = data[p + 2] = adjustedLuma < threshold ? 0 : 255;
+        } else {
+          const threshold = Math.max(8, paper - clamp(paper * 0.19, 16, 43));
+          data[p] = data[p + 1] = data[p + 2] = luma(r, g, b) < threshold ? 0 : 255;
+        }
       } else if (paper < 242) {
         const maximum = Math.max(r, g, b);
         const saturation = (maximum - Math.min(r, g, b)) / Math.max(1, maximum);
@@ -261,6 +301,9 @@ function applyFilter(raster, filter) {
         data[p + 2] = b * multiplier;
       }
     }
+  }
+  if (hasTone && filter === 'auto') {
+    applyToneLut(data, buildToneLut(brightness, contrast));
   }
 }
 
@@ -530,7 +573,10 @@ function eraseSpot({ width, height, data }, spot) {
 }
 
 function finishPage(raster, settings, side, resolve) {
-  applyFilter(raster, settings.filter);
+  applyFilter(raster, settings.filter, {
+    brightness: settings.brightness ?? 0,
+    contrast: settings.contrast ?? 0,
+  });
   for (const spot of settings.erasures ?? []) {
     if (!spot) continue;
     const hasSource = Number.isFinite(spot.sx) && Number.isFinite(spot.sy) && Number.isFinite(spot.sr);
