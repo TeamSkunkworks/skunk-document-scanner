@@ -1284,6 +1284,11 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
     try {
       const removed = await onRemoveCapture({ sourceId: current.sourceId, pageIds: current.pageIds });
       const removedCount = Number(removed?.removedCount ?? current.count ?? 0);
+      if (!(removedCount > 0)) {
+        syncCapturePreview();
+        say('삭제할 촬영본을 찾지 못했어요.');
+        return;
+      }
       captures.pop();
       if (current.fileKey) savedKeys.delete(current.fileKey);
       saved = Math.max(0, saved - removedCount);
@@ -1332,7 +1337,12 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
 
   previewButton?.addEventListener('click', () => {
     if (busy || ended || !captures.length) return;
-    setQuickActionsOpen(!quickActionsOpen);
+    const nextOpen = !quickActionsOpen;
+    setQuickActionsOpen(nextOpen);
+    if (nextOpen) {
+      const firstAction = [retakeButton, rotateButton, filterButton, dismissButton].find(canFocusControl);
+      firstAction?.focus();
+    }
   });
   retakeButton?.addEventListener('click', () => void retakeLastCapture());
   rotateButton?.addEventListener('click', () => {
@@ -1359,8 +1369,8 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
   dismissButton?.addEventListener('click', () => {
     if (busy || ended) return;
     setQuickActionsOpen(false);
-    if (previewButton && !previewButton.hidden && !previewButton.disabled) previewButton.focus();
-    else if (shutter && !shutter.disabled) shutter.focus();
+    if (canFocusControl(previewButton)) previewButton.focus();
+    else if (canFocusControl(shutter)) shutter.focus();
   });
 
   startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => pickFiles(capture)));

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createServer } from 'vite';
 import { applyCaptureUpdate, removeCapturePages, shouldCleanupEmptyScanDoc } from '../src/main/capture-session.js';
 import { captureFilterLabel, nextCaptureFilter } from '../src/scanner.js';
 import { launchChromium } from './launch-chromium.js';
@@ -230,6 +231,7 @@ test('inline preview pill supports rotate, filter cycling, URL revocation, and f
   await previewPill.click();
   await quickBar.waitFor({ state: 'visible' });
   assert.equal(await previewPill.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-retake]')), true);
 
   const layout = await page.evaluate(() => {
     const stage = document.querySelector('.camera-stage').getBoundingClientRect();
@@ -263,11 +265,13 @@ test('inline preview pill supports rotate, filter cycling, URL revocation, and f
   await page.waitForFunction(() => document.querySelector('[data-capture-filter-label]')?.textContent === '회색조');
   await dialog.locator('[data-capture-filter]').click();
   await page.waitForFunction(() => document.querySelector('[data-capture-filter-label]')?.textContent === '흑백');
+  await dialog.locator('[data-capture-filter]').click();
+  await page.waitForFunction(() => document.querySelector('[data-capture-filter-label]')?.textContent === '자동 보정');
 
   const stored = await readLibraryState(page);
   assert.equal(stored.sources.length, 1);
   assert.equal(stored.sources[0].settings.turns, 1);
-  assert.equal(stored.sources[0].settings.filter, 'bw');
+  assert.equal(stored.sources[0].settings.filter, 'auto');
 
   const trackedBeforeClose = await page.evaluate(() => ({
     created: [...window.__urlTracker.created],
@@ -279,6 +283,7 @@ test('inline preview pill supports rotate, filter cycling, URL revocation, and f
   await dialog.locator('[data-capture-dismiss]').click();
   assert.equal(await quickBar.isHidden(), true);
   assert.equal(await previewPill.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-preview]')), true);
 
   const lastThumbSrc = await dialog.locator('[data-capture-thumb]').getAttribute('src');
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -409,6 +414,105 @@ test('IndexedDB conflict during rotate or retake shows status message without cl
   assert.equal(await dialog.isVisible(), true);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
   assert.equal(await dialog.locator('[data-capture-count]').textContent(), '1');
+  assert.equal(await dialog.locator('[data-quick-actions]').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-retake]')), true);
+
+  await context.close();
+});
+
+test('importOnly scanner modal does not render capture preview pill or quick-action bar', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+
+  await page.goto(origin);
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await dialog.waitFor({ state: 'visible' });
+
+  assert.equal(await dialog.locator('[data-capture-preview]').count(), 0);
+  assert.equal(await dialog.locator('[data-quick-actions]').count(), 0);
+
+  await context.close();
+});
+
+test('onFinish empty document cleanup conflict refreshes summaries and re-renders library', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  await context.grantPermissions(['camera'], { origin });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+
+  const dialog = await openCameraScanner(page, origin);
+  await dialog.getByRole('button', { name: '촬영' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-done]')?.textContent === '완료 · 1장');
+
+  await dialog.locator('[data-capture-preview]').click();
+  await dialog.locator('[data-capture-retake]').click();
+  await page.waitForFunction(() => document.querySelector('[data-done]')?.textContent === '완료');
+
+  await bumpDocumentRevision(page);
+  await dialog.getByRole('button', { name: '완료' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.locator('.document-card').first().waitFor({ state: 'visible' });
+  const state = await readLibraryState(page);
+  assert.equal(state.summaries.length, 1);
+
+  await context.close();
+});
+
+test('retakeLastCapture keeps capture session intact when onRemoveCapture returns removedCount 0', { timeout: 60_000 }, async (t) => {
+  const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await server.close();
+  });
+  await server.listen();
+  const address = server.httpServer.address();
+  const origin = `http://127.0.0.1:${address.port}`;
+  browser = await launchChromium();
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+
+  await page.goto(origin);
+  await page.evaluate(async () => {
+    const { openScanner } = await import('/src/scanner.js');
+    openScanner({
+      append: async () => ({
+        count: 1,
+        sourceId: 'src-zero',
+        pageIds: ['page-zero'],
+        thumbnail: new Blob(['thumb'], { type: 'image/png' }),
+        filter: 'auto',
+        turns: 0,
+      }),
+      onRemoveCapture: async () => ({ removedCount: 0 }),
+      onFinish: () => {},
+    });
+  });
+
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
+  await dialog.waitFor({ state: 'visible' });
+  await dialog.locator('#scan-files').setInputFiles({
+    name: 'sample.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=', 'base64'),
+  });
+
+  await page.waitForFunction(() => document.querySelector('[data-done]')?.textContent === '완료 · 1장');
+  await dialog.locator('[data-capture-preview]').click();
+  await dialog.locator('[data-quick-actions]').waitFor({ state: 'visible' });
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-retake]')), true);
+
+  await dialog.locator('[data-capture-retake]').click();
+  await page.waitForFunction(() => document.querySelector('.scan-status')?.textContent === '삭제할 촬영본을 찾지 못했어요.');
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  assert.equal(await dialog.locator('[data-capture-count]').textContent(), '1');
+  assert.equal(await dialog.locator('[data-capture-preview]').isVisible(), true);
   assert.equal(await dialog.locator('[data-quick-actions]').isVisible(), true);
   assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-retake]')), true);
 

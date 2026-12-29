@@ -1404,12 +1404,18 @@ async function scan(doc, importOnly, trigger) {
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
         if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
           const emptyDoc = target;
+          const fromHistoryPop = historyPop;
           target = null;
-          clearDeletedDocumentState(emptyDoc.id);
-          void library.remove(emptyDoc).catch((error) => {
+          void library.remove(emptyDoc).then(() => {
+            clearDeletedDocumentState(emptyDoc.id);
+            if (!fromHistoryPop && !routeId()) render();
+          }).catch(async (error) => {
             recordStorageWriteFailure('remove', error);
+            try {
+              await refreshSummaries();
+            } catch {}
+            if (!fromHistoryPop && !routeId()) render();
           });
-          if (!historyPop && !routeId()) render();
         }
         if (count && target) {
           storageUI.clearMessage();
