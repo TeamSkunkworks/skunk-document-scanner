@@ -1,6 +1,7 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
+import { cropGeometry } from './vision/geometry.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizeSide, normalizeToneValue, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizePageOrder, normalizeSide, normalizeToneValue, pageOrderLabel, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -22,11 +23,13 @@ export function normalizeSettingsForCompare(settings) {
   const mode = settings.mode === 'book' ? 'book' : 'document';
   const turns = ((settings.turns ?? 0) % 4 + 4) % 4;
   const spreadTurns = ((settings.spreadTurns ?? 0) % 4 + 4) % 4;
+  const pageOrder = normalizePageOrder(settings.pageOrder);
   const brightness = normalizeToneValue(settings.brightness);
   const contrast = normalizeToneValue(settings.contrast);
   return canonicalValue({
     ...settings,
     mode,
+    pageOrder,
     split: settings.split ?? null,
     turns,
     spreadTurns,
@@ -39,8 +42,9 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, reload, saveAsNew, canApplyFilterToAll = false }) {
-  const modeChangePlan = () => getModeChangePlan?.() ?? null;
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, reload, saveAsNew, canApplyFilterToAll = false }) {
+  const modeChangePlan = () => getModeChangePlan?.(settings) ?? null;
+  const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
     pixels.close?.();
@@ -48,6 +52,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
+  if (settings.mode === 'book') settings.pageOrder = normalizePageOrder(settings.pageOrder);
   settings.brightness = normalizeToneValue(settings.brightness);
   settings.contrast = normalizeToneValue(settings.contrast);
   settings.erasures ??= [];
@@ -97,7 +102,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let confirmingDiscard = false;
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
-  const bookKeys = ['split', 'spreadTurns', 'straighten'];
+  const bookKeys = ['split', 'spreadTurns', 'straighten', 'pageOrder'];
   let bookDraft;
   const renderCache = createRenderCache();
   let previewGeneration = 0;
@@ -141,7 +146,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }, autoSplitDebounceMs);
   }
 
-  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide, canApplyFilterToAll }), () => {
+  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide, canSwapOrder: isOrderSwappable(), canApplyFilterToAll }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
     saveAbortController?.abort();
     cancelPendingAutoSplit();
@@ -254,7 +259,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function syncMode() {
-    syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
+    syncModeUi({
+      dialog,
+      settings,
+      originalMode,
+      modeChangePlan: modeChangePlan(),
+      bookControls,
+      modeNote,
+      modeConfirm,
+      saveButton,
+      canSwapOrder: isOrderSwappable(),
+    });
     sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   }
 
@@ -358,6 +373,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           settings.split ??= null;
           settings.spreadTurns ??= 0;
           settings.straighten ??= true;
+          settings.pageOrder = normalizePageOrder(settings.pageOrder);
         }
         if (settings.erasures.length) {
           settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
@@ -384,7 +400,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (sideSelect) sideSelect.value = String(activeSide);
     showTab('result');
     const modeMessage = nextMode === 'book'
-      ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.'
+      ? `책 모드로 바꿔 ${pageOrderLabel(settings.pageOrder)} 순으로 두 장 미리보기를 보여줘요.`
       : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.';
     const plan = planForMode(modeChangePlan(), settings);
     announce(plan ? `${modeMessage} ${plan.summaryText}` : modeMessage);
@@ -536,6 +552,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
           else resultSheet.prepend(previewCanvas);
           previewReady = true;
+        } else if (!isBook() || settings.split != null || shouldSkipAutoSplit) {
+          cropGeometry(pixels, settings.corners);
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
         else warning.textContent = '';
@@ -789,6 +807,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       refresh();
       announce('보정 설정을 처음 상태로 되돌렸어요.');
       dialog.querySelector(`[data-tab="${tab}"]`).focus({ preventScroll: true });
+    } else if (button.hasAttribute('data-swap-order')) {
+      if (!isBook() || !isOrderSwappable()) return;
+      settings.pageOrder = normalizePageOrder(settings.pageOrder) === 'rtl' ? 'ltr' : 'rtl';
+      syncMode();
+      refresh();
+      announce(`책 페이지 순서를 ${pageOrderLabel(settings.pageOrder)}로 바꿨어요.`);
     } else if (button.hasAttribute('data-spread-rotate')) {
       if (!cornersAreValid()) {
         guideToFixCorners();
@@ -990,7 +1014,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       cancelSaveButton.hidden = true;
       cancelSaveButton.disabled = false;
       cancelSaveButton.textContent = '적용 중단';
-      saveButton.disabled = false;
+      saveButton.disabled = !cornersAreValid();
       keepEditingButton.disabled = false;
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
@@ -1002,7 +1026,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         ? conflict.primaryAction()
         : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
           ? active
-          : saveButton);
+          : saveButton.disabled
+            ? dialog.querySelector('[data-close]') ?? saveButton
+            : saveButton);
       if (dialog.open) syncAutoSplitInput();
     }
   }

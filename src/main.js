@@ -6,6 +6,7 @@ import { filterLabel, loadDefaultFilter, normalizeFilter, saveDefaultFilter } fr
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
@@ -13,6 +14,7 @@ import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
+import { normalizePageOrder } from './page-order.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -1350,16 +1352,32 @@ async function scan(doc, importOnly, trigger) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), initialFilter: loadDefaultFilter(readingStorage()), onFilterChange(nextFilter) { saveDefaultFilter(readingStorage(), nextFilter); }, async append(blob, { mode, filter, pixels, corners, fileKey }) {
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), initialFilter: loadDefaultFilter(readingStorage()), onFilterChange(nextFilter) { saveDefaultFilter(readingStorage(), nextFilter); }, async append(blob, { mode, bookOrder, filter, pixels, corners, fileKey }) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
+          const pageOrder = normalizePageOrder(bookOrder);
           const source = {
             id: id(), blob,
-            settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: normalizeFilter(filter), brightness: 0, contrast: 0, turns: 0, erasures: [] },
+            settings: {
+              mode,
+              ...(mode === 'book' ? { pageOrder } : {}),
+              corners: detected ?? fullCorners(),
+              split: null,
+              straighten: true,
+              filter: normalizeFilter(filter),
+              brightness: 0,
+              contrast: 0,
+              turns: 0,
+              erasures: [],
+            },
           };
           const importedFileKey = pixels ? undefined : fileKey;
-          const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
+          const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
+          const ordered = mode === 'book' && pageOrder === 'rtl' && rendered.length === 2
+            ? [rendered[1], rendered[0]]
+            : rendered;
+          const pages = await settleAll(ordered.map(async ({ canvas, side }) => {
             try {
               const thumbnail = await thumbnailOrNull(canvas);
               return {
@@ -1390,9 +1408,66 @@ async function scan(doc, importOnly, trigger) {
           }
           added.push(...pages);
           newest = pages[0].id;
-          return pages.length;
+          return {
+            count: pages.length,
+            sourceId: source.id,
+            pageIds: pages.map((page) => page.id),
+            thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
+            filter: source.settings.filter,
+            turns: source.settings.turns,
+          };
         } finally {
           if (!pixels) raw.close?.();
+        }
+      }, async onRemoveCapture({ sourceId, pageIds }) {
+        if (!target || (!sourceId && !(Array.isArray(pageIds) && pageIds.length))) return { removedCount: 0 };
+        const { remainingPages, removedCount, removeSource } = removeCapturePages(target.pages, { sourceId, pageIds });
+        if (!removedCount) return { removedCount: 0 };
+        const saveOptions = removeSource ? { removedSources: [sourceId] } : undefined;
+        target = await saveDoc({ ...target, pages: remainingPages }, saveOptions);
+        const matchesRemoved = capturePageMatcher({ sourceId, pageIds });
+        for (let index = added.length - 1; index >= 0; index -= 1) {
+          if (matchesRemoved(added[index])) added.splice(index, 1);
+        }
+        newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
+        return { removedCount };
+      }, async onUpdateCapture({ sourceId, pageIds }, { filter, turns } = {}) {
+        if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
+        const original = await library.source(sourceId);
+        if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+        const nextTurns = (((turns ?? original.settings.turns ?? 0) % 4) + 4) % 4;
+        const nextSettings = {
+          ...original.settings,
+          filter: filter ?? original.settings.filter ?? 'auto',
+          turns: nextTurns,
+        };
+        const raw = await decodeImage(original.blob);
+        try {
+          const rendered = await settleAll(renderPages(raw, nextSettings).map(async (canvas) => {
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              return {
+                image: await canvasBlob(canvas),
+                thumbnail: thumbnail ?? null,
+                width: canvas.width,
+                height: canvas.height,
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+          const updatedPages = applyCaptureUpdate(target.pages, { sourceId, pageIds }, rendered);
+          target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
+          return {
+            thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
+            filter: nextSettings.filter,
+            turns: nextSettings.turns,
+          };
+        } finally {
+          raw.close?.();
         }
       }, onFinish(count, pending = 0, failureSummary) {
         document.removeEventListener('click', noteExplicit, true);
@@ -1415,7 +1490,22 @@ async function scan(doc, importOnly, trigger) {
           ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-        if (count) {
+        if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
+          const emptyDoc = target;
+          const fromHistoryPop = historyPop;
+          target = null;
+          void library.remove(emptyDoc).then(() => {
+            clearDeletedDocumentState(emptyDoc.id);
+            if (!fromHistoryPop && !routeId()) render();
+          }).catch(async (error) => {
+            recordStorageWriteFailure('remove', error);
+            try {
+              await refreshSummaries();
+            } catch {}
+            if (!fromHistoryPop && !routeId()) render();
+          });
+        }
+        if (count && target) {
           storageUI.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
@@ -1447,14 +1537,25 @@ async function editPage(doc, page, isCurrent) {
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const targetMode = originalMode === 'book' ? 'document' : 'book';
   const canApplyFilterToAll = new Set(doc.pages.map((item) => item.sourceId)).size > 1;
-  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode);
+  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
   let preservedCount = 0;
   let modeChangeSaved = false;
   let appliedFilterToAll = false;
   let preservedAsNew = false;
   let editorBase = doc;
-  function refreshModeChangePlan(baseDoc = editorBase) {
-    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode);
+  function hasBothSpreadSides(baseDoc = editorBase) {
+    if (originalMode !== 'book') return true;
+    let hasLeft = false;
+    let hasRight = false;
+    for (const item of baseDoc.pages) {
+      if (item.sourceId !== original.id) continue;
+      if (item.side === 0) hasLeft = true;
+      else if (item.side === 1) hasRight = true;
+    }
+    return hasLeft && hasRight;
+  }
+  function refreshModeChangePlan(baseDoc = editorBase, pageOrder = 'ltr') {
+    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode, pageOrder);
     return modeChangePlan;
   }
   async function applyFilterToOtherSources(baseDoc, targetFilter, options) {
@@ -1507,6 +1608,7 @@ async function editPage(doc, page, isCurrent) {
           pages: baseDoc.pages,
           sourceId: original.id,
           mode: settings.mode,
+          pageOrder: settings.pageOrder,
           renders: rendered,
           makeId: id,
           savedAt: Date.now(),
@@ -1529,8 +1631,10 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }
-    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, ...oldSpatial } = { ...original.settings, mode: originalMode };
-    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, ...newSpatial } = settings;
+    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
+    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, pageOrder: newPageOrder, ...newSpatial } = settings;
+    const filterChanged = oldFilter !== newFilter;
+    const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
     const toneChanged = oldFilter !== newFilter || oldBrightness !== newBrightness || oldContrast !== newContrast;
     const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
@@ -1562,7 +1666,15 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }));
-    const bulk = await applyFilterToOtherSources({ ...baseDoc, pages: changed }, settings.filter, options);
+    const finalPages = [...changed];
+    if (orderChanged) {
+      const leftIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 0);
+      const rightIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 1);
+      if (leftIndex !== -1 && rightIndex !== -1) {
+        [finalPages[leftIndex], finalPages[rightIndex]] = [finalPages[rightIndex], finalPages[leftIndex]];
+      }
+    }
+    const bulk = await applyFilterToOtherSources({ ...baseDoc, pages: finalPages }, settings.filter, options);
     return {
       nextDoc: bulk.nextDoc,
       extraSources: bulk.updatedSources,
@@ -1582,7 +1694,8 @@ async function editPage(doc, page, isCurrent) {
     }
   }
   await openEditor({ source: original, side: page.side, isCurrent, canApplyFilterToAll,
-    getModeChangePlan: () => modeChangePlan,
+    getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
+    canSwapOrder: () => hasBothSpreadSides(editorBase),
     async save(settings, renderSide, options) {
       const built = await buildEdited(editorBase, settings, renderSide, options);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings }, sources: built.extraSources });
