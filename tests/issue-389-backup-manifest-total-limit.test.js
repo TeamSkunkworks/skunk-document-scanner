@@ -23,6 +23,8 @@ async function loadBackupWithLimit(limit) {
   source = source.replaceAll("'./ids.js'", JSON.stringify(new URL('../src/ids.js', import.meta.url).href));
   source = source.replaceAll("'./zip-stream.js'", JSON.stringify(new URL('../src/zip-stream.js', import.meta.url).href));
   source = source.replaceAll("'fflate'", JSON.stringify(pathToFileURL(require.resolve('fflate')).href));
+  assert.ok(!/from\s+'\.\//.test(source), 'unhandled relative import in src/backup.js');
+  assert.ok(!/from\s+'/.test(source), 'unhandled bare import in src/backup.js');
   const encoded = Buffer.from(source, 'utf8').toString('base64');
   return import(`data:text/javascript;base64,${encoded}`);
 }
