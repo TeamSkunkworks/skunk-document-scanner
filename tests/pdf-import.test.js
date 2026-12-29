@@ -171,6 +171,17 @@ test('cancelling mid-way through a multi-page PDF import stops remaining pages, 
   const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
 
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    let calls = 0;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      calls += 1;
+      if (calls < 3) return original.apply(this, args);
+      HTMLCanvasElement.prototype.toBlob = original;
+      window.releasePdfCancelHold = () => original.apply(this, args);
+    };
+  });
+
   const pdfBytes = await createSamplePdf(12, 'CANCEL');
   await dialog.locator('#scan-files').setInputFiles({
     name: '긴문서.pdf',
@@ -180,18 +191,34 @@ test('cancelling mid-way through a multi-page PDF import stops remaining pages, 
 
   await page.waitForFunction(() => {
     const done = document.querySelector('.scanner-dialog [data-done]');
-    return done && /^완료 · [1-9]\d*장$/.test(done.textContent?.trim() ?? '');
+    const progress = document.querySelector('.scanner-dialog [data-import-progress]');
+    return typeof window.releasePdfCancelHold === 'function'
+      && done && /^완료 · [1-9]\d*장$/.test(done.textContent?.trim() ?? '')
+      && progress && !progress.hidden && progress.max === 12 && progress.value >= 1 && progress.value < 12;
   }, null, { timeout: 20000 });
 
+  const progressSnapshot = await page.evaluate(() => {
+    const progress = document.querySelector('.scanner-dialog [data-import-progress]');
+    return { hidden: progress.hidden, value: progress.value, max: progress.max };
+  });
+  assert.equal(progressSnapshot.hidden, false);
+  assert.equal(progressSnapshot.max, 12);
+  assert.ok(progressSnapshot.value >= 1 && progressSnapshot.value < 12, `expected progress < 12 before cancel, got ${progressSnapshot.value}`);
+
   const cancelBtn = dialog.getByRole('button', { name: '남은 파일 중단' });
-  if (await cancelBtn.isVisible() && await cancelBtn.isEnabled()) {
-    await cancelBtn.click();
-  }
+  await cancelBtn.waitFor({ state: 'visible' });
+  assert.equal(await cancelBtn.isEnabled(), true);
+  await cancelBtn.click();
+  await page.evaluate(() => window.releasePdfCancelHold());
 
   await page.waitForFunction(() => {
     const cancel = document.querySelector('.scanner-dialog [data-cancel-import]');
     return cancel && cancel.hidden;
   }, null, { timeout: 20000 });
+
+  const statusText = (await dialog.locator('.scan-status').textContent()) ?? '';
+  assert.match(statusText, /PDF 변환을 중단했어요/);
+  assert.match(statusText, /이미 저장한 \d+장은 보관함에 유지돼요/);
 
   const doneText = (await dialog.locator('[data-done]').textContent())?.trim() ?? '';
   const match = doneText.match(/^완료 · (\d+)장$/);
@@ -223,6 +250,51 @@ test('cancelling mid-way through a multi-page PDF import stops remaining pages, 
   });
   await addDialog.locator('[data-done]').click();
   assert.equal(await page.locator('.page-row').count(), savedCount);
+});
+
+test('error after partial PDF save records the failure and preserves saved pages without misreporting cancellation', async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage();
+  t.after(async () => { await page.close(); });
+  await page.goto(origin, { waitUntil: 'networkidle' });
+
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
+  await dialog.waitFor({ state: 'visible' });
+
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    let calls = 0;
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...rest) {
+      calls += 1;
+      if (calls < 3) return original.call(this, callback, ...rest);
+      HTMLCanvasElement.prototype.toBlob = original;
+      callback(null);
+    };
+  });
+
+  const pdfBytes = await createSamplePdf(3, 'ERR');
+  await dialog.locator('#scan-files').setInputFiles({
+    name: '부분오류.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdfBytes,
+  });
+
+  await page.waitForFunction(() => {
+    const cancel = document.querySelector('.scanner-dialog [data-cancel-import]');
+    return cancel && cancel.hidden;
+  }, null, { timeout: 20000 });
+
+  const statusText = (await dialog.locator('.scan-status').textContent()) ?? '';
+  assert.equal(statusText.includes('PDF 변환을 중단했어요'), false);
+  assert.match(statusText, /이미 저장한 1장은 보관함에 유지돼요/);
+
+  const failuresText = (await dialog.locator('[data-import-failures]').textContent()) ?? '';
+  assert.match(failuresText, /부분오류\.pdf — /);
+
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('heading', { name: '부분오류', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.page-row').count(), 1);
 });
 
 test('importing a PDF with book mode selected splits each PDF page into two book pages', async (t) => {

@@ -958,7 +958,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
-    let partialCancelledPages = 0;
+    let partialSavedPages = 0;
+    let partialAborted = false;
     let quotaFailed = false;
     let batchCancelledFiles = [];
     try {
@@ -1063,7 +1064,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           } catch (error) {
             if (error?.name === 'AbortError' || importCancelRequested || ended) {
               if (fileSavedPages > 0) {
-                partialCancelledPages += fileSavedPages;
+                partialSavedPages += fileSavedPages;
+                partialAborted = true;
                 batchCancelledFiles = pending.slice(index + 1);
               } else {
                 batchCancelledFiles = pending.slice(index);
@@ -1072,7 +1074,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             }
             if (isQuotaError(error)) {
               const remainingQuotaFiles = fileSavedPages > 0 ? pending.slice(index + 1) : pending.slice(index);
-              if (fileSavedPages > 0) partialCancelledPages += fileSavedPages;
+              if (fileSavedPages > 0) partialSavedPages += fileSavedPages;
               failed.push(...remainingQuotaFiles.map((pendingFile) => ({
                 name: pendingFile.name,
                 reason: '저장 공간이 부족해 저장되지 않았어요',
@@ -1084,15 +1086,17 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               break;
             }
             if (fileSavedPages > 0) {
-              partialCancelledPages += fileSavedPages;
-            } else {
-              failed.push({
-                name: file.name,
-                reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
-                file,
-                key: fileKeys.get(file),
-              });
+              partialSavedPages += fileSavedPages;
+              const fileKey = fileKeys.get(file);
+              if (fileKey) resolvedIdentities.delete(fileKey);
+              resolvedIdentities.delete(file);
             }
+            failed.push({
+              name: file.name,
+              reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+              file,
+              key: fileKeys.get(file),
+            });
           }
         }
       }
@@ -1101,12 +1105,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         const cancelledKeys = new Set(batchCancelledFiles.map((file) => fileKeys.get(file)).filter(Boolean));
         unresolvedFailures = unresolvedFailures.filter((item) => !batchCancelledFiles.includes(item.file) && !(item.key && cancelledKeys.has(item.key)));
       }
-      if (partialCancelledPages > 0 && savedFiles === 0 && !failed.length && !batchCancelledFiles.length && !skipped.length) {
+      if (partialSavedPages > 0 && savedFiles === 0 && !failed.length && !batchCancelledFiles.length && !skipped.length && (partialAborted || quotaFailed)) {
         syncUnresolvedFailures(failed, resolvedIdentities);
         say([
           quotaFailed
-            ? `저장 공간이 부족해 PDF 변환을 멈췄어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`
-            : `PDF 변환을 중단했어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`,
+            ? `저장 공간이 부족해 PDF 변환을 멈췄어요. 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`
+            : `PDF 변환을 중단했어요. 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`,
           quotaFailed ? quotaFailureGuidance('import') : '',
           describeCancelledImport(cancelledFiles.length),
           describeRemainingImportFailures(unresolvedFailures.length),
@@ -1123,8 +1127,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           cancelledCount: batchCancelledFiles.length,
           outstandingCancelledCount: cancelledFiles.length,
         });
-        if (partialCancelledPages > 0) {
-          say(`${status.textContent} 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`);
+        if (partialSavedPages > 0) {
+          say(`${status.textContent} 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`);
         }
       }
     } finally {

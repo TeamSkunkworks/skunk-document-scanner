@@ -459,6 +459,7 @@ test('sw revision tracks group membership without changing required or optional 
   assert.deepEqual(b.constant('OPTIONAL_FILES'), a.constant('OPTIONAL_FILES'));
   assert.deepEqual(a.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-1.gz']);
   assert.deepEqual(b.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-2.gz']);
+  assert.deepEqual(a.constant('OPTIONAL_GROUPS')['pdf-import'], ['assets/pdf.worker.min.mjs']);
   assert.notEqual(b.constant('REVISION'), a.constant('REVISION'));
 });
 

@@ -1277,8 +1277,7 @@ async function scan(doc, importOnly, trigger) {
           }
         }
         added.push(...pages);
-        if (!newest) newest = pages[0].id;
-        else newest = pages[0].id;
+        newest = pages[0].id;
       }
       openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
         const { isPdfFile, loadPdfImporter, PDF_IMPORT_OFFLINE_MESSAGE } = await import('./vision/pdf-import-helpers.js');
