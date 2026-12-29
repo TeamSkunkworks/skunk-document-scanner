@@ -8,7 +8,6 @@ import { openHelpDialog } from './main/help-dialog.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
-import { createPageReorderController } from './main/page-reorder.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -75,20 +74,36 @@ let toastTimer;
 let toastSerial = 0;
 const storageUI = createStorageUI({ app, getNavigation: () => navigation });
 const pageZoom = createPageZoomController({ app, getCurrentPage: () => current().page });
-const pageReorder = createPageReorderController({
-  app,
-  canReorder: () => Boolean(activeDoc && activeDoc.pages.length > 1 && !reordering && !hasOpenDialog() && !libraryClosed),
-  onMove: (movedPageId, targetPosition) => {
-    const { doc } = current();
-    const targetPage = doc?.pages.find((item) => item.id === movedPageId);
-    if (!doc || !targetPage || reordering) return;
-    pendingEditor = undefined;
-    clearPendingWorkflow();
-    void movePage(doc, targetPage, () => targetPosition).catch((error) => {
-      toast(message(error, '페이지 순서를 바꾸지 못했어요. 다시 시도해 주세요.'));
+let pageReorder = null;
+let pageReorderPromise = null;
+
+function ensurePageReorder() {
+  if (pageReorder || pageReorderPromise) return pageReorderPromise;
+  pageReorderPromise = import('./main/page-reorder.js')
+    .then(({ createPageReorderController }) => {
+      pageReorder = createPageReorderController({
+        app,
+        canReorder: () => Boolean(activeDoc && activeDoc.pages.length > 1 && !reordering && !hasOpenDialog() && !libraryClosed),
+        onMove: (movedPageId, targetPosition) => {
+          const { doc } = current();
+          const targetPage = doc?.pages.find((item) => item.id === movedPageId);
+          if (!doc || !targetPage || reordering) return;
+          pendingEditor = undefined;
+          clearPendingWorkflow();
+          void movePage(doc, targetPage, () => targetPosition).catch((error) => {
+            toast(message(error, '페이지 순서를 바꾸지 못했어요. 다시 시도해 주세요.'));
+          });
+        },
+      });
+      app.dataset.pageReorderReady = '1';
+      return pageReorder;
+    })
+    .catch(() => {
+      pageReorderPromise = null;
+      return null;
     });
-  },
-});
+  return pageReorderPromise;
+}
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -646,7 +661,7 @@ function showAdjacentPage(offset, navigationAction) {
 }
 
 function render(focusTarget) {
-  pageReorder.cancel();
+  pageReorder?.cancel();
   pageZoom.resetPinch();
   const active = document.activeElement;
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
@@ -665,6 +680,7 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
+    if (doc.pages.length > 1) void ensurePageReorder();
     documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
@@ -695,7 +711,7 @@ function setRoute(next, replace = false, selectedPageId) {
 }
 
 function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
-  pageReorder.cancel();
+  pageReorder?.cancel();
   cancelSearchDebounce(true);
   ++navigation;
   readingPositionPersistSuppressed = !persistReadingPosition;
@@ -723,6 +739,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
 async function openDocument(docId, replace = false, page) {
   cancelSearchDebounce(true);
   const request = ++navigation;
+  if ((summaries.get(docId)?.pageCount ?? 0) > 1) void ensurePageReorder();
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = doc
     ? resolveReadingPageId({
@@ -1911,7 +1928,7 @@ new MutationObserver(() => {
     return;
   }
   if (hasOpenDialog()) {
-    pageReorder.cancel();
+    pageReorder?.cancel();
     return;
   }
   if (syncDeferred) void syncLibrary();

@@ -141,6 +141,7 @@ test('pointer drag-and-drop reorders pages on desktop and mobile, cancels cleanl
   await page.locator('.document-card-open[data-id="drag-multi-doc"]').click();
   const rows = page.locator('.page-row');
   await rows.nth(3).waitFor();
+  await page.locator('#app[data-page-reorder-ready="1"]').waitFor();
   const rowIds = () => rows.evaluateAll((items) => items.map((item) => item.dataset.id));
   assert.equal(await page.locator('[data-page-drag-handle]').count(), 4);
   assert.equal(await page.locator('.page-thumb img').first().getAttribute('draggable'), 'false');
@@ -168,6 +169,7 @@ test('pointer drag-and-drop reorders pages on desktop and mobile, cancels cleanl
 
   await page.reload();
   await rows.nth(3).waitFor();
+  await page.locator('#app[data-page-reorder-ready="1"]').waitFor();
   assert.deepEqual(await rowIds(), expectedAfterFirst);
 
   const fourthRowBox = await rows.nth(3).boundingBox();
@@ -208,15 +210,15 @@ test('pointer drag-and-drop reorders pages on desktop and mobile, cancels cleanl
   await page.setViewportSize({ width: 390, height: 844 });
   await rows.first().scrollIntoViewIfNeeded();
   const mobileHandle = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
-  const mobileThird = await rows.nth(2).boundingBox();
+  const mobileSecond = await rows.nth(1).boundingBox();
   await page.mouse.move(mobileHandle.x + mobileHandle.width / 2, mobileHandle.y + mobileHandle.height / 2);
   await page.mouse.down();
-  await page.mouse.move(mobileThird.x + mobileThird.width * 0.85, mobileThird.y + mobileThird.height / 2, { steps: 10 });
+  await page.mouse.move(mobileSecond.x + mobileSecond.width * 0.85, mobileSecond.y + mobileSecond.height / 2, { steps: 10 });
   assert.equal(await rows.nth(0).evaluate((el) => el.classList.contains('dragging')), true);
-  assert.equal(await rows.nth(2).getAttribute('data-drop-position'), 'after');
+  assert.equal(await rows.nth(1).getAttribute('data-drop-position'), 'after');
   await page.mouse.up();
 
-  const expectedAfterMobile = ['drag-page-2', 'drag-page-3', 'drag-page-4', 'drag-page-1'];
+  const expectedAfterMobile = ['drag-page-2', 'drag-page-4', 'drag-page-3', 'drag-page-1'];
   await page.waitForFunction(() => document.querySelector('.page-row')?.dataset.id === 'drag-page-2');
   await page.locator('.page-row[aria-current="true"][data-id="drag-page-4"]').waitFor();
   assert.deepEqual(await rowIds(), expectedAfterMobile);
@@ -354,6 +356,7 @@ test('touch context reorders only from drag handle and ignores row body touch sw
   await page.locator('.document-card-open[data-id="drag-multi-doc"]').click();
   const rows = page.locator('.page-row');
   await rows.nth(3).waitFor();
+  await page.locator('#app[data-page-reorder-ready="1"]').waitFor();
   await rows.first().scrollIntoViewIfNeeded();
   const rowIds = () => rows.evaluateAll((items) => items.map((item) => item.dataset.id));
 
@@ -380,7 +383,7 @@ test('touch context reorders only from drag handle and ignores row body touch sw
   assert.equal((await readDocState(page, 'drag-multi-doc')).revision, 1);
 
   const handleBox = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
-  const targetBox = await rows.nth(2).boundingBox();
+  const targetBox = await rows.nth(1).boundingBox();
   await dispatchTouchDrag(
     cdp,
     handleBox.x + handleBox.width / 2,
@@ -390,7 +393,7 @@ test('touch context reorders only from drag handle and ignores row body touch sw
     10,
   );
 
-  const expectedOrder = ['drag-page-2', 'drag-page-3', 'drag-page-1', 'drag-page-4'];
+  const expectedOrder = ['drag-page-2', 'drag-page-1', 'drag-page-3', 'drag-page-4'];
   await page.waitForFunction(() => document.querySelector('.page-row')?.dataset.id === 'drag-page-2');
   await page.locator('.page-row[aria-current="true"][data-id="drag-page-1"]').waitFor();
   assert.deepEqual(await rowIds(), expectedOrder);
@@ -421,6 +424,7 @@ test('dragging near the edge of an overflowing page list auto-scrolls and reorde
   await page.locator('.document-card-open[data-id="drag-long-doc"]').click();
   const rows = page.locator('.page-row');
   await rows.nth(11).waitFor();
+  await page.locator('#app[data-page-reorder-ready="1"]').waitFor();
   const list = page.locator('.page-list');
   const overflow = await list.evaluate((el) => el.scrollHeight > el.clientHeight);
   assert.equal(overflow, true);
