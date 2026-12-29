@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import * as pdfLib from 'pdf-lib';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { describeExportFormats, validateExportPassword } from '../src/actions/export.js';
+import { encodePasswordBytes } from '../src/output/pdf-encrypt.js';
 import { savePdfToBlob } from '../src/output/pdf-stream-writer.js';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { resolve as resolveAsset } from './partial-export-asset-loader.js';
@@ -97,14 +98,34 @@ test('describeExportFormats marks PDF rows when password protection is enabled w
   assert.equal(locked.txt, plain.txt);
 });
 
+test('encodePasswordBytes truncates at UTF-8 codepoint boundaries within 127 bytes', () => {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+
+  const asciiLong = encodePasswordBytes('a'.repeat(128));
+  assert.equal(asciiLong.byteLength, 127);
+  assert.equal(decoder.decode(asciiLong), 'a'.repeat(127));
+
+  const koreanLong = encodePasswordBytes(`${'가'.repeat(50)}extra-tail-beyond-127-bytes`);
+  assert.equal(koreanLong.byteLength, 126);
+  assert.equal(decoder.decode(koreanLong), '가'.repeat(42));
+
+  const emojiLong = encodePasswordBytes('😀'.repeat(40));
+  assert.equal(emojiLong.byteLength, 124);
+  assert.equal(decoder.decode(emojiLong), '😀'.repeat(31));
+});
+
 test('encrypted PDF emits /Encrypt and /ID trailer entries, hides plaintext, and decrypts UTF-8 passwords via unpdf', async (t) => {
-  const passwords = [
-    'SimplePass123!',
-    '건강검진_비밀번호_2026!@#',
-    `${'가'.repeat(50)}extra-tail-beyond-127-bytes`,
+  const cases = [
+    { password: 'SimplePass123!', openPasswords: ['SimplePass123!'] },
+    { password: '건강검진_비밀번호_2026!@#', openPasswords: ['건강검진_비밀번호_2026!@#'] },
+    { password: 'a'.repeat(128), openPasswords: ['a'.repeat(128), 'a'.repeat(127)] },
+    {
+      password: `${'가'.repeat(50)}extra-tail-beyond-127-bytes`,
+      openPasswords: ['가'.repeat(42)],
+    },
   ];
 
-  for (const password of passwords) {
+  for (const { password, openPasswords } of cases) {
     const doc = makeDoc('민감한 계약서', [
       { text: '비밀 계약서 첫 페이지 SECRET_TOKEN_ALPHA' },
       { text: '두 번째 페이지 한글 검색어 SECRET_TOKEN_BETA' },
@@ -133,18 +154,20 @@ test('encrypted PDF emits /Encrypt and /ID trailer entries, hides plaintext, and
       (error) => error?.name === 'PasswordException',
     );
 
-    const proxy = await getDocumentProxy(bytes.slice(), { password });
-    t.after(() => proxy.loadingTask.destroy());
-    assert.equal(proxy.numPages, 2);
-    const extracted = await extractText(proxy, { mergePages: false });
-    const pageTexts = Array.isArray(extracted.text) ? extracted.text : [extracted.text];
-    assert.equal(pageTexts.length, 2);
-    assert.match(pageTexts[0], /SECRET_TOKEN_ALPHA/);
-    assert.match(pageTexts[0], /비밀/);
-    assert.match(pageTexts[1], /SECRET_TOKEN_BETA/);
-    assert.match(pageTexts[1], /한글/);
-    const meta = await proxy.getMetadata();
-    assert.equal(meta.info?.Title, '민감한 계약서');
+    for (const openPassword of openPasswords) {
+      const proxy = await getDocumentProxy(bytes.slice(), { password: openPassword });
+      t.after(() => proxy.loadingTask.destroy());
+      assert.equal(proxy.numPages, 2);
+      const extracted = await extractText(proxy, { mergePages: false });
+      const pageTexts = Array.isArray(extracted.text) ? extracted.text : [extracted.text];
+      assert.equal(pageTexts.length, 2);
+      assert.match(pageTexts[0], /SECRET_TOKEN_ALPHA/);
+      assert.match(pageTexts[0], /비밀/);
+      assert.match(pageTexts[1], /SECRET_TOKEN_BETA/);
+      assert.match(pageTexts[1], /한글/);
+      const meta = await proxy.getMetadata();
+      assert.equal(meta.info?.Title, '민감한 계약서');
+    }
   }
 });
 

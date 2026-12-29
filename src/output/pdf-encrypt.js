@@ -64,9 +64,12 @@ async function computeHardenedHash(passwordBytes, salt, userKey48 = EMPTY_BYTES)
   }
 }
 
-function encodePasswordBytes(password) {
+export function encodePasswordBytes(password) {
   const utf8 = encoder.encode(String(password));
-  return utf8.byteLength > MAX_PASSWORD_BYTES ? utf8.subarray(0, MAX_PASSWORD_BYTES) : utf8;
+  if (utf8.byteLength <= MAX_PASSWORD_BYTES) return utf8;
+  let end = MAX_PASSWORD_BYTES;
+  while (end > 0 && (utf8[end] & 0xc0) === 0x80) end -= 1;
+  return utf8.subarray(0, end);
 }
 
 function buildPermsPlaintext(permissions, encryptMetadata) {
@@ -83,59 +86,6 @@ function buildPermsPlaintext(permissions, encryptMetadata) {
   perms[11] = 0x62;
   perms.set(randomBytes(4), 12);
   return perms;
-}
-
-function decodePdfLiteralStringBytes(raw) {
-  const bytes = [];
-  let escaped = false;
-  let octal = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i) & 0xff;
-    const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) & 0xff : -1;
-    if (!escaped) {
-      if (code === 0x5c) {
-        escaped = true;
-      } else {
-        bytes.push(code);
-      }
-      continue;
-    }
-    if (code === 0x0a) {
-      escaped = false;
-    } else if (code === 0x0d) {
-      if (next === 0x0a) i += 1;
-      escaped = false;
-    } else if (code === 0x6e) {
-      bytes.push(0x0a);
-      escaped = false;
-    } else if (code === 0x72) {
-      bytes.push(0x0d);
-      escaped = false;
-    } else if (code === 0x74) {
-      bytes.push(0x09);
-      escaped = false;
-    } else if (code === 0x62) {
-      bytes.push(0x08);
-      escaped = false;
-    } else if (code === 0x66) {
-      bytes.push(0x0c);
-      escaped = false;
-    } else if (code === 0x28 || code === 0x29 || code === 0x5c) {
-      bytes.push(code);
-      escaped = false;
-    } else if (code >= 0x30 && code <= 0x37) {
-      octal += String.fromCharCode(code);
-      if (octal.length === 3 || !(next >= 0x30 && next <= 0x37)) {
-        bytes.push(parseInt(octal, 8) & 0xff);
-        octal = '';
-        escaped = false;
-      }
-    } else {
-      bytes.push(code);
-      escaped = false;
-    }
-  }
-  return new Uint8Array(bytes);
 }
 
 export async function createPdfEncryptor(password) {
@@ -189,12 +139,8 @@ export async function createPdfEncryptor(password) {
 
   async function encryptObject(object, pdfLib, context) {
     const { PDFArray, PDFDict, PDFHexString, PDFString } = pdfLib;
-    if (object instanceof PDFHexString) {
+    if (object instanceof PDFHexString || object instanceof PDFString) {
       const encrypted = await encryptBytes(object.asBytes());
-      return PDFHexString.of(bytesToHex(encrypted));
-    }
-    if (object instanceof PDFString) {
-      const encrypted = await encryptBytes(decodePdfLiteralStringBytes(object.asString()));
       return PDFHexString.of(bytesToHex(encrypted));
     }
     if (object instanceof PDFArray) {

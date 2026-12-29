@@ -281,7 +281,7 @@ export function openExport(doc, currentPage = null) {
             <button type="button" class="export-password-visibility" data-toggle-password-confirm aria-label="비밀번호 확인 표시" aria-pressed="false">${icon('eye-off')}</button>
           </div>
           <p id="export-password-error" class="field-error" role="alert"></p>
-          <p class="export-password-hint">PDF 형식에만 적용되며, 비밀번호는 이 기기에 저장되지 않아요.</p>
+          <p class="export-password-hint">PDF 형식에만 적용되며, 비밀번호는 이 기기에 저장되지 않아요. 비밀번호는 UTF-8 기준 앞 127바이트까지만 적용돼요.</p>
         </div>
       </section>
       <div class="export-formats">

@@ -11,103 +11,39 @@ function encodeAscii(text) {
   return encoder.encode(text);
 }
 
-async function saveEncryptedPdfToBlob(pdf, pdfLib, password, checkAbort, maybeYield) {
-  const {
-    PDFCrossRefSection,
-    PDFHeader,
-    PDFName,
-    PDFNumber,
-    PDFStream,
-    PDFTrailer,
-    PDFTrailerDict,
-  } = pdfLib;
-  const encryptor = await createPdfEncryptor(password);
-  try {
-    checkAbort();
-    const context = pdf.context;
-    const encryptDict = encryptor.createEncryptDict(context, pdfLib);
-    const encryptRef = context.nextRef();
-    const indirectObjects = [...context.enumerateIndirectObjects(), [encryptRef, encryptDict]];
-    const header = PDFHeader.forVersion(1, 7);
-    const xref = PDFCrossRefSection.create();
-
-    const parts = [];
-    const headerBytes = new Uint8Array(header.sizeInBytes() + 2);
-    let headerOffset = header.copyBytesInto(headerBytes, 0);
-    headerBytes[headerOffset++] = 10;
-    headerBytes[headerOffset++] = 10;
-    parts.push(new Blob([headerBytes]));
-    let currentOffset = headerBytes.byteLength;
-
-    let processedSinceYield = 0;
-    for (let idx = 0; idx < indirectObjects.length; idx += 1) {
+async function serializeIndirectObject(ref, object, pdfLib, context, encryptor, encryptRef, checkAbort) {
+  const { PDFName, PDFNumber, PDFStream } = pdfLib;
+  const prefix = encodeAscii(`${ref.objectNumber} ${ref.generationNumber} obj\n`);
+  const shouldEncrypt = Boolean(encryptor) && ref !== encryptRef;
+  if (object instanceof PDFStream) {
+    object.updateDict();
+    let dict = object.dict;
+    let contents = object.getContents();
+    if (shouldEncrypt) {
+      contents = await encryptor.encryptBytes(contents);
       checkAbort();
-      const [ref, object] = indirectObjects[idx];
-      xref.addEntry(ref, currentOffset);
-      const prefix = encodeAscii(`${ref.objectNumber} ${ref.generationNumber} obj\n`);
-      let streamBytes = 0;
-      if (ref === encryptRef) {
-        const objectBytes = new Uint8Array(object.sizeInBytes());
-        object.copyBytesInto(objectBytes, 0);
-        currentOffset += prefix.byteLength + objectBytes.byteLength + ENDOBJ.byteLength;
-        parts.push(new Blob([prefix, objectBytes, ENDOBJ]));
-      } else if (object instanceof PDFStream) {
-        object.updateDict();
-        const encryptedContents = await encryptor.encryptBytes(object.getContents());
-        checkAbort();
-        const encryptedDict = await encryptor.encryptObject(object.dict, pdfLib, context);
-        encryptedDict.set(PDFName.Length, PDFNumber.of(encryptedContents.byteLength));
-        const dictBytes = new Uint8Array(encryptedDict.sizeInBytes());
-        encryptedDict.copyBytesInto(dictBytes, 0);
-        streamBytes = encryptedContents.byteLength;
-        currentOffset += prefix.byteLength + dictBytes.byteLength + STREAM_START.byteLength + streamBytes + STREAM_END.byteLength;
-        parts.push(new Blob([prefix, dictBytes, STREAM_START, encryptedContents, STREAM_END]));
-      } else {
-        const encryptedObject = await encryptor.encryptObject(object, pdfLib, context);
-        const objectBytes = new Uint8Array(encryptedObject.sizeInBytes());
-        encryptedObject.copyBytesInto(objectBytes, 0);
-        currentOffset += prefix.byteLength + objectBytes.byteLength + ENDOBJ.byteLength;
-        parts.push(new Blob([prefix, objectBytes, ENDOBJ]));
-      }
-      indirectObjects[idx] = null;
-      processedSinceYield += 1;
-      if (processedSinceYield >= OBJECTS_PER_YIELD || streamBytes >= LARGE_STREAM_YIELD_BYTES) {
-        processedSinceYield = 0;
-        await maybeYield();
-        checkAbort();
-      }
+      dict = await encryptor.encryptObject(dict, pdfLib, context);
+      dict.set(PDFName.Length, PDFNumber.of(contents.byteLength));
     }
-
-    const xrefOffset = currentOffset;
-    const xrefBytes = new Uint8Array(xref.sizeInBytes() + 1);
-    const xrefLen = xref.copyBytesInto(xrefBytes, 0);
-    xrefBytes[xrefLen] = 10;
-    parts.push(new Blob([xrefBytes]));
-
-    const trailerDictObj = context.obj({
-      Size: context.largestObjectNumber + 1,
-      Root: context.trailerInfo.Root,
-      Encrypt: encryptRef,
-      Info: context.trailerInfo.Info,
-      ID: encryptor.createFileIdArray(context, pdfLib),
-    });
-    const trailerDict = PDFTrailerDict.of(trailerDictObj);
-    const trailerDictBytes = new Uint8Array(trailerDict.sizeInBytes() + 2);
-    let trailerDictOffset = trailerDict.copyBytesInto(trailerDictBytes, 0);
-    trailerDictBytes[trailerDictOffset++] = 10;
-    trailerDictBytes[trailerDictOffset++] = 10;
-    parts.push(new Blob([trailerDictBytes]));
-
-    const trailer = PDFTrailer.forLastCrossRefSectionOffset(xrefOffset);
-    const trailerBytes = new Uint8Array(trailer.sizeInBytes());
-    trailer.copyBytesInto(trailerBytes, 0);
-    parts.push(new Blob([trailerBytes]));
-    checkAbort();
-
-    return new Blob(parts, { type: 'application/pdf' });
-  } finally {
-    encryptor.destroy();
+    const dictBytes = new Uint8Array(dict.sizeInBytes());
+    dict.copyBytesInto(dictBytes, 0);
+    const streamBytes = contents.byteLength;
+    const byteLength = prefix.byteLength + dictBytes.byteLength + STREAM_START.byteLength + streamBytes + STREAM_END.byteLength;
+    return {
+      part: new Blob([prefix, dictBytes, STREAM_START, contents, STREAM_END]),
+      byteLength,
+      streamBytes,
+    };
   }
+  const target = shouldEncrypt ? await encryptor.encryptObject(object, pdfLib, context) : object;
+  const objectBytes = new Uint8Array(target.sizeInBytes());
+  target.copyBytesInto(objectBytes, 0);
+  const byteLength = prefix.byteLength + objectBytes.byteLength + ENDOBJ.byteLength;
+  return {
+    part: new Blob([prefix, objectBytes, ENDOBJ]),
+    byteLength,
+    streamBytes: 0,
+  };
 }
 
 export async function savePdfToBlob(pdf, pdfLib, options = {}) {
@@ -122,66 +58,103 @@ export async function savePdfToBlob(pdf, pdfLib, options = {}) {
   await pdf.flush();
   checkAbort();
 
-  if (typeof password === 'string' && password.length > 0) {
-    return saveEncryptedPdfToBlob(pdf, pdfLib, password, checkAbort, maybeYield);
-  }
-
-  const { PDFStream, PDFStreamWriter } = pdfLib;
-  const writer = PDFStreamWriter.forContext(pdf.context, OBJECTS_PER_YIELD);
-  const { header, indirectObjects, xref, trailerDict, trailer } = await writer.computeBufferSize();
-  checkAbort();
-
-  const parts = [];
-  const headerBytes = new Uint8Array(header.sizeInBytes() + 2);
-  let headerOffset = header.copyBytesInto(headerBytes, 0);
-  headerBytes[headerOffset++] = 10;
-  headerBytes[headerOffset++] = 10;
-  parts.push(new Blob([headerBytes]));
-
-  let processedSinceYield = 0;
-  for (let idx = 0; idx < indirectObjects.length; idx += 1) {
+  const hasPassword = typeof password === 'string' && password.length > 0;
+  const encryptor = hasPassword ? await createPdfEncryptor(password) : null;
+  try {
     checkAbort();
-    const [ref, object] = indirectObjects[idx];
-    const prefix = encodeAscii(`${ref.objectNumber} ${ref.generationNumber} obj\n`);
-    let streamBytes = 0;
-    if (object instanceof PDFStream) {
-      object.updateDict();
-      const dictBytes = new Uint8Array(object.dict.sizeInBytes());
-      object.dict.copyBytesInto(dictBytes, 0);
-      const contents = object.getContents();
-      streamBytes = contents.byteLength;
-      parts.push(new Blob([prefix, dictBytes, STREAM_START, contents, STREAM_END]));
+    const context = pdf.context;
+    const {
+      PDFCrossRefSection,
+      PDFHeader,
+      PDFStreamWriter,
+      PDFTrailer,
+      PDFTrailerDict,
+    } = pdfLib;
+
+    let header;
+    let indirectObjects;
+    let xref = null;
+    let trailerDict = null;
+    let trailer = null;
+    let encryptRef = null;
+
+    if (encryptor) {
+      const encryptDict = encryptor.createEncryptDict(context, pdfLib);
+      encryptRef = context.nextRef();
+      indirectObjects = [...context.enumerateIndirectObjects(), [encryptRef, encryptDict]];
+      header = PDFHeader.forVersion(1, 7);
+      xref = PDFCrossRefSection.create();
     } else {
-      const objectBytes = new Uint8Array(object.sizeInBytes());
-      object.copyBytesInto(objectBytes, 0);
-      parts.push(new Blob([prefix, objectBytes, ENDOBJ]));
-    }
-    indirectObjects[idx] = null;
-    processedSinceYield += 1;
-    if (processedSinceYield >= OBJECTS_PER_YIELD || streamBytes >= LARGE_STREAM_YIELD_BYTES) {
-      processedSinceYield = 0;
-      await maybeYield();
+      const writer = PDFStreamWriter.forContext(context, OBJECTS_PER_YIELD);
+      ({ header, indirectObjects, xref, trailerDict, trailer } = await writer.computeBufferSize());
       checkAbort();
     }
-  }
 
-  if (xref) {
-    const xrefBytes = new Uint8Array(xref.sizeInBytes() + 1);
-    const xrefOffset = xref.copyBytesInto(xrefBytes, 0);
-    xrefBytes[xrefOffset] = 10;
-    parts.push(new Blob([xrefBytes]));
-  }
-  if (trailerDict) {
-    const trailerDictBytes = new Uint8Array(trailerDict.sizeInBytes() + 2);
-    let trailerDictOffset = trailerDict.copyBytesInto(trailerDictBytes, 0);
-    trailerDictBytes[trailerDictOffset++] = 10;
-    trailerDictBytes[trailerDictOffset++] = 10;
-    parts.push(new Blob([trailerDictBytes]));
-  }
-  const trailerBytes = new Uint8Array(trailer.sizeInBytes());
-  trailer.copyBytesInto(trailerBytes, 0);
-  parts.push(new Blob([trailerBytes]));
-  checkAbort();
+    const parts = [];
+    const headerBytes = new Uint8Array(header.sizeInBytes() + 2);
+    let headerOffset = header.copyBytesInto(headerBytes, 0);
+    headerBytes[headerOffset++] = 10;
+    headerBytes[headerOffset++] = 10;
+    parts.push(new Blob([headerBytes]));
+    let currentOffset = headerBytes.byteLength;
 
-  return new Blob(parts, { type: 'application/pdf' });
+    let processedSinceYield = 0;
+    for (let idx = 0; idx < indirectObjects.length; idx += 1) {
+      checkAbort();
+      const [ref, object] = indirectObjects[idx];
+      if (encryptor) xref.addEntry(ref, currentOffset);
+      const { part, byteLength, streamBytes } = await serializeIndirectObject(
+        ref,
+        object,
+        pdfLib,
+        context,
+        encryptor,
+        encryptRef,
+        checkAbort,
+      );
+      currentOffset += byteLength;
+      parts.push(part);
+      indirectObjects[idx] = null;
+      processedSinceYield += 1;
+      if (processedSinceYield >= OBJECTS_PER_YIELD || streamBytes >= LARGE_STREAM_YIELD_BYTES) {
+        processedSinceYield = 0;
+        await maybeYield();
+        checkAbort();
+      }
+    }
+
+    if (encryptor) {
+      const trailerDictObj = context.obj({
+        Size: context.largestObjectNumber + 1,
+        Root: context.trailerInfo.Root,
+        Encrypt: encryptRef,
+        Info: context.trailerInfo.Info,
+        ID: encryptor.createFileIdArray(context, pdfLib),
+      });
+      trailerDict = PDFTrailerDict.of(trailerDictObj);
+      trailer = PDFTrailer.forLastCrossRefSectionOffset(currentOffset);
+    }
+
+    if (xref) {
+      const xrefBytes = new Uint8Array(xref.sizeInBytes() + 1);
+      const xrefLen = xref.copyBytesInto(xrefBytes, 0);
+      xrefBytes[xrefLen] = 10;
+      parts.push(new Blob([xrefBytes]));
+    }
+    if (trailerDict) {
+      const trailerDictBytes = new Uint8Array(trailerDict.sizeInBytes() + 2);
+      let trailerDictOffset = trailerDict.copyBytesInto(trailerDictBytes, 0);
+      trailerDictBytes[trailerDictOffset++] = 10;
+      trailerDictBytes[trailerDictOffset++] = 10;
+      parts.push(new Blob([trailerDictBytes]));
+    }
+    const trailerBytes = new Uint8Array(trailer.sizeInBytes());
+    trailer.copyBytesInto(trailerBytes, 0);
+    parts.push(new Blob([trailerBytes]));
+    checkAbort();
+
+    return new Blob(parts, { type: 'application/pdf' });
+  } finally {
+    encryptor?.destroy();
+  }
 }
