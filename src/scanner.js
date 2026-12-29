@@ -36,6 +36,23 @@ export function saveBookOrder(order, storage = scannerStorage()) {
   } catch {
   }
   return normalized;
+
+const CAPTURE_FILTER_ORDER = ['auto', 'color', 'gray', 'bw'];
+const CAPTURE_FILTER_LABELS = {
+  auto: '자동 보정',
+  color: '원본 색상',
+  gray: '회색조',
+  bw: '흑백',
+};
+
+export function nextCaptureFilter(current) {
+  const index = CAPTURE_FILTER_ORDER.indexOf(current);
+  if (index < 0) return 'auto';
+  return CAPTURE_FILTER_ORDER[(index + 1) % CAPTURE_FILTER_ORDER.length];
+}
+
+export function captureFilterLabel(filter) {
+  return CAPTURE_FILTER_LABELS[filter] ?? CAPTURE_FILTER_LABELS.auto;
 }
 
 export function deploymentTrust(isSecureContext) {
@@ -341,12 +358,15 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [] }) {
+export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onUpdateCapture, storageStatus, initialSavedKeys = [] }) {
   const mediaDevices = navigator.mediaDevices;
   const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let bookOrder = loadBookOrder();
   let saved = 0;
+  const captures = [];
+  let previewUrl = '';
+  let quickActionsOpen = false;
   const savedKeys = new Set(initialSavedKeys);
   let unresolvedFailures = [];
   let stream;
@@ -421,6 +441,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <button type="button" class="button camera-on" data-start>${liveCamera ? '카메라 켜기' : '사진 촬영'}</button>
           <small>${liveCamera ? '카메라 권한이 필요합니다.' : '기기에 따라 카메라 또는 사진 선택 창이 열립니다.'}</small>
         </div>
+        <button type="button" class="capture-preview-pill" data-capture-preview aria-expanded="false" aria-controls="scanner-quick-actions" hidden>
+          <span class="capture-preview-thumb"><img alt="" data-capture-thumb></span>
+          <span class="capture-preview-count" data-capture-count></span>
+        </button>
       </div>`}
       <p class="scan-status" role="status" aria-busy="false">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
       <button type="button" class="button secondary" data-cancel-import hidden>남은 파일 중단</button>
@@ -437,6 +461,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
+      ${importOnly ? '' : `<div id="scanner-quick-actions" class="capture-quick-bar" data-quick-actions role="region" aria-label="최근 촬영 빠른 편집" hidden>
+        <button type="button" class="capture-quick-btn capture-quick-retake" data-capture-retake>${icon('trash')}<span>다시 찍기</span></button>
+        <button type="button" class="capture-quick-btn" data-capture-rotate>${icon('rotate')}<span>회전</span></button>
+        <button type="button" class="capture-quick-btn capture-quick-filter" data-capture-filter>${icon('sparkle')}<span data-capture-filter-label>자동 보정</span></button>
+        <button type="button" class="capture-quick-btn capture-quick-dismiss" data-capture-dismiss>${icon('check')}<span>확인</span></button>
+      </div>`}
       <div class="scanner-controls">
         ${importOnly ? '' : `<button type="button" class="button quiet" data-file>${icon('images')}<span>사진 선택</span></button>
           ${liveCamera ? `<button type="button" class="shutter" aria-label="촬영" data-shutter disabled>${icon('camera')}</button>` : ''}`}
@@ -444,6 +474,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    revokePreviewUrl();
+    captures.length = 0;
+    quickActionsOpen = false;
     window.removeEventListener('beforeunload', warnBeforeUnload);
     window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
@@ -486,12 +519,76 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const discardText = dialog.querySelector('[data-discard-text]');
   const keepWorkingButton = dialog.querySelector('[data-keep-working]');
   const discardCapturesButton = dialog.querySelector('[data-discard-captures]');
+  const previewButton = dialog.querySelector('[data-capture-preview]');
+  const previewThumb = dialog.querySelector('[data-capture-thumb]');
+  const previewCount = dialog.querySelector('[data-capture-count]');
+  const quickActions = dialog.querySelector('[data-quick-actions]');
+  const retakeButton = dialog.querySelector('[data-capture-retake]');
+  const rotateButton = dialog.querySelector('[data-capture-rotate]');
+  const filterButton = dialog.querySelector('[data-capture-filter]');
+  const filterLabel = dialog.querySelector('[data-capture-filter-label]');
+  const dismissButton = dialog.querySelector('[data-capture-dismiss]');
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const mutedMessage = '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.';
   const unmutedMessage = '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.';
-  const noteSaved = (count) => {
+  function revokePreviewUrl() {
+    if (!previewUrl) return;
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = '';
+  }
+  function syncDoneLabel() {
+    done.textContent = saved > 0 ? `완료 · ${saved}장` : (importOnly ? '닫기' : '완료');
+  }
+  function setQuickActionsOpen(open) {
+    const next = Boolean(open && captures.length > 0 && quickActions);
+    if (quickActionsOpen !== next) stableFrames = 0;
+    quickActionsOpen = next;
+    if (quickActions) quickActions.hidden = !next;
+    if (previewButton) previewButton.setAttribute('aria-expanded', next ? 'true' : 'false');
+  }
+  function syncCapturePreview() {
+    if (!previewButton || !previewThumb || !previewCount) return;
+    const current = captures[captures.length - 1] ?? null;
+    revokePreviewUrl();
+    if (!current || saved <= 0) {
+      previewThumb.removeAttribute('src');
+      previewCount.textContent = '';
+      previewButton.hidden = true;
+      setQuickActionsOpen(false);
+      return;
+    }
+    if (current.thumbnail) {
+      previewUrl = URL.createObjectURL(current.thumbnail);
+      previewThumb.src = previewUrl;
+    } else {
+      previewThumb.removeAttribute('src');
+    }
+    previewCount.textContent = String(saved);
+    previewButton.setAttribute('aria-label', `최근 스캔한 ${saved}장 미리보기 및 빠른 편집`);
+    previewButton.hidden = false;
+    if (filterLabel) filterLabel.textContent = captureFilterLabel(current.filter);
+    if (retakeButton) retakeButton.hidden = typeof onRemoveCapture !== 'function';
+    if (rotateButton) rotateButton.hidden = typeof onUpdateCapture !== 'function';
+    if (filterButton) filterButton.hidden = typeof onUpdateCapture !== 'function';
+  }
+  const noteSaved = (result, extra = {}) => {
+    const capture = typeof result === 'number' ? { count: result } : (result ?? { count: 0 });
+    const count = Number(capture.count ?? 0);
     saved += count;
-    done.textContent = `완료 · ${saved}장`;
+    syncDoneLabel();
+    if (!importOnly && count > 0 && capture.sourceId) {
+      captures.push({
+        count,
+        sourceId: capture.sourceId,
+        pageIds: capture.pageIds ?? [],
+        thumbnail: capture.thumbnail ?? null,
+        filter: capture.filter ?? 'auto',
+        turns: capture.turns ?? 0,
+        fileKey: extra.fileKey,
+      });
+      syncCapturePreview();
+    }
+    return count;
   };
   function setDiscardPrompt(open) {
     if (open && !confirmingDiscard) {
@@ -695,7 +792,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       pendingFileSelections.unshift(selected);
     }
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-resume-cancelled], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-resume-cancelled], [data-retry-save], [data-keep-working], [data-discard-captures], [data-capture-preview], [data-capture-retake], [data-capture-rotate], [data-capture-filter], [data-capture-dismiss]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
@@ -722,6 +819,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       return;
     }
     const finishFocus = handoffDialogFocus(dialog, shutter);
+    setQuickActionsOpen(false);
     lock(true);
     say('스캔을 보정하는 중…');
     let blob;
@@ -778,7 +876,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         for (const polygon of polygons) polygon.setAttribute('points', points);
         const motion = lastFrame && sceneDifference(lastFrame, frame);
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
-        if (auto?.checked) {
+        if (auto?.checked && !quickActionsOpen) {
           const change = lastCapture && sceneDifference(lastCapture, frame);
           const changed = !change || change.drift > 0.052 || change.detail > 0.14 || change.peak - 4 * change.detail > 0.34;
           if (changed && stableFrames >= 4) void shoot(frame);
@@ -786,7 +884,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         }
       } else {
         stableFrames = 0;
-        if (auto?.checked) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
+        if (auto?.checked && !quickActionsOpen) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
       }
       lastFrame = frame;
     }
@@ -995,11 +1093,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
           try {
             const fileKey = fileKeys.get(file);
-            const count = await append(file, { mode, bookOrder, fileKey });
+            const result = await append(file, { mode, bookOrder, fileKey });
             savedKeys.add(fileKey);
             resolvedIdentities.add(fileKey);
             resolvedIdentities.add(file);
-            noteSaved(count);
+            const count = noteSaved(result, { fileKey });
             pageCount += count;
             savedFiles += 1;
           } catch (error) {
@@ -1070,8 +1168,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         const item = pendingRetry[0];
         say('실패한 사진을 다시 저장하는 중…');
         try {
-          const count = await append(item.blob, item.options);
-          noteSaved(count);
+          const result = await append(item.blob, item.options);
+          const count = noteSaved(result);
           savedCount += count;
           if (item.observation && item.options.mode === mode && item.captureSerial > lastCaptureSerial) {
             lastCapture = item.observation;
@@ -1174,6 +1272,92 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   }
 
   window.addEventListener('focus', finishPickingOnFocus);
+
+  async function retakeLastCapture() {
+    const current = captures[captures.length - 1];
+    if (!current || busy || ended || typeof onRemoveCapture !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, retakeButton);
+    lock(true);
+    say('최근 촬영한 페이지를 삭제하는 중…');
+    try {
+      const removed = await onRemoveCapture({ sourceId: current.sourceId, pageIds: current.pageIds });
+      const removedCount = Number(removed?.removedCount ?? current.count ?? 0);
+      captures.pop();
+      if (current.fileKey) savedKeys.delete(current.fileKey);
+      saved = Math.max(0, saved - removedCount);
+      lastCapture = null;
+      stableFrames = 0;
+      syncDoneLabel();
+      setQuickActionsOpen(false);
+      syncCapturePreview();
+      say(hasUsableVideo()
+        ? '최근 촬영한 페이지를 지웠어요. 다시 촬영해 주세요.'
+        : '최근 촬영한 페이지를 지웠어요. 카메라를 다시 켜거나 사진을 가져오세요.');
+    } catch (error) {
+      say(message(error, '최근 촬영한 페이지를 삭제하지 못했어요. 다시 시도해 주세요.'));
+    } finally {
+      lock(false);
+      if (!busy && !ended && dialog.open) {
+        finishFocus?.(!shutter?.disabled ? shutter : !startButton?.disabled && !startOverlay?.hidden ? startButton : done);
+      }
+    }
+  }
+
+  async function updateLastCapture(patch, triggerButton, progressText, doneText) {
+    const current = captures[captures.length - 1];
+    if (!current || busy || ended || typeof onUpdateCapture !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, triggerButton);
+    lock(true);
+    say(progressText);
+    try {
+      const updated = await onUpdateCapture({ sourceId: current.sourceId, pageIds: current.pageIds }, patch);
+      if (updated?.thumbnail !== undefined) current.thumbnail = updated.thumbnail;
+      if (updated?.filter) current.filter = updated.filter;
+      if (typeof updated?.turns === 'number') current.turns = updated.turns;
+      syncCapturePreview();
+      say(doneText(current));
+    } catch (error) {
+      say(message(error, '촬영본을 다시 보정하지 못했어요. 다시 시도해 주세요.'));
+    } finally {
+      lock(false);
+      if (!busy && !ended && dialog.open) {
+        finishFocus?.(triggerButton && !triggerButton.disabled && !triggerButton.closest('[hidden]') ? triggerButton : previewButton && !previewButton.hidden ? previewButton : done);
+      }
+    }
+  }
+
+  previewButton?.addEventListener('click', () => {
+    if (busy || ended || !captures.length) return;
+    setQuickActionsOpen(!quickActionsOpen);
+  });
+  retakeButton?.addEventListener('click', () => void retakeLastCapture());
+  rotateButton?.addEventListener('click', () => {
+    const current = captures[captures.length - 1];
+    if (!current) return;
+    void updateLastCapture(
+      { turns: (current.turns + 1) % 4 },
+      rotateButton,
+      '촬영한 페이지를 회전하는 중…',
+      () => '촬영한 페이지를 오른쪽으로 회전했어요.',
+    );
+  });
+  filterButton?.addEventListener('click', () => {
+    const current = captures[captures.length - 1];
+    if (!current) return;
+    const filter = nextCaptureFilter(current.filter);
+    void updateLastCapture(
+      { filter },
+      filterButton,
+      '색상 보정을 바꾸는 중…',
+      (item) => `${captureFilterLabel(item.filter)}으로 바꿨어요.`,
+    );
+  });
+  dismissButton?.addEventListener('click', () => {
+    if (busy || ended) return;
+    setQuickActionsOpen(false);
+    if (previewButton && !previewButton.hidden && !previewButton.disabled) previewButton.focus();
+    else if (shutter && !shutter.disabled) shutter.focus();
+  });
 
   startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => pickFiles(capture)));
   cameraPicker?.addEventListener('change', () => {

@@ -1319,9 +1319,73 @@ async function scan(doc, importOnly, trigger) {
           }
           added.push(...pages);
           newest = pages[0].id;
-          return pages.length;
+          return {
+            count: pages.length,
+            sourceId: source.id,
+            pageIds: pages.map((page) => page.id),
+            thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
+            filter: source.settings.filter,
+            turns: source.settings.turns,
+          };
         } finally {
           if (!pixels) raw.close?.();
+        }
+      }, async onRemoveCapture({ sourceId }) {
+        if (!target || !sourceId) return { removedCount: 0 };
+        const remainingPages = target.pages.filter((item) => item.sourceId !== sourceId);
+        const removedCount = target.pages.length - remainingPages.length;
+        if (!removedCount) return { removedCount: 0 };
+        target = await saveDoc({ ...target, pages: remainingPages }, { removedSources: [sourceId] });
+        for (let index = added.length - 1; index >= 0; index -= 1) {
+          if (added[index].sourceId === sourceId) added.splice(index, 1);
+        }
+        newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
+        return { removedCount };
+      }, async onUpdateCapture({ sourceId }, { filter, turns } = {}) {
+        if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
+        const original = await library.source(sourceId);
+        if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+        const nextTurns = (((turns ?? original.settings.turns ?? 0) % 4) + 4) % 4;
+        const nextSettings = {
+          ...original.settings,
+          filter: filter ?? original.settings.filter ?? 'auto',
+          turns: nextTurns,
+        };
+        const raw = await decodeImage(original.blob);
+        try {
+          const rendered = await settleAll(renderPages(raw, nextSettings).map(async (canvas) => {
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              return {
+                image: await canvasBlob(canvas),
+                thumbnail: thumbnail ?? null,
+                width: canvas.width,
+                height: canvas.height,
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+          const updatedPages = target.pages.map((item) => {
+            if (item.sourceId !== sourceId) return item;
+            const output = rendered[item.side] ?? rendered[0];
+            if (!output) return item;
+            const nextPage = { ...item, image: output.image, width: output.width, height: output.height, ocr: null };
+            if (output.thumbnail) nextPage.thumbnail = output.thumbnail;
+            else delete nextPage.thumbnail;
+            return nextPage;
+          });
+          target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
+          return {
+            thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
+            filter: nextSettings.filter,
+            turns: nextSettings.turns,
+          };
+        } finally {
+          raw.close?.();
         }
       }, onFinish(count, pending = 0, failureSummary) {
         document.removeEventListener('click', noteExplicit, true);
@@ -1344,6 +1408,13 @@ async function scan(doc, importOnly, trigger) {
           ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
+        if (!count && !currentDoc && target && target.pages.length === 0) {
+          const emptyDoc = target;
+          target = null;
+          clearDeletedDocumentState(emptyDoc.id);
+          void library.remove(emptyDoc).catch(() => {});
+          if (!historyPop && !routeId()) render();
+        }
         if (count) {
           storageUI.clearMessage();
           const next = target;
