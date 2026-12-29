@@ -1583,15 +1583,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     },
     async reload() {
       const latestDoc = await reloadDocument(doc.id);
-      const hasPage = latestDoc.pages.some((item) => item.sourceId === original.id);
-      const latestSource = hasPage ? await library.source(original.id) : null;
-      if (hasPage && !latestSource) throw new Error('원본 사진을 찾지 못했어요.');
       editorBase = latestDoc;
-      if (latestSource) {
-        original = latestSource;
-        originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-        targetMode = originalMode === 'book' ? 'document' : 'book';
+      const pageStillPresent = latestDoc.pages.some((item) => item.sourceId === original.id);
+      if (!pageStillPresent) {
+        refreshModeChangePlan(editorBase);
+        return editorBase;
       }
+      const latestSource = await library.source(original.id);
+      if (!latestSource) throw new Error('원본 사진을 찾지 못했어요.');
+      original = latestSource;
+      originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+      targetMode = originalMode === 'book' ? 'document' : 'book';
       refreshModeChangePlan(editorBase);
       return editorBase;
     },
