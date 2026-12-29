@@ -2,7 +2,6 @@ import './style.css';
 import { openConfirm, openRename } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
-import { filterLabel, loadDefaultFilter, normalizeFilter, saveDefaultFilter } from './filters.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
@@ -1242,86 +1241,30 @@ async function openBackupRestore(trigger) {
   }, trigger);
 }
 
-function remapSourcesForNewDocument(doc, updatedSources) {
-  const remapped = new Map();
-  const sources = [];
-  for (const source of updatedSources) {
-    if (!source) continue;
-    const nextId = id();
-    remapped.set(source.id, nextId);
-    sources.push({ ...source, id: nextId });
-  }
-  const pages = doc.pages.map((page) => {
-    const nextSourceId = remapped.get(page.sourceId);
-    return nextSourceId ? { ...page, sourceId: nextSourceId } : page;
-  });
-  return { nextDoc: { ...doc, pages }, sources, remapped };
-}
-
 async function openBulkFilter(doc, trigger) {
   await runLazyWorkflow('bulk-filter', () => activeDoc?.id === doc.id && (activeDoc?.pages?.length ?? 0) > 1, async () => {
-    const [{ applyBulkFilterToDocument, openBulkFilterDialog }, { renderPages }] = await Promise.all([
-      import('./actions/bulk-filter.js'),
-      import('./vision/render.js'),
-    ]);
+    const { launchBulkFilterWorkflow } = await import('./actions/bulk-filter.js');
     return () => {
       const currentDoc = activeDoc;
       if (!currentDoc || currentDoc.pages.length < 2) return;
-      let live = currentDoc;
-      const runRender = (targetDoc, targetFilter, options) => applyBulkFilterToDocument({
-        doc: targetDoc,
-        targetFilter,
+      launchBulkFilterWorkflow({
+        doc: currentDoc,
+        storage: readingStorage(),
         loadSources: (ids) => library.sources(ids),
-        decode: decodeImage,
-        render: renderPages,
-        toBlob: canvasBlob,
-        toThumbnail: thumbnailOrNull,
+        saveDoc,
+        reloadDocument,
+        saveAsNewDocument,
+        createId: id,
         yieldTurn: nextFramePause,
-        signal: options?.signal,
-        onProgress: options?.onProgress,
-      });
-      openBulkFilterDialog({
-        initialFilter: loadDefaultFilter(readingStorage()),
-        pageCount: currentDoc.pages.length,
-        async apply(targetFilter, { signal, onProgress, onRendered }) {
-          const built = await runRender(live, targetFilter, { signal, onProgress });
-          onRendered?.(built);
-          if (built.updatedSourceCount > 0) {
-            live = await saveDoc(built.nextDoc, { sources: built.updatedSources });
-          }
-          return built;
-        },
-        async reload() {
-          live = await reloadDocument(currentDoc.id);
-          return live;
-        },
-        async saveAsNew(targetFilter, { rendered, signal, onProgress }) {
-          const normalizedTarget = normalizeFilter(targetFilter);
-          let built = rendered && rendered.targetFilter === normalizedTarget && rendered.updatedSourceCount > 0
-            ? rendered
-            : null;
-          if (!built) {
-            live = await reloadDocument(currentDoc.id);
-            built = await runRender(live, normalizedTarget, { signal, onProgress });
-          }
-          const { nextDoc, sources } = remapSourcesForNewDocument(built.nextDoc, built.updatedSources);
-          const next = await saveAsNewDocument(nextDoc, { sources });
-          live = next;
+        onPreserved(next) {
           if (activeDoc?.id === currentDoc.id) {
             activeDoc = next;
             setRoute(next.id, true);
           }
-          return next;
         },
-        onFinished(result) {
+        onFinished(result, notice) {
           render('[data-action="bulk-filter"]');
-          if (result.path === 'preserved') {
-            toast('모든 페이지 색상을 새 문서로 따로 저장했어요.');
-          } else if (result.path === 'unchanged') {
-            toast(`이미 모든 페이지가 ${filterLabel(result.filter)} 색상이에요.`);
-          } else {
-            toast(`모든 페이지에 ${filterLabel(result.filter)} 색상을 적용했어요.`);
-          }
+          toast(notice);
           if (result.path !== 'unchanged') void storageUI.refreshStatus();
         },
       });
@@ -1331,8 +1274,9 @@ async function openBulkFilter(doc, trigger) {
 
 async function scan(doc, importOnly, trigger) {
   await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
-    const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
+    const [{ openScanner }, { loadDefaultFilter, normalizeFilter, saveDefaultFilter }, { detectDocument }, { renderPages }] = await Promise.all([
       import('./scanner.js'),
+      import('./filters.js'),
       import('./vision/detect.js'),
       import('./vision/render.js'),
     ]);
@@ -1529,211 +1473,34 @@ async function editPage(doc, page, isCurrent) {
   const original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
-  const [{ canonicalSettingsKey, openEditor }, { buildModeChangePages, describeModeChange, restructurePagesForModeChange }] = await Promise.all([
-    import('./editor.js'),
-    import('./mode-change.js'),
-  ]);
+  const { launchEditPageWorkflow } = await import('./editor/workflow.js');
   if (!isCurrent()) return;
-  const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-  const targetMode = originalMode === 'book' ? 'document' : 'book';
-  const canApplyFilterToAll = new Set(doc.pages.map((item) => item.sourceId)).size > 1;
-  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
-  let preservedCount = 0;
-  let modeChangeSaved = false;
-  let appliedFilterToAll = false;
-  let preservedAsNew = false;
-  let editorBase = doc;
-  function hasBothSpreadSides(baseDoc = editorBase) {
-    if (originalMode !== 'book') return true;
-    let hasLeft = false;
-    let hasRight = false;
-    for (const item of baseDoc.pages) {
-      if (item.sourceId !== original.id) continue;
-      if (item.side === 0) hasLeft = true;
-      else if (item.side === 1) hasRight = true;
-    }
-    return hasLeft && hasRight;
-  }
-  function refreshModeChangePlan(baseDoc = editorBase, pageOrder = 'ltr') {
-    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode, pageOrder);
-    return modeChangePlan;
-  }
-  async function applyFilterToOtherSources(baseDoc, targetFilter, options) {
-    if (!options?.applyFilterAll) return { nextDoc: baseDoc, updatedSources: [], applied: false };
-    const [{ applyBulkFilterToDocument }, { renderPages }] = await Promise.all([
-      import('./actions/bulk-filter.js'),
-      import('./vision/render.js'),
-    ]);
-    const bulk = await applyBulkFilterToDocument({
-      doc: baseDoc,
-      targetFilter,
-      excludeSourceIds: new Set([original.id]),
-      loadSources: (ids) => library.sources(ids),
-      decode: decodeImage,
-      render: renderPages,
-      toBlob: canvasBlob,
-      toThumbnail: thumbnailOrNull,
-      yieldTurn: nextFramePause,
-      signal: options.signal,
-      onProgress: options.onProgress,
-    });
-    return { nextDoc: bulk.nextDoc, updatedSources: bulk.updatedSources, applied: bulk.updatedSourceCount > 0 };
-  }
-  async function buildEdited(baseDoc, settings, renderSide, options = {}) {
-    if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {
-      throw new Error('페이지가 삭제되어 적용할 수 없어요.');
-    }
-    if (settings.mode !== originalMode) {
-      const canvases = [];
-      try {
-        canvases.push(renderSide(0));
-        if (settings.mode === 'book') canvases.push(renderSide(1));
-        const rendered = await settleAll(canvases.map(async (canvas) => {
-          try {
-            const thumbnail = await thumbnailOrNull(canvas);
-            return {
-              image: await canvasBlob(canvas),
-              ...(thumbnail ? { thumbnail } : {}),
-              width: canvas.width,
-              height: canvas.height,
-            };
-          } finally {
-            if (canvas) {
-              canvas.width = 0;
-              canvas.height = 0;
-            }
-          }
-        }));
-        const replacements = buildModeChangePages({
-          pages: baseDoc.pages,
-          sourceId: original.id,
-          mode: settings.mode,
-          pageOrder: settings.pageOrder,
-          renders: rendered,
-          makeId: id,
-          savedAt: Date.now(),
-        });
-        const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
-        const bulk = await applyFilterToOtherSources({ ...baseDoc, pages }, settings.filter, options);
-        return {
-          nextDoc: bulk.nextDoc,
-          replacements,
-          extraSources: bulk.updatedSources,
-          appliedFilterToAll: bulk.applied,
-          nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
-        };
-      } finally {
-        for (const canvas of canvases) {
-          if (canvas) {
-            canvas.width = 0;
-            canvas.height = 0;
-          }
-        }
-      }
-    }
-    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
-    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, pageOrder: newPageOrder, ...newSpatial } = settings;
-    const filterChanged = oldFilter !== newFilter;
-    const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
-    const toneChanged = oldFilter !== newFilter || oldBrightness !== newBrightness || oldContrast !== newContrast;
-    const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
-    let nextPreservedCount = 0;
-    const changed = await settleAll(baseDoc.pages.map(async (item) => {
-      if (item.sourceId !== original.id) return item;
-      const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
-      const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
-      if (!toneChanged && !spatialChanged && !spotsChanged) return item;
-      const canvas = renderSide(item.side);
-      try {
-        const thumbnail = await thumbnailOrNull(canvas);
-        const rendered = { ...item, image: await canvasBlob(canvas), width: canvas.width, height: canvas.height };
-        if (thumbnail) rendered.thumbnail = thumbnail;
-        else delete rendered.thumbnail;
-        if (!spatialChanged && !spotsChanged) {
-          return rendered;
-        }
-        const edited = isEditedOcr(item.ocr);
-        if (edited) nextPreservedCount += 1;
-        return {
-          ...rendered,
-          ocr: null,
-          preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (spatialChanged ? preservedOcrWithoutLines(item.preservedOcr) : (item.preservedOcr ?? null)),
-        };
-      } finally {
-        if (canvas) {
-          canvas.width = 0;
-          canvas.height = 0;
-        }
-      }
-    }));
-    const finalPages = [...changed];
-    if (orderChanged) {
-      const leftIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 0);
-      const rightIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 1);
-      if (leftIndex !== -1 && rightIndex !== -1) {
-        [finalPages[leftIndex], finalPages[rightIndex]] = [finalPages[rightIndex], finalPages[leftIndex]];
-      }
-    }
-    const bulk = await applyFilterToOtherSources({ ...baseDoc, pages: finalPages }, settings.filter, options);
-    return {
-      nextDoc: bulk.nextDoc,
-      extraSources: bulk.updatedSources,
-      appliedFilterToAll: bulk.applied,
-      nextPreservedCount,
-    };
-  }
-  function noteBuilt(built) {
-    appliedFilterToAll = Boolean(built.appliedFilterToAll);
-    if (built.replacements) {
-      pageId = built.replacements[0]?.id;
-      preservedCount = built.nextPreservedCount;
-      modeChangeSaved = true;
-    } else {
-      preservedCount = built.nextPreservedCount;
-      modeChangeSaved = false;
-    }
-  }
-  await openEditor({ source: original, side: page.side, isCurrent, canApplyFilterToAll,
-    getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
-    canSwapOrder: () => hasBothSpreadSides(editorBase),
-    async save(settings, renderSide, options) {
-      const built = await buildEdited(editorBase, settings, renderSide, options);
-      editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings }, sources: built.extraSources });
-      noteBuilt(built);
-    },
-    async reload() {
-      editorBase = await reloadDocument(doc.id);
-      refreshModeChangePlan(editorBase);
-      return editorBase;
-    },
-    async saveAsNew(settings, renderSide, options) {
-      const built = await buildEdited(editorBase, settings, renderSide, options);
-      const { nextDoc, sources, remapped } = remapSourcesForNewDocument(built.nextDoc, [{ ...original, settings }, ...built.extraSources]);
-      const newSourceId = remapped.get(original.id);
-      const next = await saveAsNewDocument(nextDoc, { sources });
-      editorBase = next;
-      preservedAsNew = true;
+  await launchEditPageWorkflow({
+    doc,
+    page,
+    original,
+    isCurrent,
+    loadSource: (sourceId) => library.source(sourceId),
+    loadSources: (ids) => library.sources(ids),
+    saveDoc,
+    reloadDocument,
+    saveAsNewDocument,
+    createId: id,
+    settleAll,
+    thumbnailOrNull,
+    yieldTurn: nextFramePause,
+    onPreserved(next) {
       if (activeDoc?.id === doc.id) {
         activeDoc = next;
         setRoute(next.id, true);
       }
-      noteBuilt(built);
-      if (!built.replacements) pageId = nextDoc.pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
-    }, onSaved() {
+    },
+    onPageId(nextPageId) {
+      pageId = nextPageId;
+    },
+    onSaved(notice) {
       render('[data-action="edit"]');
-      toast(preservedAsNew
-        ? '보정을 새 문서로 따로 저장했어요.'
-        : modeChangeSaved
-          ? (preservedCount > 0
-            ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-            : '스캔 유형을 바꿔 저장했어요.')
-          : appliedFilterToAll
-            ? (preservedCount > 0
-              ? '모든 페이지에 색상을 적용하고 보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-              : '모든 페이지에 색상을 적용하고 보정을 저장했어요.')
-            : preservedCount > 0
-              ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-              : '보정을 저장했어요.');
+      toast(notice);
     },
   });
 }

@@ -1,4 +1,4 @@
-import { FILTER_OPTIONS, filterLabel, normalizeFilter } from '../filters.js';
+import { FILTER_OPTIONS, filterLabel, loadDefaultFilter, normalizeFilter } from '../filters.js';
 import { isLibraryConflict } from '../store.js';
 import { announce, conflictPanelMarkup, createConflictController, dialogHeader, escape, handoffDialogFocus, message, openDialog, setBusy } from '../ui.js';
 import { canvasBlob, decodeImage, thumbnailBlob } from '../vision/decode.js';
@@ -409,5 +409,83 @@ export function openBulkFilterDialog({
         finishFocus?.(!conflict.preserveButton.hidden ? conflict.preserveButton : conflict.isOpen() ? conflict.primaryAction() : applyButton);
       }
     }
+  });
+}
+
+export function remapSourcesForNewDocument(doc, updatedSources, createId) {
+  const remapped = new Map();
+  const sources = [];
+  for (const source of updatedSources) {
+    if (!source) continue;
+    const nextId = createId();
+    remapped.set(source.id, nextId);
+    sources.push({ ...source, id: nextId });
+  }
+  const pages = doc.pages.map((page) => {
+    const nextSourceId = remapped.get(page.sourceId);
+    return nextSourceId ? { ...page, sourceId: nextSourceId } : page;
+  });
+  return { nextDoc: { ...doc, pages }, sources, remapped };
+}
+
+export function launchBulkFilterWorkflow({
+  doc,
+  storage,
+  loadSources,
+  saveDoc,
+  reloadDocument,
+  saveAsNewDocument,
+  createId,
+  yieldTurn,
+  onPreserved,
+  onFinished,
+}) {
+  let live = doc;
+  const runRender = (targetDoc, targetFilter, options) => applyBulkFilterToDocument({
+    doc: targetDoc,
+    targetFilter,
+    loadSources,
+    yieldTurn,
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  });
+  openBulkFilterDialog({
+    initialFilter: loadDefaultFilter(storage),
+    pageCount: doc.pages.length,
+    async apply(targetFilter, { signal, onProgress, onRendered }) {
+      const built = await runRender(live, targetFilter, { signal, onProgress });
+      onRendered?.(built);
+      if (built.updatedSourceCount > 0) {
+        live = await saveDoc(built.nextDoc, { sources: built.updatedSources });
+      }
+      return built;
+    },
+    async reload() {
+      live = await reloadDocument(doc.id);
+      return live;
+    },
+    async saveAsNew(targetFilter, { rendered, signal, onProgress }) {
+      const normalizedTarget = normalizeFilter(targetFilter);
+      let built = rendered && rendered.targetFilter === normalizedTarget && rendered.updatedSourceCount > 0
+        ? rendered
+        : null;
+      if (!built) {
+        live = await reloadDocument(doc.id);
+        built = await runRender(live, normalizedTarget, { signal, onProgress });
+      }
+      const { nextDoc, sources } = remapSourcesForNewDocument(built.nextDoc, built.updatedSources, createId);
+      const next = await saveAsNewDocument(nextDoc, { sources });
+      live = next;
+      onPreserved?.(next);
+      return next;
+    },
+    onFinished(result) {
+      const notice = result.path === 'preserved'
+        ? '모든 페이지 색상을 새 문서로 따로 저장했어요.'
+        : result.path === 'unchanged'
+          ? `이미 모든 페이지가 ${filterLabel(result.filter)} 색상이에요.`
+          : `모든 페이지에 ${filterLabel(result.filter)} 색상을 적용했어요.`;
+      onFinished?.(result, notice);
+    },
   });
 }
