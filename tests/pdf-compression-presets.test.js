@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import * as nodeModule from 'node:module';
+import test from 'node:test';
+import {
+  estimatePdfExportSize,
+  estimatePdfPageBytes,
+  formatPdfPresetMeta,
+  formatPdfSizeEstimate,
+  listPdfQualityPresets,
+  PDF_EXPORT_BYTE_LIMIT,
+  PDF_PAGE_BYTE_LIMIT,
+  PDF_PAGE_TOO_LARGE,
+  PDF_TOTAL_TOO_LARGE,
+  resolvePdfQualityPreset,
+} from '../src/output/pdf-presets.js';
+import { resolve as resolveAsset } from './partial-export-asset-loader.js';
+
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({ resolve: resolveAsset });
+} else {
+  nodeModule.register(new URL('./partial-export-asset-loader.js', import.meta.url));
+}
+
+const { exportDocument } = await import('../src/output.js');
+const { makePdf } = await import('../src/output/pdf-export.js');
+
+const JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/9k=';
+const jpeg = Uint8Array.from(Buffer.from(JPEG_BASE64, 'base64'));
+
+function jpegBlob() {
+  return new Blob([jpeg], { type: 'image/jpeg' });
+}
+
+test('resolvePdfQualityPreset defaults to original and exposes ordered presets', () => {
+  const presets = listPdfQualityPresets();
+  assert.deepEqual(presets.map((p) => p.id), ['original', 'standard', 'small']);
+  assert.equal(resolvePdfQualityPreset().id, 'original');
+  assert.equal(resolvePdfQualityPreset('unknown').id, 'original');
+  assert.equal(resolvePdfQualityPreset('standard').maxSide, 1600);
+  assert.equal(resolvePdfQualityPreset('standard').quality, 0.78);
+  assert.equal(resolvePdfQualityPreset('small').maxSide, 1200);
+  assert.equal(resolvePdfQualityPreset('small').quality, 0.62);
+});
+
+test('estimatePdfExportSize and formatPdfSizeEstimate reflect resolution, preset, and 64MB limit warnings', () => {
+  const mib = 1024 * 1024;
+  const pages = [
+    { width: 2400, height: 3200, image: { size: 4 * mib } },
+    { width: 2400, height: 3200, image: { size: 4 * mib } },
+  ];
+  const original = estimatePdfExportSize(pages, 'original');
+  const standard = estimatePdfExportSize(pages, 'standard');
+  const small = estimatePdfExportSize(pages, 'small');
+
+  assert.equal(original.estimatedBytes, 8 * mib);
+  assert.equal(original.savedPercent, 0);
+  assert.equal(original.exceedsLimit, false);
+  assert.ok(standard.estimatedBytes < original.estimatedBytes);
+  assert.ok(small.estimatedBytes < standard.estimatedBytes);
+  assert.ok(standard.savedPercent > 0);
+  assert.ok(small.savedPercent > standard.savedPercent);
+  assert.match(formatPdfSizeEstimate(original, 2), /원본 화질 유지/);
+  assert.match(formatPdfSizeEstimate(standard, 2), /절감/);
+  assert.equal(formatPdfSizeEstimate(original, 0), '선택한 페이지 없음');
+  assert.match(formatPdfPresetMeta(resolvePdfQualityPreset('standard'), standard.estimatedBytes, 2), /권장/);
+
+  const hugePages = [
+    { width: 3000, height: 4000, image: { size: 35 * mib } },
+    { width: 3000, height: 4000, image: { size: 35 * mib } },
+  ];
+  const hugeOriginal = estimatePdfExportSize(hugePages, 'original');
+  const hugeStandard = estimatePdfExportSize(hugePages, 'standard');
+  assert.equal(hugeOriginal.exceedsTotalLimit, true);
+  assert.equal(hugeOriginal.rawExceedsLimit, true);
+  assert.match(formatPdfSizeEstimate(hugeOriginal, 2), /64MB 한도 초과/);
+  assert.equal(hugeStandard.exceedsLimit, false);
+  assert.equal(hugeStandard.rawExceedsLimit, true);
+
+  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'standard'), 520);
+});
+
+test('makePdf skips compression on original and enforces post-compression byte limits on compressed presets', async () => {
+  const mib = 1024 * 1024;
+  const fakeLargeRaw = (size) => ({
+    size,
+    type: 'image/jpeg',
+    arrayBuffer: async () => jpeg.slice().buffer,
+  });
+
+  let compressCalls = 0;
+  const docOver64 = {
+    title: '대용량',
+    pages: [
+      { id: 'p1', width: 2400, height: 3200, image: fakeLargeRaw(35 * mib) },
+      { id: 'p2', width: 2400, height: 3200, image: fakeLargeRaw(35 * mib) },
+    ],
+  };
+
+  await assert.rejects(
+    () => makePdf(docOver64, true, undefined, [1, 2], {
+      pdfQuality: 'original',
+      compressImage: async () => {
+        compressCalls += 1;
+        return jpegBlob();
+      },
+    }),
+    (error) => error instanceof Error && error.message === PDF_TOTAL_TOO_LARGE,
+  );
+  assert.equal(compressCalls, 0);
+
+  const originalFirstImage = docOver64.pages[0].image;
+  const seenPresets = [];
+  const compressed = await makePdf(docOver64, true, undefined, [1, 2], {
+    pdfQuality: 'standard',
+    compressImage: async (blob, preset) => {
+      seenPresets.push(preset.id);
+      return jpegBlob();
+    },
+  });
+  assert.deepEqual(seenPresets, ['standard', 'standard']);
+  assert.equal(docOver64.pages[0].image, originalFirstImage);
+  const header = Buffer.from(new Uint8Array(await compressed.blob.arrayBuffer()).subarray(0, 5)).toString('utf8');
+  assert.equal(header, '%PDF-');
+
+  await assert.rejects(
+    () => makePdf(docOver64, true, undefined, [1, 2], {
+      pdfQuality: 'standard',
+      compressImage: async () => fakeLargeRaw(PDF_PAGE_BYTE_LIMIT + 1),
+    }),
+    (error) => error instanceof Error && error.message === PDF_PAGE_TOO_LARGE,
+  );
+
+  await assert.rejects(
+    () => makePdf(docOver64, true, undefined, [1, 2], {
+      pdfQuality: 'small',
+      compressImage: async () => fakeLargeRaw(33 * mib),
+    }),
+    (error) => error instanceof Error && error.message === PDF_TOTAL_TOO_LARGE,
+  );
+  assert.equal(PDF_EXPORT_BYTE_LIMIT, 64 * mib);
+});
+
+test('makePdf honors AbortSignal during compressed export and jpg/txt ignore pdfQuality', async () => {
+  const controller = new AbortController();
+  const imageOnlyDoc = {
+    title: '중단',
+    pages: [
+      { id: 'p1', width: 1200, height: 1600, image: jpegBlob() },
+      { id: 'p2', width: 1200, height: 1600, image: jpegBlob() },
+    ],
+  };
+
+  let calls = 0;
+  await assert.rejects(
+    () => makePdf(imageOnlyDoc, true, undefined, [1, 2], {
+      pdfQuality: 'small',
+      signal: controller.signal,
+      compressImage: async () => {
+        calls += 1;
+        if (calls === 2) controller.abort();
+        return jpegBlob();
+      },
+    }),
+    (error) => error?.name === 'AbortError',
+  );
+  assert.equal(calls, 2);
+
+  const ocrDoc = {
+    title: '텍스트',
+    pages: [
+      { id: 'p1', width: 1200, height: 1600, image: jpegBlob(), ocr: { text: '안녕하세요' } },
+      { id: 'p2', width: 1200, height: 1600, image: jpegBlob(), ocr: { text: '두번째' } },
+    ],
+  };
+
+  const singleJpgDoc = { title: '한장', pages: [ocrDoc.pages[0]] };
+  const jpgExport = await exportDocument(singleJpgDoc, 'jpg', undefined, { pdfQuality: 'small' });
+  assert.equal(jpgExport.blob, ocrDoc.pages[0].image);
+
+  const txtExport = await exportDocument(ocrDoc, 'txt', undefined, { pdfQuality: 'small' });
+  assert.match(await txtExport.blob.text(), /안녕하세요/);
+});

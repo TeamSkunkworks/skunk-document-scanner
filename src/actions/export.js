@@ -1,5 +1,11 @@
 import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
 import { safeName } from '../filename.js';
+import {
+  estimatePdfExportSize,
+  formatPdfPresetMeta,
+  formatPdfSizeEstimate,
+  listPdfQualityPresets,
+} from '../output/pdf-presets.js';
 import { formatStorageBytes } from '../storage.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy, setFieldError } from '../ui.js';
 import {
@@ -192,6 +198,8 @@ export function openExport(doc, currentPage = null) {
   const rawCurrentIndex = currentPage ? doc.pages.findIndex((item) => item.id === currentPage.id) : 0;
   const currentIndex = rawCurrentIndex >= 0 ? rawCurrentIndex : 0;
   let selectedIndices = doc.pages.map((_, index) => index);
+  let selectedPdfQuality = 'original';
+  const pdfPresets = listPdfQualityPresets();
   const ocrIndices = doc.pages.reduce((list, page, index) => {
     if (page?.ocr?.text?.trim()) list.push(index);
     return list;
@@ -199,6 +207,8 @@ export function openExport(doc, currentPage = null) {
   const hasPartialOcr = ocrIndices.length > 0 && ocrIndices.length < totalPages;
   const summary = describeExportFormats(doc, selectedIndices);
   const selectionSummary = summarizeExportSelection(doc, selectedIndices);
+  const initialPdfEstimate = estimatePdfExportSize(doc.pages, selectedPdfQuality);
+  const initialRecommendCompressed = selectedIndices.length > 0 && initialPdfEstimate.rawExceedsLimit;
   const defaultBaseName = safeName(doc.title);
   const pageCheckboxes = doc.pages.map((_, index) => `
     <label class="export-page-chip">
@@ -242,6 +252,18 @@ export function openExport(doc, currentPage = null) {
           <p data-summary-order><strong>선택 순서</strong><span>${escape(selectionSummary.orderLabel)}</span></p>
           <p data-summary-ocr><strong>문자 인식</strong><span>${escape(selectionSummary.ocrCoverage)}</span></p>
           <p data-summary-files><strong>내보내기 요약</strong><span>${escape(selectionSummary.fileSummary)}</span></p>
+          <p data-summary-pdf-size class="export-summary-pdf-size${selectedIndices.length > 0 && initialPdfEstimate.exceedsLimit ? ' is-warning' : ''}"><strong>예상 PDF 크기</strong><span>${escape(formatPdfSizeEstimate(initialPdfEstimate, selectedIndices.length))}</span></p>
+        </div>
+      </section>
+      <section class="export-quality" aria-label="PDF 화질 및 용량">
+        <p class="export-quality-label" id="export-quality-label">PDF 화질 및 용량</p>
+        <div class="export-quality-group" role="radiogroup" aria-labelledby="export-quality-label">
+          ${pdfPresets.map((preset) => `
+            <label class="export-quality-option" data-quality-card="${preset.id}" data-recommended-hint="${initialRecommendCompressed && preset.id !== 'original' ? 'true' : 'false'}">
+              <input type="radio" class="sr-only" name="export-pdf-quality" value="${preset.id}" ${preset.id === selectedPdfQuality ? 'checked' : ''} ${totalPages === 0 ? 'disabled' : ''}>
+              <span class="export-quality-title">${escape(preset.label)}</span>
+              <span class="export-quality-meta" data-quality-meta="${preset.id}">${escape(formatPdfPresetMeta(preset, initialPdfEstimate.byPreset[preset.id], selectedIndices.length))}</span>
+            </label>`).join('')}
         </div>
       </section>
       <label class="field">파일명 (선택 사항, 확장자 제외)
@@ -289,6 +311,11 @@ export function openExport(doc, currentPage = null) {
   const summaryOrder = dialog.querySelector('[data-summary-order] span');
   const summaryOcr = dialog.querySelector('[data-summary-ocr] span');
   const summaryFiles = dialog.querySelector('[data-summary-files] span');
+  const summaryPdfSizeRow = dialog.querySelector('[data-summary-pdf-size]');
+  const summaryPdfSize = summaryPdfSizeRow?.querySelector('span');
+  const qualityRadios = [...dialog.querySelectorAll('input[name="export-pdf-quality"]')];
+  const qualityCards = new Map([...dialog.querySelectorAll('[data-quality-card]')].map((el) => [el.dataset.qualityCard, el]));
+  const qualityMetas = new Map([...dialog.querySelectorAll('[data-quality-meta]')].map((el) => [el.dataset.qualityMeta, el]));
   const pdfResourceStatus = dialog.querySelector('[data-pdf-resource-status]');
   const preparePdfButton = dialog.querySelector('[data-prepare-pdf]');
   const cancelExportButton = dialog.querySelector('[data-export-cancel]');
@@ -342,10 +369,23 @@ export function openExport(doc, currentPage = null) {
   function syncSelectionUi(errorMessage = '') {
     const nextFormats = describeExportFormats(doc, selectedIndices, { imageOnly: Boolean(pdfImageOnlyInput?.checked) });
     const nextSummary = summarizeExportSelection(doc, selectedIndices);
+    const selectedPages = selectedIndices.map((index) => doc.pages[index]);
+    const pdfEstimate = estimatePdfExportSize(selectedPages, selectedPdfQuality);
+    const recommendCompressed = selectedIndices.length > 0 && selectedPdfQuality === 'original' && pdfEstimate.rawExceedsLimit;
     hasSearchableText = nextFormats.recognized > 0;
     summaryOrder.textContent = nextSummary.orderLabel;
     summaryOcr.textContent = nextSummary.ocrCoverage;
     summaryFiles.textContent = nextSummary.fileSummary;
+    if (summaryPdfSize) {
+      summaryPdfSize.textContent = formatPdfSizeEstimate(pdfEstimate, selectedIndices.length);
+    }
+    summaryPdfSizeRow?.classList.toggle('is-warning', selectedIndices.length > 0 && pdfEstimate.exceedsLimit);
+    for (const preset of pdfPresets) {
+      const meta = qualityMetas.get(preset.id);
+      if (meta) meta.textContent = formatPdfPresetMeta(preset, pdfEstimate.byPreset[preset.id], selectedIndices.length);
+      const card = qualityCards.get(preset.id);
+      if (card) card.dataset.recommendedHint = recommendCompressed && preset.id !== 'original' ? 'true' : 'false';
+    }
     setFieldError(rangeInput, rangeError, errorMessage);
     const descriptions = {
       pdf: nextFormats.pdfA4,
@@ -356,6 +396,9 @@ export function openExport(doc, currentPage = null) {
     const busy = isBusy(dialog);
     for (const radio of scopeRadios) {
       radio.disabled = busy || (totalPages === 0 && radio.value !== 'all');
+    }
+    for (const radio of qualityRadios) {
+      radio.disabled = busy || totalPages === 0;
     }
     if (rangeInput) rangeInput.disabled = busy;
     filenameInput.disabled = busy;
@@ -448,6 +491,15 @@ export function openExport(doc, currentPage = null) {
         rangeInput.value = selectedIndices.map((index) => index + 1).join(', ');
       }
       syncSelectionUi(selectedIndices.length ? '' : '내보낼 페이지를 1장 이상 선택해 주세요.');
+    });
+  }
+
+  for (const radio of qualityRadios) {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      selectedPdfQuality = radio.value;
+      clearReady();
+      syncSelectionUi();
     });
   }
 
@@ -608,7 +660,13 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf, customFilename: filenameInput.value });
+      }, {
+        pageIndices: selectedIndices,
+        signal: controller.signal,
+        imageOnly: imageOnlyPdf,
+        customFilename: filenameInput.value,
+        pdfQuality: button.dataset.format.startsWith('pdf') ? selectedPdfQuality : undefined,
+      });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(blob);

@@ -1,5 +1,13 @@
 import fontUrl from '@expo-google-fonts/gowun-dodum/400Regular/GowunDodum_400Regular.ttf?url';
+import { canvasBlob, decodeImage, imageCanvas } from '../vision/decode.js';
 import { readAsset } from './ocr-engine.js';
+import {
+  PDF_EXPORT_BYTE_LIMIT,
+  PDF_PAGE_BYTE_LIMIT,
+  PDF_PAGE_TOO_LARGE,
+  PDF_TOTAL_TOO_LARGE,
+  resolvePdfQualityPreset,
+} from './pdf-presets.js';
 import { savePdfToBlob } from './pdf-stream-writer.js';
 import { pdfSearchLinePlacement, searchLines } from './search-lines.js';
 
@@ -42,11 +50,6 @@ function hasNonSpaceCharacter(text) {
   return false;
 }
 
-const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024;
-const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
-const PDF_PAGE_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
-const PDF_TOTAL_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. 페이지를 나누어 내보내거나 JPG로 저장해 주세요.';
-
 function assertPdfExportSize(pages) {
   let total = 0;
   let totalExceeded = false;
@@ -62,6 +65,27 @@ function assertPdfExportSize(pages) {
   }
   if (totalExceeded) {
     throw new Error(PDF_TOTAL_TOO_LARGE);
+  }
+}
+
+async function compressPageImage(imageBlob, preset, signal) {
+  throwIfAborted(signal);
+  let decoded = null;
+  let canvas = null;
+  try {
+    decoded = await decodeImage(imageBlob);
+    throwIfAborted(signal);
+    canvas = imageCanvas(decoded, preset.maxSide);
+    throwIfAborted(signal);
+    const compressed = await canvasBlob(canvas, preset.quality);
+    throwIfAborted(signal);
+    return compressed;
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    decoded?.close?.();
   }
 }
 
@@ -114,7 +138,12 @@ async function embedPageImage(pdf, imageBlob) {
 export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {}) {
   const signal = options?.signal;
   throwIfAborted(signal);
-  assertPdfExportSize(doc.pages);
+  const preset = resolvePdfQualityPreset(options?.pdfQuality);
+  const shouldCompress = preset.id !== 'original';
+  const compressImage = typeof options?.compressImage === 'function' ? options.compressImage : compressPageImage;
+  if (!shouldCompress) {
+    assertPdfExportSize(doc.pages);
+  }
   const imageOnly = options?.imageOnly === true;
   let pdfLib;
   try {
@@ -140,11 +169,24 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
   const fallbackChars = new Set();
   let hasSearchableText = false;
   let omittedSearchText = false;
+  let totalEmbeddedBytes = 0;
   const total = doc.pages.length;
 
   for (const [pageIndex, source] of doc.pages.entries()) {
     throwIfAborted(signal);
-    const image = await embedPageImage(pdf, source.image);
+    const pageBlob = shouldCompress ? await compressImage(source.image, preset, signal) : source.image;
+    throwIfAborted(signal);
+    if (shouldCompress) {
+      const embeddedSize = Number(pageBlob?.size) || 0;
+      if (embeddedSize > PDF_PAGE_BYTE_LIMIT) {
+        throw new Error(PDF_PAGE_TOO_LARGE);
+      }
+      totalEmbeddedBytes += embeddedSize;
+      if (totalEmbeddedBytes > PDF_EXPORT_BYTE_LIMIT) {
+        throw new Error(PDF_TOTAL_TOO_LARGE);
+      }
+    }
+    const image = await embedPageImage(pdf, pageBlob);
     throwIfAborted(signal);
     const { width, height } = fitA4
       ? image.scaleToFit(...PageSizes.A4)
