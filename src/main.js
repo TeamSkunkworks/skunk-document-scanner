@@ -10,7 +10,7 @@ import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
-import { createStorageUI } from './main/storage-ui.js';
+import { summarizeStorage } from './storage.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
@@ -73,8 +73,26 @@ let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
 let toastTimer;
 let toastSerial = 0;
-const storageUI = createStorageUI({ app, getNavigation: () => navigation });
 const pageZoom = createPageZoomController({ app, getCurrentPage: () => current().page });
+let storageUI = null;
+let storageUIPromise = null;
+function ensureStorageUI() {
+  if (storageUI) return Promise.resolve(storageUI);
+  if (!storageUIPromise) {
+    storageUIPromise = import('./main/storage-ui.js').then(({ createStorageUI }) => {
+      storageUI = createStorageUI({ app, getNavigation: () => navigation });
+      return storageUI;
+    });
+  }
+  return storageUIPromise;
+}
+async function refreshStorageStatus(...args) {
+  const ui = await ensureStorageUI();
+  return ui.refreshStatus(...args);
+}
+function initialStorageStatus() {
+  return summarizeStorage({ offlineReady: null, swState: 'unknown' });
+}
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -660,7 +678,7 @@ function render(focusTarget) {
   } else {
     documentMediaUrls.release();
     pruneLibraryUrls();
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
+    app.innerHTML = frame(libraryView(query, sort, storageUI?.getStatus() ?? initialStorageStatus(), storageUI?.getMessage() ?? '', summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
     scheduleCoverThumbnailBackfill();
@@ -701,7 +719,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
     : undefined;
   if (moved) {
     pageBatch?.reset();
-    storageUI.clearMessage();
+    storageUI?.clearMessage();
   }
   setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
@@ -1192,7 +1210,7 @@ async function deleteSelectedDocuments(docIds) {
     pruneLibraryUrls();
     if (changed) applyLibraryAfterBulkDelete();
     try {
-      await storageUI.refreshStatus();
+      await refreshStorageStatus();
     } catch {}
   }
   return { deleted, alreadyDeleted, failed };
@@ -1244,7 +1262,7 @@ async function openBackupRestore(trigger) {
         onRestored() {
           go(null, undefined, true);
           toast(restoredCount === 1 ? '백업을 복원했어요. 1개 문서를 보관함에 추가했어요.' : `백업을 복원했어요. ${restoredCount}개 문서를 보관함에 추가했어요.`);
-          void storageUI.refreshStatus();
+          void refreshStorageStatus();
         },
       });
     };
@@ -1274,7 +1292,7 @@ async function scan(doc, importOnly, trigger) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
+      openScanner({ importOnly, storageStatus: storageUI?.getStatus() ?? initialStorageStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -1340,7 +1358,7 @@ async function scan(doc, importOnly, trigger) {
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
         if (count) {
-          storageUI.clearMessage();
+          storageUI?.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
           if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
@@ -1353,7 +1371,7 @@ async function scan(doc, importOnly, trigger) {
           if (!historyPop && !routeId()) render();
           toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
         }
-        if (count) void storageUI.refreshStatus();
+        if (count) void refreshStorageStatus();
       } });
     };
   }, trigger);
@@ -1529,7 +1547,7 @@ async function ensurePageBatch() {
       thumbnailOrNull,
       saveDoc,
       refreshSummaries,
-      refreshStorageStatus: () => storageUI.refreshStatus(),
+      refreshStorageStatus,
       render,
       saved,
       toast,
@@ -1611,24 +1629,25 @@ app.addEventListener('click', async (event) => {
       case 'import': await scan(doc, true, button); break;
       case 'help': help(); break;
       case 'refresh-storage': {
-        await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
-        await storageUI.syncServiceWorker();
+        const ui = await ensureStorageUI();
+        await ui.refreshStatus('저장 상태를 다시 확인했어요.', button);
+        await ui.syncServiceWorker();
         break;
       }
       case 'request-persist': {
-        await storageUI.requestPersist(button);
+        await (await ensureStorageUI()).requestPersist(button);
         break;
       }
       case 'retry-sw': {
-        await storageUI.retryServiceWorker(button);
+        await (await ensureStorageUI()).retryServiceWorker(button);
         break;
       }
       case 'retry-sw-update': {
-        await storageUI.retryServiceWorkerUpdate(button);
+        await (await ensureStorageUI()).retryServiceWorkerUpdate(button);
         break;
       }
       case 'apply-sw-update': {
-        await storageUI.applyServiceWorkerUpdate(button);
+        await (await ensureStorageUI()).applyServiceWorkerUpdate(button);
         break;
       }
       case 'clear-search': {
@@ -1782,7 +1801,7 @@ app.addEventListener('click', async (event) => {
           libraryCards.delete(doc.id);
           dropLegacyOcrPages(doc.id);
           pruneLibraryUrls();
-          await storageUI.refreshStatus();
+          await refreshStorageStatus();
         },
         onSaved() { go(null, undefined, true, '[data-library-title]'); toast('문서를 삭제했어요.'); },
       }); break;
@@ -1812,7 +1831,7 @@ app.addEventListener('click', async (event) => {
               pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
             }
           }
-          await storageUI.refreshStatus();
+          await refreshStorageStatus();
         }, onSaved() { readingPositionPersistSuppressed = false; saved('페이지를 삭제했어요.', focusPageRow); },
       }); break;
       case 'move-before':
@@ -2061,10 +2080,11 @@ async function boot() {
       throw error;
     });
     await refreshSummaries();
-    storageUI.getStatus().loading = true;
-    void storageUI.initStatus()
-      .catch(() => { storageUI.getStatus().loading = false; })
-      .then(() => storageUI.updatePanel());
+    const ui = await ensureStorageUI();
+    ui.getStatus().loading = true;
+    void ui.initStatus()
+      .catch(() => { ui.getStatus().loading = false; })
+      .then(() => ui.updatePanel());
     await openDocument(routeId(), true);
     scheduleCoverThumbnailBackfill();
     scheduleSearchWarmup();
@@ -2075,4 +2095,4 @@ async function boot() {
 
 await boot();
 
-storageUI.startServiceWorkerLifecycle();
+void ensureStorageUI().then((ui) => ui.startServiceWorkerLifecycle());
