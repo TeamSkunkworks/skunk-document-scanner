@@ -2,6 +2,8 @@ import fontUrl from '@expo-google-fonts/gowun-dodum/400Regular/GowunDodum_400Reg
 import { canvasBlob, decodeImage, imageCanvas } from '../vision/decode.js';
 import { readAsset } from './ocr-engine.js';
 import {
+  PDF_COMPRESSED_PAGE_TOO_LARGE,
+  PDF_COMPRESSED_TOTAL_TOO_LARGE,
   PDF_EXPORT_BYTE_LIMIT,
   PDF_PAGE_BYTE_LIMIT,
   PDF_PAGE_TOO_LARGE,
@@ -73,7 +75,7 @@ async function compressPageImage(imageBlob, preset, signal) {
   let decoded = null;
   let canvas = null;
   try {
-    decoded = await decodeImage(imageBlob);
+    decoded = await decodeImage(imageBlob, { allowOversizedResize: true });
     throwIfAborted(signal);
     canvas = imageCanvas(decoded, preset.maxSide);
     throwIfAborted(signal);
@@ -174,16 +176,27 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
 
   for (const [pageIndex, source] of doc.pages.entries()) {
     throwIfAborted(signal);
-    const pageBlob = shouldCompress ? await compressImage(source.image, preset, signal) : source.image;
+    let pageBlob = source.image;
+    if (shouldCompress) {
+      try {
+        pageBlob = await compressImage(source.image, preset, signal);
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') {
+          throwIfAborted(signal);
+          throw error;
+        }
+        pageBlob = source.image;
+      }
+    }
     throwIfAborted(signal);
     if (shouldCompress) {
       const embeddedSize = Number(pageBlob?.size) || 0;
       if (embeddedSize > PDF_PAGE_BYTE_LIMIT) {
-        throw new Error(PDF_PAGE_TOO_LARGE);
+        throw new Error(PDF_COMPRESSED_PAGE_TOO_LARGE);
       }
       totalEmbeddedBytes += embeddedSize;
       if (totalEmbeddedBytes > PDF_EXPORT_BYTE_LIMIT) {
-        throw new Error(PDF_TOTAL_TOO_LARGE);
+        throw new Error(PDF_COMPRESSED_TOTAL_TOO_LARGE);
       }
     }
     const image = await embedPageImage(pdf, pageBlob);

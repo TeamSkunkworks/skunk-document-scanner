@@ -3,10 +3,11 @@ import * as nodeModule from 'node:module';
 import test from 'node:test';
 import {
   estimatePdfExportSize,
-  estimatePdfPageBytes,
   formatPdfPresetMeta,
   formatPdfSizeEstimate,
   listPdfQualityPresets,
+  PDF_COMPRESSED_PAGE_TOO_LARGE,
+  PDF_COMPRESSED_TOTAL_TOO_LARGE,
   PDF_EXPORT_BYTE_LIMIT,
   PDF_PAGE_BYTE_LIMIT,
   PDF_PAGE_TOO_LARGE,
@@ -26,10 +27,16 @@ const { exportDocument } = await import('../src/output.js');
 const { makePdf } = await import('../src/output/pdf-export.js');
 
 const JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/9k=';
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const jpeg = Uint8Array.from(Buffer.from(JPEG_BASE64, 'base64'));
+const png = Uint8Array.from(Buffer.from(PNG_BASE64, 'base64'));
 
 function jpegBlob() {
   return new Blob([jpeg], { type: 'image/jpeg' });
+}
+
+function pngBlob() {
+  return new Blob([png], { type: 'image/png' });
 }
 
 test('resolvePdfQualityPreset defaults to original and exposes ordered presets', () => {
@@ -82,10 +89,31 @@ test('estimatePdfExportSize and formatPdfSizeEstimate reflect resolution, preset
   assert.equal(hugeStandard.exceedsLimit, false);
   assert.equal(hugeStandard.rawExceedsLimit, true);
 
-  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'standard'), 620);
-  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'small'), 450);
-  assert.equal(estimatePdfPageBytes({ width: 2400, height: 3200, image: { size: 1000 } }, 'standard'), 310);
-  assert.equal(estimatePdfPageBytes({ width: 2400, height: 3200, image: { size: 1000 } }, 'small'), 169);
+  const singleOverPageLimit = estimatePdfExportSize([{ width: 3000, height: 4000, image: { size: 45 * mib } }], 'original');
+  assert.equal(singleOverPageLimit.exceedsPageLimit, true);
+  assert.equal(singleOverPageLimit.exceedsTotalLimit, false);
+  assert.match(formatPdfSizeEstimate(singleOverPageLimit, 1), /페이지당 40MB 한도 초과/);
+  assert.doesNotMatch(formatPdfSizeEstimate(singleOverPageLimit, 1), /전체 64MB/);
+
+  const bothOverLimits = estimatePdfExportSize([
+    { width: 3000, height: 4000, image: { size: 45 * mib } },
+    { width: 3000, height: 4000, image: { size: 45 * mib } },
+  ], 'original');
+  assert.equal(bothOverLimits.exceedsPageLimit, true);
+  assert.equal(bothOverLimits.exceedsTotalLimit, true);
+  assert.match(formatPdfSizeEstimate(bothOverLimits, 2), /페이지당 40MB·전체 64MB 한도 초과/);
+
+  const compressedOverLimit = estimatePdfExportSize([
+    { width: 1200, height: 1600, image: { size: 70 * mib } },
+    { width: 1200, height: 1600, image: { size: 70 * mib } },
+  ], 'standard');
+  assert.equal(compressedOverLimit.exceedsLimit, true);
+  assert.match(formatPdfSizeEstimate(compressedOverLimit, 2), /예상 크기가 한도를 넘을 수 있어요/);
+
+  assert.equal(estimatePdfExportSize([{ width: 0, height: 0, image: { size: 1000 } }], 'standard').estimatedBytes, 620);
+  assert.equal(estimatePdfExportSize([{ width: 0, height: 0, image: { size: 1000 } }], 'small').estimatedBytes, 450);
+  assert.equal(estimatePdfExportSize([{ width: 2400, height: 3200, image: { size: 1000 } }], 'standard').estimatedBytes, 310);
+  assert.equal(estimatePdfExportSize([{ width: 2400, height: 3200, image: { size: 1000 } }], 'small').estimatedBytes, 169);
 });
 
 test('makePdf skips compression on original and enforces post-compression byte limits on compressed presets', async () => {
@@ -136,7 +164,7 @@ test('makePdf skips compression on original and enforces post-compression byte l
       pdfQuality: 'standard',
       compressImage: async () => fakeLargeRaw(PDF_PAGE_BYTE_LIMIT + 1),
     }),
-    (error) => error instanceof Error && error.message === PDF_PAGE_TOO_LARGE,
+    (error) => error instanceof Error && error.message === PDF_COMPRESSED_PAGE_TOO_LARGE,
   );
 
   await assert.rejects(
@@ -144,9 +172,60 @@ test('makePdf skips compression on original and enforces post-compression byte l
       pdfQuality: 'small',
       compressImage: async () => fakeLargeRaw(33 * mib),
     }),
-    (error) => error instanceof Error && error.message === PDF_TOTAL_TOO_LARGE,
+    (error) => error instanceof Error && error.message === PDF_COMPRESSED_TOTAL_TOO_LARGE,
   );
   assert.equal(PDF_EXPORT_BYTE_LIMIT, 64 * mib);
+  assert.equal(PDF_PAGE_TOO_LARGE.includes('JPG'), true);
+  assert.equal(PDF_COMPRESSED_PAGE_TOO_LARGE.includes('원본 화질'), true);
+  assert.equal(PDF_COMPRESSED_TOTAL_TOO_LARGE.includes('원본 화질'), true);
+});
+
+test('makePdf supports PNG pages and falls back to original bytes with limit checks when compression fails on oversized pages', async () => {
+  const mib = 1024 * 1024;
+  const pngDoc = {
+    title: 'PNG 및 거대 해상도',
+    pages: [
+      { id: 'p1', width: 20000, height: 100, image: pngBlob() },
+    ],
+  };
+
+  let fallbackTriggered = false;
+  const fallbackResult = await makePdf(pngDoc, true, undefined, [1], {
+    pdfQuality: 'standard',
+    compressImage: async () => {
+      fallbackTriggered = true;
+      throw new Error('이 사진은 너무 커서 안전하게 열 수 없어요.');
+    },
+  });
+  assert.equal(fallbackTriggered, true);
+  const fallbackHeader = Buffer.from(new Uint8Array(await fallbackResult.blob.arrayBuffer()).subarray(0, 5)).toString('utf8');
+  assert.equal(fallbackHeader, '%PDF-');
+
+  const oversizedOverLimitDoc = {
+    title: '거대 해상도 한도 초과',
+    pages: [
+      {
+        id: 'p1',
+        width: 20000,
+        height: 3000,
+        image: {
+          size: 45 * mib,
+          type: 'image/png',
+          arrayBuffer: async () => png.slice().buffer,
+        },
+      },
+    ],
+  };
+
+  await assert.rejects(
+    () => makePdf(oversizedOverLimitDoc, true, undefined, [1], {
+      pdfQuality: 'standard',
+      compressImage: async () => {
+        throw new Error('이 사진은 너무 커서 안전하게 열 수 없어요.');
+      },
+    }),
+    (error) => error instanceof Error && error.message === PDF_COMPRESSED_PAGE_TOO_LARGE,
+  );
 });
 
 test('makePdf honors AbortSignal during compressed export and jpg/txt ignore pdfQuality', async () => {

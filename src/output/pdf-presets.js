@@ -4,6 +4,8 @@ export const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024;
 export const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
 export const PDF_PAGE_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
 export const PDF_TOTAL_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. 페이지를 나누어 내보내거나 JPG로 저장해 주세요.';
+export const PDF_COMPRESSED_PAGE_TOO_LARGE = '압축 후에도 페이지 용량이 너무 커서 PDF로 내보낼 수 없어요. 원본 화질로 다시 시도하거나 JPG로 저장해 주세요.';
+export const PDF_COMPRESSED_TOTAL_TOO_LARGE = '압축 후에도 전체 용량이 너무 커서 PDF로 내보낼 수 없어요. 페이지를 나누어 내보내거나 원본 화질 또는 JPG로 저장해 주세요.';
 
 const PDF_QUALITY_PRESETS = Object.freeze({
   original: Object.freeze({
@@ -49,18 +51,6 @@ function estimatePageBytesWithLongSide(rawBytes, longSide, preset) {
   if (!rawBytes || preset.id === 'original') return rawBytes;
   const scale = longSide > 0 && preset.maxSide > 0 ? Math.min(1, preset.maxSide / longSide) : 1;
   return Math.max(1, Math.round(rawBytes * scale * preset.qualityFactor));
-}
-
-export function estimatePdfPageBytes(page, presetId = 'original') {
-  const preset = resolvePdfQualityPreset(presetId);
-  const rawBytes = Number.isFinite(page?.image?.size) && page.image.size > 0 ? page.image.size : 0;
-  if (!rawBytes || preset.id === 'original') return rawBytes;
-  const width = Number(page?.width);
-  const height = Number(page?.height);
-  const longSide = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
-    ? Math.max(width, height)
-    : 0;
-  return estimatePageBytesWithLongSide(rawBytes, longSide, preset);
 }
 
 function buildPdfExportEstimate(byPreset, exceedsPageLimitByPreset, presetId) {
@@ -125,11 +115,14 @@ export function formatPdfSizeEstimate(estimate, pageCount) {
   if (!pageCount) return '선택한 페이지 없음';
   const sizeLabel = `약 ${formatStorageBytes(estimate.estimatedBytes)}`;
   if (estimate.preset.id === 'original') {
-    if (estimate.exceedsTotalLimit) {
-      return `${sizeLabel} (64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
+    if (estimate.exceedsPageLimit && estimate.exceedsTotalLimit) {
+      return `${sizeLabel} (페이지당 40MB·전체 64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
     }
     if (estimate.exceedsPageLimit) {
       return `${sizeLabel} (페이지당 40MB 한도 초과 · 표준 또는 작은 용량 권장)`;
+    }
+    if (estimate.exceedsTotalLimit) {
+      return `${sizeLabel} (64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
     }
     return `${sizeLabel} (원본 화질 유지)`;
   }

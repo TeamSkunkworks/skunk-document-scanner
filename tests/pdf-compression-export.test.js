@@ -203,6 +203,7 @@ test('PDF compression presets update live estimate, clear stale downloads, shrin
   const toBlobAfterStandard = await page.evaluate(() => window.__toBlobCalls);
   assert.ok(toBlobAfterStandard >= 2, '표준 preset must re-encode pages via canvas');
   assert.ok(standardPdfBytes.length < originalPdfBytes.length, `표준 PDF (${standardPdfBytes.length}) should be smaller than 원본 PDF (${originalPdfBytes.length})`);
+  assert.ok(standardPdfBytes.length / originalPdfBytes.length <= 0.75, `표준/원본 비율 (${(standardPdfBytes.length / originalPdfBytes.length).toFixed(3)}) should stay bounded`);
 
   const standardPdf = await getDocumentProxy(new Uint8Array(standardPdfBytes));
   const standardExtracted = await extractText(standardPdf, { mergePages: false });
@@ -217,9 +218,140 @@ test('PDF compression presets update live estimate, clear stale downloads, shrin
   await saveLink.waitFor({ state: 'visible' });
   const smallPdfBytes = await triggerDownloadBytes(page, () => saveLink.click());
   assert.ok(smallPdfBytes.length < standardPdfBytes.length, `작은 용량 PDF (${smallPdfBytes.length}) should be smaller than 표준 PDF (${standardPdfBytes.length})`);
+  assert.ok(smallPdfBytes.length / originalPdfBytes.length <= 0.55, `작은 용량/원본 비율 (${(smallPdfBytes.length / originalPdfBytes.length).toFixed(3)}) should stay bounded`);
 
   const storedSizesAfter = await readStoredPageSizes(page, 'doc-pdf-presets');
   assert.deepEqual(storedSizesAfter, initialSizes, 'IndexedDB stored page blobs must remain untouched');
+});
+
+test('compressed PDF exports bound actual compression ratios on text-heavy pages and handle PNG pages cleanly', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(15_000);
+  await page.addInitScript(() => {
+    delete Navigator.prototype.serviceWorker;
+  });
+  await page.goto(origin);
+  await page.locator('.hero').waitFor();
+
+  const seeded = await page.evaluate(async () => {
+    const createDocRecord = async (docId, docTitle, width, height, mime, quality, draw) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      draw(ctx, width, height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+      canvas.width = 0;
+      canvas.height = 0;
+      const now = Date.now();
+      return {
+        summary: {
+          id: docId,
+          title: docTitle,
+          createdAt: now,
+          updatedAt: now,
+          revision: 1,
+          pageCount: 1,
+          ocrCount: 0,
+          searchText: '',
+        },
+        doc: {
+          id: docId,
+          title: docTitle,
+          createdAt: now,
+          updatedAt: now,
+          revision: 1,
+          pages: [{ id: `${docId}-p1`, width, height, image: blob, ocr: null }],
+        },
+        size: blob.size,
+      };
+    };
+
+    const textRecord = await createDocRecord('doc-text-ratio', '텍스트 비율 문서', 2200, 2800, 'image/jpeg', 0.92, (ctx, w, h) => {
+      ctx.fillStyle = '#fcfcfa';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#141715';
+      ctx.font = '32px sans-serif';
+      for (let row = 0; row < 48; row += 1) {
+        const y = 120 + row * 54;
+        ctx.fillText(`제${row + 1}항 문서 스캔 압축 비율 검증용 본문 텍스트 라인 ABCDEFG 0123456789`, 110, y);
+      }
+    });
+
+    const pngRecord = await createDocRecord('doc-png-compress', 'PNG 페이지 문서', 2000, 2600, 'image/png', undefined, (ctx, w, h) => {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 300; i += 1) {
+        ctx.fillStyle = `rgb(${(i * 43) % 210}, ${(i * 67) % 210}, ${(i * 89) % 210})`;
+        ctx.fillRect((i * 157) % (w - 160) + 40, (i * 223) % (h - 160) + 40, 120, 40);
+      }
+      ctx.fillStyle = '#111111';
+      ctx.font = 'bold 48px sans-serif';
+      ctx.fillText('PNG Scan Page', 120, 180);
+    });
+
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('skunk-scan', 3);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['summaries', 'documents'], 'readwrite');
+      tx.objectStore('summaries').put(textRecord.summary);
+      tx.objectStore('documents').put(textRecord.doc);
+      tx.objectStore('summaries').put(pngRecord.summary);
+      tx.objectStore('documents').put(pngRecord.doc);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return { textSize: textRecord.size, pngSize: pngRecord.size };
+  });
+
+  await page.reload();
+  await page.getByRole('button', { name: /텍스트 비율 문서/ }).click();
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '내보내기' });
+  await dialog.waitFor();
+
+  const saveLink = dialog.locator('.export-ready a[download]');
+  await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  await saveLink.waitFor({ state: 'visible' });
+  const textOriginalPdf = await triggerDownloadBytes(page, () => saveLink.click());
+
+  await dialog.locator('[data-quality-card="standard"]').click();
+  await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  await saveLink.waitFor({ state: 'visible' });
+  const textStandardPdf = await triggerDownloadBytes(page, () => saveLink.click());
+
+  await dialog.locator('[data-quality-card="small"]').click();
+  await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  await saveLink.waitFor({ state: 'visible' });
+  const textSmallPdf = await triggerDownloadBytes(page, () => saveLink.click());
+
+  const standardRatio = textStandardPdf.length / textOriginalPdf.length;
+  const smallRatio = textSmallPdf.length / textOriginalPdf.length;
+  assert.ok(standardRatio <= 0.7, `text-heavy standard/original ratio (${standardRatio.toFixed(3)}) should stay within upper bound`);
+  assert.ok(smallRatio <= 0.5, `text-heavy small/original ratio (${smallRatio.toFixed(3)}) should stay within upper bound`);
+  assert.ok(textSmallPdf.length < textStandardPdf.length);
+
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await page.getByRole('button', { name: '스컹크 스캔 보관함' }).click();
+  await page.getByRole('button', { name: /PNG 페이지 문서/ }).click();
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
+  const pngDialog = page.getByRole('dialog', { name: '내보내기' });
+  await pngDialog.waitFor();
+
+  await pngDialog.locator('[data-quality-card="standard"]').click();
+  await pngDialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  const pngSaveLink = pngDialog.locator('.export-ready a[download]');
+  await pngSaveLink.waitFor({ state: 'visible' });
+  const pngStandardPdf = await triggerDownloadBytes(page, () => pngSaveLink.click());
+  assert.equal(Buffer.from(pngStandardPdf.subarray(0, 5)).toString('utf8'), '%PDF-');
+
+  const storedPngSizes = await readStoredPageSizes(page, 'doc-png-compress');
+  assert.deepEqual(storedPngSizes, [seeded.pngSize]);
 });
 
 test('canceling an in-progress compressed PDF export aborts cleanly and restores dialog focus', { timeout: 60_000 }, async (t) => {
