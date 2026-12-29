@@ -69,10 +69,6 @@ test('E2E: closing the export dialog with dialog.close() aborts the active expor
       };
     });
 
-    await page.getByRole('button', { name: '내보내기', exact: true }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.waitFor({ state: 'visible' });
-
     await page.evaluate(() => {
       const OriginalAbortController = window.AbortController;
       window.__exportControllers = [];
@@ -84,7 +80,10 @@ test('E2E: closing the export dialog with dialog.close() aborts the active expor
       };
     });
 
-    await page.waitForFunction(() => window.__exportControllers.length >= 1);
+    await page.getByRole('button', { name: '내보내기', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor({ state: 'visible' });
+
     const controllerBaseline = await page.evaluate(() => window.__exportControllers.length);
     await dialog.getByRole('button', { name: /JPG 이미지/ }).click();
     await page.waitForFunction(() => window.__exportGate.started === true);
