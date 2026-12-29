@@ -346,9 +346,17 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .stack-title { padding: 14px 13px 8px; }
 .stack-title h2 { font-size: 15px; }
 .page-list { max-height: min(54dvh, 540px); overflow: auto; display: grid; gap: 4px; padding: 6px 8px; scroll-padding-block: 6px; }
-.page-row { display: flex; align-items: center; gap: 9px; padding: 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
+.page-row { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
 .page-row:hover { background: var(--soft); }
 .page-row[aria-current] { background: var(--mint); border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
+.page-drag-handle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 18px; height: 32px; margin-left: -2px; border-radius: 6px; color: var(--subtle); cursor: grab; touch-action: none; user-select: none; }
+.page-drag-handle .icon { width: 14px; height: 14px; }
+.page-row:hover .page-drag-handle { color: var(--muted); }
+.page-row.dragging { opacity: .6; background: var(--mint); border-color: var(--green); box-shadow: 0 6px 18px var(--card-hover-shadow); cursor: grabbing; user-select: none; }
+.page-row.dragging .page-drag-handle { cursor: grabbing; color: var(--green); }
+.page-row[data-drop-position="before"]::before, .page-row[data-drop-position="after"]::after { content: ''; position: absolute; left: 6px; right: 6px; height: 3px; border-radius: 99px; background: var(--green); pointer-events: none; z-index: 1; }
+.page-row[data-drop-position="before"]::before { top: -4px; }
+.page-row[data-drop-position="after"]::after { bottom: -4px; }
 .page-thumb { display: grid; place-items: center; flex: 0 0 40px; height: 46px; border-radius: 4px; background: var(--thumb-bg); }
 .page-thumb img { max-width: 35px; max-height: 42px; object-fit: contain; }
 .page-name { flex: 1; min-width: 0; }
@@ -559,6 +567,8 @@ dialog::backdrop { background: var(--backdrop); }
   :focus-visible, .skip-link:focus, .erase-target:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .page-row[aria-current] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .page-row[aria-current]:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .page-row.dragging { border-color: Highlight; outline: 2px dashed Highlight; outline-offset: -2px; }
+  .page-row[data-drop-position="before"]::before, .page-row[data-drop-position="after"]::after { background: Highlight; forced-color-adjust: none; }
   .segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: Highlight; background: Highlight; color: HighlightText; }
   .export-mode-option:has(input:checked), .export-page-chip:has(input:checked) { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
   .document-card.selected, [data-action="toggle-selection"][aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
@@ -626,7 +636,11 @@ dialog::backdrop { background: var(--backdrop); }
   .title-row h1 { font-size: clamp(20px, 6.5vw, 33px); }
   .page-preview { height: min(49dvh, 455px); min-height: 236px; }
   .page-list { display: flex; max-height: none; padding: 6px 10px; scroll-padding-inline: 10px; }
-  .page-row { min-width: 92px; }
+  .page-row { flex: 0 0 auto; min-width: 92px; }
+  .page-drag-handle { width: 16px; height: 36px; }
+  .page-row[data-drop-position="before"]::before, .page-row[data-drop-position="after"]::after { top: 6px; bottom: 6px; left: auto; right: auto; width: 3px; height: auto; }
+  .page-row[data-drop-position="before"]::before { left: -4px; }
+  .page-row[data-drop-position="after"]::after { right: -4px; }
   .page-name small, .page-row > .icon { display: none; }
   .stack-buttons { display: flex; flex-wrap: wrap; }
   .toast { bottom: calc(var(--mobile-nav-height) + 10px + env(safe-area-inset-bottom)); }
