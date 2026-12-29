@@ -1,11 +1,11 @@
 import './style.css';
-import { openConfirm, openMergeDialog, openMovePagesDialog, openRename, openSplitDocumentDialog } from './actions/dialogs.js';
+import { openConfirm, openRename } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
-import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments, pruneSelectedPages, selectedPagesInOrder, selectionOrderList, selectionOrderMap } from './main/library-selection.js';
+import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments, pruneSelectedPages, selectionOrderMap } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -382,10 +382,10 @@ function syncPageSelectionUI() {
   prunePageSelection(activeDoc);
   const count = activeDoc?.pages?.length ?? 0;
   const selectedCount = selectedPageIds.size;
-  const hasOtherDocuments = (summaries?.size ?? 0) > 1;
+  const noSelection = !pageSelectionMode || !selectedCount;
   const toggle = app.querySelector('[data-action="toggle-page-selection"]');
   if (toggle) {
-    toggle.setAttribute('aria-pressed', pageSelectionMode ? 'true' : 'false');
+    toggle.setAttribute('aria-pressed', String(pageSelectionMode));
     toggle.disabled = !count;
   }
   const bar = app.querySelector('[data-page-selection-bar]');
@@ -393,14 +393,15 @@ function syncPageSelectionUI() {
     bar.hidden = !pageSelectionMode;
     const countNode = bar.querySelector('[data-page-selection-count]');
     if (countNode) countNode.textContent = `${selectedCount}장 선택됨`;
-    const selectAllButton = bar.querySelector('[data-action="select-all-pages"]');
-    if (selectAllButton) selectAllButton.disabled = !pageSelectionMode || !count || selectedCount >= count;
-    const clearButton = bar.querySelector('[data-action="clear-page-selection"]');
-    if (clearButton) clearButton.disabled = !pageSelectionMode || !selectedCount;
-    const moveButton = bar.querySelector('[data-action="move-pages"]');
-    if (moveButton) moveButton.disabled = !pageSelectionMode || !selectedCount || !hasOtherDocuments;
-    const splitButton = bar.querySelector('[data-action="split-pages"]');
-    if (splitButton) splitButton.disabled = !pageSelectionMode || !selectedCount;
+    for (const [action, disabled] of [
+      ['select-all-pages', !pageSelectionMode || !count || selectedCount >= count],
+      ['clear-page-selection', noSelection],
+      ['move-pages', noSelection || (summaries?.size ?? 0) <= 1],
+      ['split-pages', noSelection],
+    ]) {
+      const btn = bar.querySelector(`[data-action="${action}"]`);
+      if (btn) btn.disabled = disabled;
+    }
   }
   for (const input of app.querySelectorAll('[data-select-page]')) {
     const isSelected = selectedPageIds.has(input.dataset.selectPage);
@@ -1279,188 +1280,56 @@ function openSelectedDelete() {
   });
 }
 
-async function openMergeSelected() {
-  const docIds = selectionOrderList(selectedDocIds, summaries.keys());
-  if (docIds.length < 2) return;
-  const loaded = await Promise.all(docIds.map((docId) => library.get(docId)));
-  if (activeDoc !== null || !selectionMode) return;
-  if (loaded.some((doc) => !doc)) {
-    await refreshSummaries();
-    refreshResults();
-    toast('선택한 문서 중 일부가 이미 삭제되어 목록을 새로 불러왔어요.');
-    return;
-  }
-  openMergeDialog({
-    docs: loaded,
-    async merge({ title, keepSources }) {
-      try {
-        return await library.mergeDocuments(loaded, { title, keepSources, makeId: id });
-      } catch (error) {
-        recordStorageWriteFailure('merge', error);
-        throw error;
-      }
-    },
-    async onReload() {
-      await refreshSummaries();
-      refreshResults();
-      toast('최신 문서 목록을 불러왔어요.');
-    },
-    onSaved(result) {
-      summaries.set(result.doc.id, result.summary);
-      dropLegacyOcrPages(result.doc.id);
-      for (const removedId of result.removedDocIds) clearDeletedDocumentState(removedId);
-      selectionMode = false;
-      selectedDocIds.clear();
-      pruneSelection();
-      pruneLibraryUrls();
-      void storageUI.refreshStatus();
-      go(result.doc, result.doc.pages[0]?.id, false, '[data-document-title]');
-      const notice = `문서 ${loaded.length}개를 ‘${result.doc.title}’로 합쳤어요.`;
-      toast(notice);
-      announce(notice);
-    },
-  });
+function runOrganize(action, check, run, trigger) {
+  return runLazyWorkflow(action, check, async (isCurrent) => {
+    const mod = await import('./actions/organize.js');
+    return run(mod, {
+      library,
+      summaries,
+      libraryCards,
+      storageUI,
+      makeId: id,
+      recordStorageWriteFailure,
+      refreshSummaries,
+      refreshResults,
+      dropLegacyOcrPages,
+      clearDeletedDocumentState,
+      pruneSelection,
+      pruneLibraryUrls,
+      clearLibrarySelection() { selectionMode = false; selectedDocIds.clear(); },
+      clearPageSelection() { pageSelectionMode = false; selectedPageIds.clear(); },
+      setActiveDoc(doc) { activeDoc = doc; },
+      getPageId: () => pageId,
+      setPageId(nextId) { pageId = nextId; },
+      render,
+      go,
+      toast,
+      announce,
+    }, isCurrent);
+  }, trigger);
 }
 
-function openMovePages() {
-  const { doc } = current();
-  if (!doc) return;
-  const selectedPages = selectedPagesInOrder(selectedPageIds, doc.pages);
-  if (!selectedPages.length) return;
-  const targets = [...summaries.values()]
-    .filter((summary) => summary.id !== doc.id)
-    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  if (!targets.length) {
-    toast('이동할 다른 문서가 없어요.');
-    return;
-  }
-  const sourceDoc = doc;
-  const pageNumbers = selectedPages.map((item) => sourceDoc.pages.indexOf(item) + 1);
-  const moveIds = selectedPages.map((item) => item.id);
-  const targetRevisions = new Map(targets.map((summary) => [summary.id, summary.revision ?? 0]));
-  openMovePagesDialog({
-    sourceDoc,
-    pageNumbers,
-    targets,
-    async move(targetId) {
-      const targetDoc = await library.get(targetId);
-      if (!targetDoc) {
-        throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: targetId, code: 'deleted' });
-      }
-      const expectedTarget = { ...targetDoc, revision: targetRevisions.get(targetId) ?? targetDoc.revision };
-      try {
-        return await library.movePagesBetweenDocuments(sourceDoc, expectedTarget, moveIds, { makeId: id });
-      } catch (error) {
-        recordStorageWriteFailure('move-pages', error);
-        throw error;
-      }
-    },
-    async onReload() {
-      await refreshSummaries();
-      const latest = await library.get(sourceDoc.id);
-      pageSelectionMode = false;
-      selectedPageIds.clear();
-      if (!latest) {
-        clearDeletedDocumentState(sourceDoc.id);
-        go(null, undefined, true, '[data-library-title]');
-      } else {
-        activeDoc = latest;
-        render('[data-action="toggle-page-selection"]');
-      }
-      toast('최신 문서 내용을 불러왔어요.');
-    },
-    onSaved(result) {
-      summaries.set(result.targetDoc.id, result.targetSummary);
-      libraryCards.delete(result.targetDoc.id);
-      dropLegacyOcrPages(result.targetDoc.id);
-      if (result.sourceDeleted) {
-        clearDeletedDocumentState(sourceDoc.id);
-      } else {
-        summaries.set(result.sourceDoc.id, result.sourceSummary);
-        libraryCards.delete(result.sourceDoc.id);
-        dropLegacyOcrPages(result.sourceDoc.id);
-      }
-      pageSelectionMode = false;
-      selectedPageIds.clear();
-      pruneSelection();
-      pruneLibraryUrls();
-      void storageUI.refreshStatus();
-      const movedCount = result.movedPages.length;
-      if (result.sourceDeleted) {
-        go(result.targetDoc, result.movedPages[0]?.id, false, '[data-document-title]');
-        const notice = `‘${result.targetDoc.title}’에 ${movedCount}장을 이동하고 빈 문서를 삭제했어요.`;
-        toast(notice);
-        announce(notice);
-      } else {
-        activeDoc = result.sourceDoc;
-        if (!result.sourceDoc.pages.some((item) => item.id === pageId)) {
-          pageId = result.sourceDoc.pages[0]?.id;
-        }
-        render('[data-action="toggle-page-selection"]');
-        const notice = `‘${result.targetDoc.title}’에 ${movedCount}장을 이동했어요.`;
-        toast(notice);
-        announce(notice);
-      }
-    },
-  });
+async function openMergeSelected(trigger) {
+  if (selectedDocIds.size < 2) return;
+  await runOrganize('merge-selected', () => activeDoc === null && selectionMode, (mod, ctx, isCurrent) => (
+    mod.prepareMergeSelectedWorkflow(ctx, selectedDocIds, isCurrent)
+  ), trigger);
 }
 
-function openSplitPages() {
+async function openMovePages(trigger) {
   const { doc } = current();
-  if (!doc) return;
-  const selectedPages = selectedPagesInOrder(selectedPageIds, doc.pages);
-  if (!selectedPages.length) return;
-  const sourceDoc = doc;
-  const pageNumbers = selectedPages.map((item) => sourceDoc.pages.indexOf(item) + 1);
-  const splitIds = selectedPages.map((item) => item.id);
-  openSplitDocumentDialog({
-    sourceDoc,
-    pageNumbers,
-    async split(title) {
-      try {
-        return await library.splitDocument(sourceDoc, splitIds, { title, makeId: id });
-      } catch (error) {
-        recordStorageWriteFailure('split-doc', error);
-        throw error;
-      }
-    },
-    async onReload() {
-      await refreshSummaries();
-      const latest = await library.get(sourceDoc.id);
-      pageSelectionMode = false;
-      selectedPageIds.clear();
-      if (!latest) {
-        clearDeletedDocumentState(sourceDoc.id);
-        go(null, undefined, true, '[data-library-title]');
-      } else {
-        activeDoc = latest;
-        render('[data-action="toggle-page-selection"]');
-      }
-      toast('최신 문서 내용을 불러왔어요.');
-    },
-    onSaved(result) {
-      summaries.set(result.createdDoc.id, result.createdSummary);
-      dropLegacyOcrPages(result.createdDoc.id);
-      if (result.sourceDeleted) {
-        clearDeletedDocumentState(sourceDoc.id);
-      } else {
-        summaries.set(result.sourceDoc.id, result.sourceSummary);
-        libraryCards.delete(result.sourceDoc.id);
-        dropLegacyOcrPages(result.sourceDoc.id);
-      }
-      pageSelectionMode = false;
-      selectedPageIds.clear();
-      pruneSelection();
-      pruneLibraryUrls();
-      void storageUI.refreshStatus();
-      go(result.createdDoc, result.createdDoc.pages[0]?.id, false, '[data-document-title]');
-      const notice = result.sourceDeleted
-        ? `‘${result.createdDoc.title}’로 ${result.createdDoc.pages.length}장을 분리하고 빈 문서를 삭제했어요.`
-        : `‘${result.createdDoc.title}’로 ${result.createdDoc.pages.length}장을 분리했어요.`;
-      toast(notice);
-      announce(notice);
-    },
-  });
+  if (!doc || !selectedPageIds.size) return;
+  await runOrganize('move-pages', () => activeDoc?.id === doc.id && pageSelectionMode, (mod, ctx) => (
+    () => mod.runMovePagesWorkflow(ctx, activeDoc, selectedPageIds)
+  ), trigger);
+}
+
+async function openSplitPages(trigger) {
+  const { doc } = current();
+  if (!doc || !selectedPageIds.size) return;
+  await runOrganize('split-pages', () => activeDoc?.id === doc.id && pageSelectionMode, (mod, ctx) => (
+    () => mod.runSplitPagesWorkflow(ctx, activeDoc, selectedPageIds)
+  ), trigger);
 }
 
 async function openBackupRestore(trigger) {
@@ -1887,7 +1756,7 @@ app.addEventListener('click', async (event) => {
         syncSelectionUI();
         break;
       }
-      case 'merge-selected': await openMergeSelected(); break;
+      case 'merge-selected': await openMergeSelected(button); break;
       case 'backup-selected': await openSelectedBackup(button); break;
       case 'delete-selected': openSelectedDelete(); break;
       case 'toggle-page-selection': {
@@ -1911,8 +1780,8 @@ app.addEventListener('click', async (event) => {
         announce('페이지 선택을 해제했어요.');
         break;
       }
-      case 'move-pages': openMovePages(); break;
-      case 'split-pages': openSplitPages(); break;
+      case 'move-pages': await openMovePages(button); break;
+      case 'split-pages': await openSplitPages(button); break;
       case 'backup-doc': await openDocumentBackup(doc, button); break;
       case 'backup-library': await openLibraryBackup(button); break;
       case 'restore-backup': await openBackupRestore(button); break;

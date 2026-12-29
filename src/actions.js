@@ -39,7 +39,10 @@ export {
   prepareShareFile,
   openConfirm,
   openRename,
+} from './actions/dialogs.js';
+
+export {
   openMergeDialog,
   openMovePagesDialog,
   openSplitDocumentDialog,
-} from './actions/dialogs.js';
+} from './actions/organize.js';

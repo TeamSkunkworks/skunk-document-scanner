@@ -265,6 +265,8 @@ export function documentView(doc, selected, imageURL, pageSelection = {}) {
     ? doc.pages.filter((item) => selectedPageIds.has(item.id)).length
     : 0;
   const hasOtherDocuments = Boolean(pageSelection?.hasOtherDocuments);
+  const noSelectedPages = !pageSelectionMode || !selectedPageCount;
+  const dis = (value) => (value ? ' disabled' : '');
   const pageState = selected ? documentPageState(index, count, selected) : null;
   const pageCounter = pageState?.hasMultiplePages
     ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
@@ -309,19 +311,19 @@ export function documentView(doc, selected, imageURL, pageSelection = {}) {
       <aside class="page-stack" aria-label="페이지 목록">
         <header class="stack-title">
           <div class="stack-title-main"><h2>페이지</h2><span class="count">${count}</span></div>
-          <button type="button" class="button secondary stack-select-toggle" data-action="toggle-page-selection" aria-pressed="${pageSelectionMode ? 'true' : 'false'}"${count ? '' : ' disabled'}>페이지 선택</button>
+          <button type="button" class="button secondary stack-select-toggle" data-action="toggle-page-selection" aria-pressed="${pageSelectionMode}"${dis(!count)}>페이지 선택</button>
         </header>
         <div class="page-selection-bar" data-page-selection-bar role="group" aria-label="선택한 페이지 작업"${pageSelectionMode ? '' : ' hidden'}>
           <div class="page-selection-top">
             <p class="selection-count" role="status" aria-live="polite" tabindex="-1" data-page-selection-count>${selectedPageCount}장 선택됨</p>
             <div class="page-selection-quick">
-              <button type="button" class="text-button" data-action="select-all-pages"${!pageSelectionMode || !count || selectedPageCount >= count ? ' disabled' : ''}>전체 선택</button>
-              <button type="button" class="text-button" data-action="clear-page-selection"${!pageSelectionMode || !selectedPageCount ? ' disabled' : ''}>해제</button>
+              <button type="button" class="text-button" data-action="select-all-pages"${dis(!pageSelectionMode || !count || selectedPageCount >= count)}>전체 선택</button>
+              <button type="button" class="text-button" data-action="clear-page-selection"${dis(noSelectedPages)}>해제</button>
             </div>
           </div>
           <div class="page-selection-actions">
-            <button type="button" class="button secondary" data-action="move-pages"${!pageSelectionMode || !selectedPageCount || !hasOtherDocuments ? ' disabled' : ''}>${icon('move-doc')}다른 문서로 이동</button>
-            <button type="button" class="button primary" data-action="split-pages"${!pageSelectionMode || !selectedPageCount ? ' disabled' : ''}>${icon('split')}새 문서로 분리</button>
+            <button type="button" class="button secondary" data-action="move-pages"${dis(noSelectedPages || !hasOtherDocuments)}>${icon('move-doc')}다른 문서로 이동</button>
+            <button type="button" class="button primary" data-action="split-pages"${dis(noSelectedPages)}>${icon('split')}새 문서로 분리</button>
           </div>
         </div>
         <div class="page-list">${doc.pages.map((page, i) => {
