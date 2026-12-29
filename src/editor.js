@@ -1,4 +1,5 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
+import { cropGeometry } from './vision/geometry.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizePageOrder, normalizeSide, normalizeToneValue, pageOrderLabel, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
@@ -41,7 +42,7 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, reload, saveAsNew }) {
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, getOriginalMode, reload, saveAsNew }) {
   const modeChangePlan = () => getModeChangePlan?.(settings) ?? null;
   const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
@@ -80,8 +81,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const initial = canonicalSettingsKey(initialSettings);
   const hasChanges = () => canonicalSettingsKey(settings) !== initial;
   const book = settings.mode === 'book';
-  const originalMode = settings.mode;
-  const modeChanged = () => settings.mode !== originalMode;
+  const initialMode = settings.mode;
+  const originalMode = () => getOriginalMode?.() ?? initialMode;
+  const modeChanged = () => settings.mode !== originalMode();
   const initialSide = book ? normalizeSide(side) : 0;
   let activeSide = initialSide;
   let tab = 'crop';
@@ -256,8 +258,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     syncModeUi({
       dialog,
       settings,
-      originalMode,
-      modeChangePlan: modeChangePlan(),
+      originalMode: originalMode(),
+      modeChangePlan: modeChangePlan(settings),
       bookControls,
       modeNote,
       modeConfirm,
@@ -545,6 +547,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
           else resultSheet.prepend(previewCanvas);
           previewReady = true;
+        } else if (!isBook() || settings.split != null || shouldSkipAutoSplit) {
+          cropGeometry(pixels, settings.corners);
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
         else warning.textContent = '';
@@ -969,7 +973,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
-      saveButton.disabled = false;
+      saveButton.disabled = !cornersAreValid();
       keepEditingButton.disabled = false;
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
@@ -981,7 +985,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         ? conflict.primaryAction()
         : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
           ? active
-          : saveButton);
+          : saveButton.disabled
+            ? dialog.querySelector('[data-close]') ?? saveButton
+            : saveButton);
       if (dialog.open) syncAutoSplitInput();
     }
   }
