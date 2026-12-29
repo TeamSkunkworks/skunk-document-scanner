@@ -257,8 +257,8 @@ test('backup dialog shows formatted file size alongside filename', { timeout: 60
     ctx.fillRect(20, 20, 120, 80);
     return canvas.toDataURL('image/png').split(',')[1];
   });
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const importer = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const importer = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await importer.locator('input[type=file]').setInputFiles([
     { name: '백업 크기 테스트.png', mimeType: 'image/png', buffer: Buffer.from(pngBase64, 'base64') },
   ]);

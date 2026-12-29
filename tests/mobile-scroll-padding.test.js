@@ -60,7 +60,7 @@ async function makeFixture(page, index) {
 }
 
 async function importDocument(page, fixtureCount, indexOffset = 0) {
-  const importButton = page.locator('.hero').getByRole('button', { name: '사진 가져오기' });
+  const importButton = page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' });
   await importButton.click();
   const dialog = page.getByRole('dialog');
   const fixtures = [];

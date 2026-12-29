@@ -52,7 +52,7 @@ async function startApp(t) {
 }
 
 async function importSingle(page, fixture) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles(fixture);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -149,6 +149,7 @@ test('editor brightness and contrast sliders update preview, reset cleanly, pers
   const initialLuma = await canvasMeanLuma(initialCanvas);
 
   await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() => {
     window.__toneCanvasAdditions = 0;
     const stage = document.querySelector('.result-sheet');
@@ -162,11 +163,12 @@ test('editor brightness and contrast sliders update preview, reset cleanly, pers
     observer.observe(stage, { childList: true });
     window.__stopToneObserver = () => observer.disconnect();
   });
-  const brighterCanvas = await waitForPreviewRender(page, async () => {
-    await setRangeValue(brightnessInput, 10);
-    await setRangeValue(brightnessInput, 20);
-    await setRangeValue(brightnessInput, 35);
-  });
+  const brighterCanvas = await waitForPreviewRender(page, () => brightnessInput.evaluate((el) => {
+    for (const value of [10, 20, 35]) {
+      el.value = String(value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }));
   await page.waitForTimeout(250);
   const renderCount = await page.evaluate(() => {
     window.__stopToneObserver?.();

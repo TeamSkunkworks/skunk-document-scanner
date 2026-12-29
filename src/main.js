@@ -1294,7 +1294,44 @@ async function scan(doc, importOnly, trigger) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI?.getStatus() ?? initialStorageStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey }) {
+      async function persistPages(receiving, pages, source) {
+        try {
+          target = await appendDoc(receiving, pages, { source });
+        } catch (error) {
+          if (!isLibraryConflict(error)) throw error;
+          if (error.code === 'changed') {
+            const latest = await library.get(receiving.id);
+            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
+            target = await appendDoc(latest, pages, { source });
+          } else {
+            target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+            preservedAsNew = true;
+          }
+        }
+        added.push(...pages);
+        newest = pages[0].id;
+      }
+      openScanner({ importOnly, storageStatus: storageUI?.getStatus() ?? initialStorageStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
+        const { isPdfFile, importPdfPages } = await import('./vision/pdf-import-helpers.js');
+        if (!pixels && isPdfFile(blob)) {
+          return importPdfPages(blob, {
+            mode,
+            pageOrder: normalizePageOrder(bookOrder),
+            fileKey,
+            signal,
+            onProgress,
+            onPageSaved,
+            decodeImage,
+            renderPages,
+            canvasBlob,
+            fullCorners,
+            createId: id,
+            getReceiving: () => target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] },
+            persistPages,
+            settleAll,
+            thumbnailOrNull,
+          });
+        }
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -1335,21 +1372,7 @@ async function scan(doc, importOnly, trigger) {
             }
           }));
           const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-          try {
-            target = await appendDoc(receiving, pages, { source });
-          } catch (error) {
-            if (!isLibraryConflict(error)) throw error;
-            if (error.code === 'changed') {
-              const latest = await library.get(receiving.id);
-              if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
-              target = await appendDoc(latest, pages, { source });
-            } else {
-              target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
-              preservedAsNew = true;
-            }
-          }
-          added.push(...pages);
-          newest = pages[0].id;
+          await persistPages(receiving, pages, source);
           return {
             count: pages.length,
             sourceId: source.id,

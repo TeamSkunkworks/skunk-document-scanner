@@ -73,7 +73,7 @@ test('skip link reveals on focus and moves focus to #workspace without altering 
     mimeType: 'image/png',
     buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
   };
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(photo);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -106,7 +106,7 @@ test('landmarks have distinct accessible names and editor tabs expose group role
     mimeType: 'image/png',
     buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
   };
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(photo);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
