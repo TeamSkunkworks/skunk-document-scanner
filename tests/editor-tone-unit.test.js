@@ -146,14 +146,20 @@ test('normalizeSettingsForCompare defaults missing brightness and contrast to 0'
   assert.notEqual(canonicalSettingsKey(legacy), canonicalSettingsKey(withTone));
 });
 
-test('applyFilter with 0/0 tone matches omitted tone exactly for all presets', () => {
+test('applyFilter with 0/0 or non-finite tone matches omitted tone exactly for all presets', () => {
   const base = makeSampleRaster();
   for (const filter of ['auto', 'color', 'gray', 'bw']) {
     const omitted = cloneRaster(base);
-    const zeroTone = cloneRaster(base);
     applyFilter(omitted, filter);
-    applyFilter(zeroTone, filter, { brightness: 0, contrast: 0 });
-    assert.deepEqual(zeroTone.data, omitted.data, `expected exact parity for ${filter}`);
+    for (const tone of [
+      { brightness: 0, contrast: 0 },
+      { brightness: Number.NaN, contrast: Number.POSITIVE_INFINITY },
+      { brightness: Number.NEGATIVE_INFINITY, contrast: undefined },
+    ]) {
+      const actual = cloneRaster(base);
+      applyFilter(actual, filter, tone);
+      assert.deepEqual(actual.data, omitted.data, `expected exact parity for ${filter}`);
+    }
   }
 });
 
@@ -215,12 +221,15 @@ test('applyFilter in bw mode keeps pure 0/255 pixels while responding to brightn
   const midIdx = (54 * base.width + 24) * 4;
   assert.equal(baseline.data[faintIdx], 255);
   assert.equal(baseline.data[midIdx], 0);
+  assert.equal(brighter.data[midIdx], 255);
   assert.equal(darker.data[faintIdx], 0);
   assert.equal(higherContrast.data[faintIdx], 0);
   assert.equal(lowerContrast.data[midIdx], 255);
   assert.ok(blackPixelCount(higherContrast) > blackPixelCount(baseline));
   assert.ok(blackPixelCount(baseline) > blackPixelCount(lowerContrast));
-  assert.ok(averageLuma(brighter) >= averageLuma(baseline));
+  assert.ok(blackPixelCount(baseline) - blackPixelCount(brighter) >= 200);
+  assert.ok(blackPixelCount(darker) - blackPixelCount(baseline) >= 200);
+  assert.ok(averageLuma(brighter) > averageLuma(baseline));
   assert.ok(averageLuma(darker) < averageLuma(baseline));
 });
 
@@ -238,10 +247,12 @@ test('backup creation and restore accept legacy and tone-adjusted settings and r
   for (const invalid of [
     { brightness: 101 },
     { brightness: -101 },
+    { brightness: 20.5 },
     { brightness: '20' },
     { brightness: null },
     { contrast: 150 },
     { contrast: -120 },
+    { contrast: -12.5 },
     { contrast: 'high' },
     { contrast: null },
   ]) {

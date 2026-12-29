@@ -149,7 +149,30 @@ test('editor brightness and contrast sliders update preview, reset cleanly, pers
   const initialLuma = await canvasMeanLuma(initialCanvas);
 
   await dialog.getByRole('button', { name: '테두리', exact: true }).click();
-  const brighterCanvas = await waitForPreviewRender(page, () => setRangeValue(brightnessInput, 35));
+  await page.evaluate(() => {
+    window.__toneCanvasAdditions = 0;
+    const stage = document.querySelector('.result-sheet');
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeName === 'CANVAS') window.__toneCanvasAdditions += 1;
+        }
+      }
+    });
+    observer.observe(stage, { childList: true });
+    window.__stopToneObserver = () => observer.disconnect();
+  });
+  const brighterCanvas = await waitForPreviewRender(page, async () => {
+    await setRangeValue(brightnessInput, 10);
+    await setRangeValue(brightnessInput, 20);
+    await setRangeValue(brightnessInput, 35);
+  });
+  await page.waitForTimeout(250);
+  const renderCount = await page.evaluate(() => {
+    window.__stopToneObserver?.();
+    return window.__toneCanvasAdditions;
+  });
+  assert.equal(renderCount, 1);
   assert.equal(await dialog.locator('[data-tab="result"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await brightnessOutput.textContent(), '+35');
   assert.equal(await toneResetButton.isDisabled(), false);

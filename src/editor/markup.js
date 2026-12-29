@@ -74,14 +74,14 @@ export function editorMarkup({ book, settings, side }) {
               <label for="scan-brightness">밝기</label>
               <span class="tone-value" data-brightness-value>${formatToneValue(brightness)}</span>
             </div>
-            <input id="scan-brightness" type="range" min="-100" max="100" step="1" value="${brightness}" data-brightness>
+            <input id="scan-brightness" type="range" min="-100" max="100" step="1" value="${brightness}">
           </div>
           <div class="field tone-field">
             <div class="tone-header">
               <label for="scan-contrast">대비</label>
               <span class="tone-value" data-contrast-value>${formatToneValue(contrast)}</span>
             </div>
-            <input id="scan-contrast" type="range" min="-100" max="100" step="1" value="${contrast}" data-contrast>
+            <input id="scan-contrast" type="range" min="-100" max="100" step="1" value="${contrast}">
           </div>
           <button type="button" class="button quiet tone-reset" data-tone-reset${brightness === 0 && contrast === 0 ? ' disabled' : ''}>밝기·대비 초기화</button>
         </div>
