@@ -19,7 +19,7 @@ const PDF_QUALITY_PRESETS = Object.freeze({
     label: '표준',
     maxSide: 1600,
     quality: 0.78,
-    qualityFactor: 0.52,
+    qualityFactor: 0.62,
     recommended: true,
   }),
   small: Object.freeze({
@@ -27,7 +27,7 @@ const PDF_QUALITY_PRESETS = Object.freeze({
     label: '작은 용량',
     maxSide: 1200,
     quality: 0.62,
-    qualityFactor: 0.34,
+    qualityFactor: 0.45,
     recommended: false,
   }),
 });
@@ -45,45 +45,32 @@ export function resolvePdfQualityPreset(presetId) {
   return PDF_QUALITY_PRESETS.original;
 }
 
+function estimatePageBytesWithLongSide(rawBytes, longSide, preset) {
+  if (!rawBytes || preset.id === 'original') return rawBytes;
+  const scale = longSide > 0 && preset.maxSide > 0 ? Math.min(1, preset.maxSide / longSide) : 1;
+  return Math.max(1, Math.round(rawBytes * scale * preset.qualityFactor));
+}
+
 export function estimatePdfPageBytes(page, presetId = 'original') {
   const preset = resolvePdfQualityPreset(presetId);
   const rawBytes = Number.isFinite(page?.image?.size) && page.image.size > 0 ? page.image.size : 0;
   if (!rawBytes || preset.id === 'original') return rawBytes;
   const width = Number(page?.width);
   const height = Number(page?.height);
-  let areaRatio = 1;
-  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 && preset.maxSide > 0) {
-    const scale = Math.min(1, preset.maxSide / Math.max(width, height));
-    areaRatio = scale * scale;
-  }
-  return Math.max(1, Math.round(rawBytes * areaRatio * preset.qualityFactor));
+  const longSide = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+    ? Math.max(width, height)
+    : 0;
+  return estimatePageBytesWithLongSide(rawBytes, longSide, preset);
 }
 
-export function estimatePdfExportSize(pages, presetId = 'original') {
-  const list = Array.isArray(pages) ? pages : [];
+function buildPdfExportEstimate(byPreset, exceedsPageLimitByPreset, presetId) {
   const preset = resolvePdfQualityPreset(presetId);
-  const byPreset = { original: 0, standard: 0, small: 0 };
-  let rawExceedsPageLimit = false;
-  let exceedsPageLimit = false;
-  for (const page of list) {
-    const rawBytes = estimatePdfPageBytes(page, 'original');
-    const standardBytes = estimatePdfPageBytes(page, 'standard');
-    const smallBytes = estimatePdfPageBytes(page, 'small');
-    byPreset.original += rawBytes;
-    byPreset.standard += standardBytes;
-    byPreset.small += smallBytes;
-    if (rawBytes > PDF_PAGE_BYTE_LIMIT) rawExceedsPageLimit = true;
-    const selectedBytes = preset.id === 'original'
-      ? rawBytes
-      : preset.id === 'standard'
-        ? standardBytes
-        : smallBytes;
-    if (selectedBytes > PDF_PAGE_BYTE_LIMIT) exceedsPageLimit = true;
-  }
   const originalBytes = byPreset.original;
   const estimatedBytes = byPreset[preset.id];
+  const rawExceedsPageLimit = Boolean(exceedsPageLimitByPreset.original);
   const rawExceedsTotalLimit = originalBytes > PDF_EXPORT_BYTE_LIMIT;
   const rawExceedsLimit = rawExceedsPageLimit || rawExceedsTotalLimit;
+  const exceedsPageLimit = Boolean(exceedsPageLimitByPreset[preset.id]);
   const exceedsTotalLimit = estimatedBytes > PDF_EXPORT_BYTE_LIMIT;
   const exceedsLimit = exceedsPageLimit || exceedsTotalLimit;
   const savedPercent = preset.id !== 'original' && originalBytes > 0 && estimatedBytes < originalBytes
@@ -101,7 +88,37 @@ export function estimatePdfExportSize(pages, presetId = 'original') {
     rawExceedsTotalLimit,
     rawExceedsLimit,
     byPreset,
+    exceedsPageLimitByPreset,
   };
+}
+
+export function estimatePdfExportSize(pages, presetId = 'original') {
+  const list = Array.isArray(pages) ? pages : [];
+  const byPreset = { original: 0, standard: 0, small: 0 };
+  const exceedsPageLimitByPreset = { original: false, standard: false, small: false };
+  const standardPreset = PDF_QUALITY_PRESETS.standard;
+  const smallPreset = PDF_QUALITY_PRESETS.small;
+  for (const page of list) {
+    const rawBytes = Number.isFinite(page?.image?.size) && page.image.size > 0 ? page.image.size : 0;
+    const width = Number(page?.width);
+    const height = Number(page?.height);
+    const longSide = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+      ? Math.max(width, height)
+      : 0;
+    const standardBytes = estimatePageBytesWithLongSide(rawBytes, longSide, standardPreset);
+    const smallBytes = estimatePageBytesWithLongSide(rawBytes, longSide, smallPreset);
+    byPreset.original += rawBytes;
+    byPreset.standard += standardBytes;
+    byPreset.small += smallBytes;
+    if (rawBytes > PDF_PAGE_BYTE_LIMIT) exceedsPageLimitByPreset.original = true;
+    if (standardBytes > PDF_PAGE_BYTE_LIMIT) exceedsPageLimitByPreset.standard = true;
+    if (smallBytes > PDF_PAGE_BYTE_LIMIT) exceedsPageLimitByPreset.small = true;
+  }
+  return buildPdfExportEstimate(byPreset, exceedsPageLimitByPreset, presetId);
+}
+
+export function selectPdfEstimatePreset(estimate, presetId = 'original') {
+  return buildPdfExportEstimate(estimate.byPreset, estimate.exceedsPageLimitByPreset, presetId);
 }
 
 export function formatPdfSizeEstimate(estimate, pageCount) {
@@ -120,7 +137,7 @@ export function formatPdfSizeEstimate(estimate, pageCount) {
     return `${sizeLabel} (예상 크기가 한도를 넘을 수 있어요)`;
   }
   if (estimate.savedPercent > 0) {
-    return `${sizeLabel} (원본 ${formatStorageBytes(estimate.originalBytes)}에서 ${estimate.savedPercent}% 절감)`;
+    return `${sizeLabel} (원본 ${formatStorageBytes(estimate.originalBytes)} 대비 약 ${estimate.savedPercent}% 절감 예상)`;
   }
   return sizeLabel;
 }

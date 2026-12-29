@@ -12,6 +12,7 @@ import {
   PDF_PAGE_TOO_LARGE,
   PDF_TOTAL_TOO_LARGE,
   resolvePdfQualityPreset,
+  selectPdfEstimatePreset,
 } from '../src/output/pdf-presets.js';
 import { resolve as resolveAsset } from './partial-export-asset-loader.js';
 
@@ -60,9 +61,14 @@ test('estimatePdfExportSize and formatPdfSizeEstimate reflect resolution, preset
   assert.ok(standard.savedPercent > 0);
   assert.ok(small.savedPercent > standard.savedPercent);
   assert.match(formatPdfSizeEstimate(original, 2), /원본 화질 유지/);
-  assert.match(formatPdfSizeEstimate(standard, 2), /절감/);
+  assert.match(formatPdfSizeEstimate(standard, 2), /대비 약 \d+% 절감 예상/);
   assert.equal(formatPdfSizeEstimate(original, 0), '선택한 페이지 없음');
   assert.match(formatPdfPresetMeta(resolvePdfQualityPreset('standard'), standard.estimatedBytes, 2), /권장/);
+
+  const switchedToSmall = selectPdfEstimatePreset(original, 'small');
+  assert.equal(switchedToSmall.estimatedBytes, small.estimatedBytes);
+  assert.equal(switchedToSmall.savedPercent, small.savedPercent);
+  assert.equal(switchedToSmall.exceedsLimit, small.exceedsLimit);
 
   const hugePages = [
     { width: 3000, height: 4000, image: { size: 35 * mib } },
@@ -76,7 +82,10 @@ test('estimatePdfExportSize and formatPdfSizeEstimate reflect resolution, preset
   assert.equal(hugeStandard.exceedsLimit, false);
   assert.equal(hugeStandard.rawExceedsLimit, true);
 
-  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'standard'), 520);
+  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'standard'), 620);
+  assert.equal(estimatePdfPageBytes({ width: 0, height: 0, image: { size: 1000 } }, 'small'), 450);
+  assert.equal(estimatePdfPageBytes({ width: 2400, height: 3200, image: { size: 1000 } }, 'standard'), 310);
+  assert.equal(estimatePdfPageBytes({ width: 2400, height: 3200, image: { size: 1000 } }, 'small'), 169);
 });
 
 test('makePdf skips compression on original and enforces post-compression byte limits on compressed presets', async () => {

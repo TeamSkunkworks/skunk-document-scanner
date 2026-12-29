@@ -5,6 +5,7 @@ import {
   formatPdfPresetMeta,
   formatPdfSizeEstimate,
   listPdfQualityPresets,
+  selectPdfEstimatePreset,
 } from '../output/pdf-presets.js';
 import { formatStorageBytes } from '../storage.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, isBusy, message, openDialog, setBusy, setFieldError } from '../ui.js';
@@ -207,7 +208,8 @@ export function openExport(doc, currentPage = null) {
   const hasPartialOcr = ocrIndices.length > 0 && ocrIndices.length < totalPages;
   const summary = describeExportFormats(doc, selectedIndices);
   const selectionSummary = summarizeExportSelection(doc, selectedIndices);
-  const initialPdfEstimate = estimatePdfExportSize(doc.pages, selectedPdfQuality);
+  let cachedPdfEstimate = estimatePdfExportSize(doc.pages, selectedPdfQuality);
+  const initialPdfEstimate = cachedPdfEstimate;
   const initialRecommendCompressed = selectedIndices.length > 0 && initialPdfEstimate.rawExceedsLimit;
   const defaultBaseName = safeName(doc.title);
   const pageCheckboxes = doc.pages.map((_, index) => `
@@ -366,11 +368,13 @@ export function openExport(doc, currentPage = null) {
     shareStatus.textContent = '';
   }
 
-  function syncSelectionUi(errorMessage = '') {
+  function syncSelectionUi(errorMessage = '', { reuseEstimate = false } = {}) {
     const nextFormats = describeExportFormats(doc, selectedIndices, { imageOnly: Boolean(pdfImageOnlyInput?.checked) });
     const nextSummary = summarizeExportSelection(doc, selectedIndices);
-    const selectedPages = selectedIndices.map((index) => doc.pages[index]);
-    const pdfEstimate = estimatePdfExportSize(selectedPages, selectedPdfQuality);
+    const pdfEstimate = reuseEstimate
+      ? selectPdfEstimatePreset(cachedPdfEstimate, selectedPdfQuality)
+      : estimatePdfExportSize(selectedIndices.map((index) => doc.pages[index]), selectedPdfQuality);
+    cachedPdfEstimate = pdfEstimate;
     const recommendCompressed = selectedIndices.length > 0 && selectedPdfQuality === 'original' && pdfEstimate.rawExceedsLimit;
     hasSearchableText = nextFormats.recognized > 0;
     summaryOrder.textContent = nextSummary.orderLabel;
@@ -381,8 +385,10 @@ export function openExport(doc, currentPage = null) {
     }
     summaryPdfSizeRow?.classList.toggle('is-warning', selectedIndices.length > 0 && pdfEstimate.exceedsLimit);
     for (const preset of pdfPresets) {
-      const meta = qualityMetas.get(preset.id);
-      if (meta) meta.textContent = formatPdfPresetMeta(preset, pdfEstimate.byPreset[preset.id], selectedIndices.length);
+      if (!reuseEstimate) {
+        const meta = qualityMetas.get(preset.id);
+        if (meta) meta.textContent = formatPdfPresetMeta(preset, pdfEstimate.byPreset[preset.id], selectedIndices.length);
+      }
       const card = qualityCards.get(preset.id);
       if (card) card.dataset.recommendedHint = recommendCompressed && preset.id !== 'original' ? 'true' : 'false';
     }
@@ -499,13 +505,13 @@ export function openExport(doc, currentPage = null) {
       if (!radio.checked) return;
       selectedPdfQuality = radio.value;
       clearReady();
-      syncSelectionUi();
+      syncSelectionUi('', { reuseEstimate: true });
     });
   }
 
   pdfImageOnlyInput?.addEventListener('change', () => {
     clearReady();
-    syncSelectionUi();
+    syncSelectionUi('', { reuseEstimate: true });
   });
 
   function applyPdfResourceState(progressData) {
@@ -641,7 +647,7 @@ export function openExport(doc, currentPage = null) {
     dialog.addEventListener('focusin', handleCancelFocusIn);
     clearReady();
     setBusy(dialog, true);
-    syncSelectionUi();
+    syncSelectionUi('', { reuseEstimate: true });
     syncExportCancelButton();
     cancelExportButton.focus({ preventScroll: true });
     cancelButtonFocused = document.activeElement === cancelExportButton;
@@ -717,7 +723,7 @@ export function openExport(doc, currentPage = null) {
       syncExportCancelButton();
       progress.textContent = '';
       setBusy(dialog, false);
-      syncSelectionUi();
+      syncSelectionUi('', { reuseEstimate: true });
       if (dialog.open && focusWasCancelButton) {
         const nextFocus = focusTarget === anchor && !ready.hidden ? anchor : button;
         if (nextFocus.disabled) finishFocus?.(focusTarget);
