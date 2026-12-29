@@ -5,6 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
@@ -1319,9 +1320,66 @@ async function scan(doc, importOnly, trigger) {
           }
           added.push(...pages);
           newest = pages[0].id;
-          return pages.length;
+          return {
+            count: pages.length,
+            sourceId: source.id,
+            pageIds: pages.map((page) => page.id),
+            thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
+            filter: source.settings.filter,
+            turns: source.settings.turns,
+          };
         } finally {
           if (!pixels) raw.close?.();
+        }
+      }, async onRemoveCapture({ sourceId, pageIds }) {
+        if (!target || (!sourceId && !(Array.isArray(pageIds) && pageIds.length))) return { removedCount: 0 };
+        const { remainingPages, removedCount, removeSource } = removeCapturePages(target.pages, { sourceId, pageIds });
+        if (!removedCount) return { removedCount: 0 };
+        const saveOptions = removeSource ? { removedSources: [sourceId] } : undefined;
+        target = await saveDoc({ ...target, pages: remainingPages }, saveOptions);
+        const matchesRemoved = capturePageMatcher({ sourceId, pageIds });
+        for (let index = added.length - 1; index >= 0; index -= 1) {
+          if (matchesRemoved(added[index])) added.splice(index, 1);
+        }
+        newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
+        return { removedCount };
+      }, async onUpdateCapture({ sourceId, pageIds }, { filter, turns } = {}) {
+        if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
+        const original = await library.source(sourceId);
+        if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+        const nextTurns = (((turns ?? original.settings.turns ?? 0) % 4) + 4) % 4;
+        const nextSettings = {
+          ...original.settings,
+          filter: filter ?? original.settings.filter ?? 'auto',
+          turns: nextTurns,
+        };
+        const raw = await decodeImage(original.blob);
+        try {
+          const rendered = await settleAll(renderPages(raw, nextSettings).map(async (canvas) => {
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              return {
+                image: await canvasBlob(canvas),
+                thumbnail: thumbnail ?? null,
+                width: canvas.width,
+                height: canvas.height,
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+          const updatedPages = applyCaptureUpdate(target.pages, { sourceId, pageIds }, rendered);
+          target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
+          return {
+            thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
+            filter: nextSettings.filter,
+            turns: nextSettings.turns,
+          };
+        } finally {
+          raw.close?.();
         }
       }, onFinish(count, pending = 0, failureSummary) {
         document.removeEventListener('click', noteExplicit, true);
@@ -1344,7 +1402,22 @@ async function scan(doc, importOnly, trigger) {
           ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-        if (count) {
+        if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
+          const emptyDoc = target;
+          const fromHistoryPop = historyPop;
+          target = null;
+          void library.remove(emptyDoc).then(() => {
+            clearDeletedDocumentState(emptyDoc.id);
+            if (!fromHistoryPop && !routeId()) render();
+          }).catch(async (error) => {
+            recordStorageWriteFailure('remove', error);
+            try {
+              await refreshSummaries();
+            } catch {}
+            if (!fromHistoryPop && !routeId()) render();
+          });
+        }
+        if (count && target) {
           storageUI.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
