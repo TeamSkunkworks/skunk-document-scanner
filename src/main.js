@@ -5,6 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalizeTags, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
@@ -1408,9 +1409,66 @@ async function scan(doc, importOnly, trigger) {
           }
           added.push(...pages);
           newest = pages[0].id;
-          return pages.length;
+          return {
+            count: pages.length,
+            sourceId: source.id,
+            pageIds: pages.map((page) => page.id),
+            thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
+            filter: source.settings.filter,
+            turns: source.settings.turns,
+          };
         } finally {
           if (!pixels) raw.close?.();
+        }
+      }, async onRemoveCapture({ sourceId, pageIds }) {
+        if (!target || (!sourceId && !(Array.isArray(pageIds) && pageIds.length))) return { removedCount: 0 };
+        const { remainingPages, removedCount, removeSource } = removeCapturePages(target.pages, { sourceId, pageIds });
+        if (!removedCount) return { removedCount: 0 };
+        const saveOptions = removeSource ? { removedSources: [sourceId] } : undefined;
+        target = await saveDoc({ ...target, pages: remainingPages }, saveOptions);
+        const matchesRemoved = capturePageMatcher({ sourceId, pageIds });
+        for (let index = added.length - 1; index >= 0; index -= 1) {
+          if (matchesRemoved(added[index])) added.splice(index, 1);
+        }
+        newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
+        return { removedCount };
+      }, async onUpdateCapture({ sourceId, pageIds }, { filter, turns } = {}) {
+        if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
+        const original = await library.source(sourceId);
+        if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+        const nextTurns = (((turns ?? original.settings.turns ?? 0) % 4) + 4) % 4;
+        const nextSettings = {
+          ...original.settings,
+          filter: filter ?? original.settings.filter ?? 'auto',
+          turns: nextTurns,
+        };
+        const raw = await decodeImage(original.blob);
+        try {
+          const rendered = await settleAll(renderPages(raw, nextSettings).map(async (canvas) => {
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              return {
+                image: await canvasBlob(canvas),
+                thumbnail: thumbnail ?? null,
+                width: canvas.width,
+                height: canvas.height,
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+          const updatedPages = applyCaptureUpdate(target.pages, { sourceId, pageIds }, rendered);
+          target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
+          return {
+            thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
+            filter: nextSettings.filter,
+            turns: nextSettings.turns,
+          };
+        } finally {
+          raw.close?.();
         }
       }, onFinish(count, pending = 0, failureSummary) {
         document.removeEventListener('click', noteExplicit, true);
@@ -1433,7 +1491,22 @@ async function scan(doc, importOnly, trigger) {
           ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-        if (count) {
+        if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
+          const emptyDoc = target;
+          const fromHistoryPop = historyPop;
+          target = null;
+          void library.remove(emptyDoc).then(() => {
+            clearDeletedDocumentState(emptyDoc.id);
+            if (!fromHistoryPop && !routeId()) render();
+          }).catch(async (error) => {
+            recordStorageWriteFailure('remove', error);
+            try {
+              await refreshSummaries();
+            } catch {}
+            if (!fromHistoryPop && !routeId()) render();
+          });
+        }
+        if (count && target) {
           storageUI.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
@@ -1454,7 +1527,7 @@ async function scan(doc, importOnly, trigger) {
 }
 
 async function editPage(doc, page, isCurrent) {
-  const original = await library.source(page.sourceId);
+  let original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const [{ canonicalSettingsKey, openEditor }, { buildModeChangePages, describeModeChange, restructurePagesForModeChange }] = await Promise.all([
@@ -1462,8 +1535,8 @@ async function editPage(doc, page, isCurrent) {
     import('./mode-change.js'),
   ]);
   if (!isCurrent()) return;
-  const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-  const targetMode = originalMode === 'book' ? 'document' : 'book';
+  let originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+  let targetMode = originalMode === 'book' ? 'document' : 'book';
   let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
   let preservedCount = 0;
   let modeChangeSaved = false;
@@ -1591,13 +1664,25 @@ async function editPage(doc, page, isCurrent) {
   await openEditor({ source: original, side: page.side, isCurrent,
     getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
     canSwapOrder: () => hasBothSpreadSides(editorBase),
+    getOriginalMode: () => originalMode,
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
       noteBuilt(built);
     },
     async reload() {
-      editorBase = await reloadDocument(doc.id);
+      const latestDoc = await reloadDocument(doc.id);
+      editorBase = latestDoc;
+      const pageStillPresent = latestDoc.pages.some((item) => item.sourceId === original.id);
+      if (!pageStillPresent) {
+        refreshModeChangePlan(editorBase);
+        return editorBase;
+      }
+      const latestSource = await library.source(original.id);
+      if (!latestSource) throw new Error('원본 사진을 찾지 못했어요.');
+      original = latestSource;
+      originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+      targetMode = originalMode === 'book' ? 'document' : 'book';
       refreshModeChangePlan(editorBase);
       return editorBase;
     },
