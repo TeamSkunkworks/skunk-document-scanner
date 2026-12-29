@@ -83,13 +83,13 @@ export function createPageBatchController({
     if (countNode) countNode.textContent = `${selectedCount}장 선택됨`;
     const selectAllButton = app.querySelector('[data-action="select-all-pages"]');
     const clearButton = app.querySelector('[data-action="clear-page-selection"]');
+    const selectAllDisabled = working || allSelected;
     if (selectAllButton) {
-      const nextDisabled = working || allSelected;
-      if (nextDisabled) handoffFocusOnDisable(selectAllButton, () => (clearButton && !batchDisabled ? clearButton : toggleButton));
-      selectAllButton.disabled = nextDisabled;
+      if (selectAllDisabled) handoffFocusOnDisable(selectAllButton, () => (clearButton && !batchDisabled ? clearButton : toggleButton));
+      selectAllButton.disabled = selectAllDisabled;
     }
     if (clearButton) {
-      if (batchDisabled) handoffFocusOnDisable(clearButton, () => (selectAllButton && !selectAllButton.disabled ? selectAllButton : toggleButton));
+      if (batchDisabled) handoffFocusOnDisable(clearButton, () => (selectAllButton && !selectAllDisabled ? selectAllButton : toggleButton));
       clearButton.disabled = batchDisabled;
     }
     for (const row of app.querySelectorAll('.page-stack.selecting .page-row[data-action="page"]')) {
@@ -167,6 +167,7 @@ export function createPageBatchController({
       async confirm() {
         working = true;
         syncUI();
+        let succeeded = false;
         try {
           try {
             const built = buildBatchDeletePlan(doc, targetIds, getPageId());
@@ -189,8 +190,10 @@ export function createPageBatchController({
             }
           }
           await refreshStorageStatus();
+          succeeded = true;
         } finally {
           working = false;
+          if (!succeeded) syncUI();
           onBatchFinish();
         }
       },
@@ -206,8 +209,9 @@ export function createPageBatchController({
 
   async function rotate(doc, delta, trigger) {
     if (!doc || !mode || working) return;
-    const plan = collectBatchRotatePlan(doc, selectedIds);
-    if (!plan.sourceIds.length) return;
+    const targetIds = new Set(selectedIds);
+    const initialPlan = collectBatchRotatePlan(doc, targetIds);
+    if (!initialPlan.sourceIds.length) return;
     const generation = getNavigation();
     const docId = doc.id;
     const isCurrent = () => generation === getNavigation() && getActiveDoc()?.id === docId;
@@ -217,71 +221,75 @@ export function createPageBatchController({
     syncUI();
     let completed = false;
     try {
-      const { createRenderCache, detectGutter, erasureToSource, renderPages } = await import('../vision.js');
+      const vision = await import('../vision.js');
       if (!isCurrent()) return;
-      const loadedSources = await library.sources(plan.sourceIds);
-      if (!isCurrent()) return;
-      const renderedBySource = new Map();
-      const updatedSourceMap = new Map();
-      for (let index = 0; index < plan.sourceIds.length; index += 1) {
-        if (!isCurrent()) return;
-        const sourceId = plan.sourceIds[index];
-        statusText = `회전 적용 중… (${index + 1}/${plan.sourceIds.length})`;
-        syncUI();
-        const source = loadedSources.get(sourceId);
-        if (!source) throw new Error('원본 사진을 찾지 못했어요.');
-        const raw = await decodeImage(source.blob);
-        try {
-          const cache = createRenderCache();
-          const settings = structuredClone(source.settings);
-          if (Array.isArray(settings.erasures) && settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) {
-            const baseSettings = source.settings.mode === 'book' && source.settings.split == null
-              ? { ...source.settings, split: detectGutter(raw, source.settings.corners) }
-              : source.settings;
-            settings.erasures = settings.erasures.map((spot) => (
-              !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(raw, baseSettings, spot.side, spot, { cache })
-            ));
-          }
-          settings.turns = nextRotatedTurns(settings.turns, delta);
-          const neededSides = [...new Set(doc.pages.filter((item) => item.sourceId === sourceId).map((item) => item.side))];
-          const option = settings.mode === 'book' && neededSides.length === 1
-            ? { onlySide: neededSides[0], cache }
-            : { cache };
-          const canvases = renderPages(raw, settings, 2048, option);
-          const sideRenders = new Map();
-          try {
-            for (let side = 0; side < canvases.length; side += 1) {
-              const canvas = canvases[side];
-              if (!canvas) continue;
-              try {
-                const thumbnail = await thumbnailOrNull(canvas);
-                sideRenders.set(side, {
-                  image: await canvasBlob(canvas),
-                  thumbnail,
-                  width: canvas.width,
-                  height: canvas.height,
-                });
-              } finally {
-                canvas.width = 0;
-                canvas.height = 0;
-              }
-            }
-          } finally {
-            for (const canvas of canvases) {
-              if (canvas) {
-                canvas.width = 0;
-                canvas.height = 0;
-              }
-            }
-          }
-          renderedBySource.set(sourceId, sideRenders);
-          updatedSourceMap.set(sourceId, { ...source, settings });
-        } finally {
-          raw.close?.();
+      const renderRotatedDoc = async (baseDoc) => {
+        const plan = collectBatchRotatePlan(baseDoc, targetIds);
+        if (!plan.sourceIds.length) {
+          return { plan, nextDoc: baseDoc, sources: [], rotatedCount: 0, preservedCount: 0 };
         }
-      }
-      if (!isCurrent()) return;
-      const applyRenders = (baseDoc) => {
+        const loadedSources = await library.sources(plan.sourceIds);
+        if (!isCurrent()) return null;
+        const renderedBySource = new Map();
+        const updatedSourceMap = new Map();
+        for (let index = 0; index < plan.sourceIds.length; index += 1) {
+          if (!isCurrent()) return null;
+          const sourceId = plan.sourceIds[index];
+          statusText = `회전 적용 중… (${index + 1}/${plan.sourceIds.length})`;
+          syncUI();
+          const source = loadedSources.get(sourceId);
+          if (!source) throw new Error('원본 사진을 찾지 못했어요.');
+          const raw = await decodeImage(source.blob);
+          try {
+            const cache = vision.createRenderCache();
+            const settings = structuredClone(source.settings);
+            if (Array.isArray(settings.erasures) && settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) {
+              const baseSettings = source.settings.mode === 'book' && source.settings.split == null
+                ? { ...source.settings, split: vision.detectGutter(raw, source.settings.corners) }
+                : source.settings;
+              settings.erasures = settings.erasures.map((spot) => (
+                !spot || Number.isFinite(spot.sx) ? spot : vision.erasureToSource(raw, baseSettings, spot.side, spot, { cache })
+              ));
+            }
+            settings.turns = nextRotatedTurns(settings.turns, delta);
+            const neededSides = [...new Set(baseDoc.pages.filter((item) => item.sourceId === sourceId).map((item) => item.side))];
+            const option = settings.mode === 'book' && neededSides.length === 1
+              ? { onlySide: neededSides[0], cache }
+              : { cache };
+            const canvases = vision.renderPages(raw, settings, 2048, option);
+            const sideRenders = new Map();
+            try {
+              for (let side = 0; side < canvases.length; side += 1) {
+                const canvas = canvases[side];
+                if (!canvas) continue;
+                try {
+                  const thumbnail = await thumbnailOrNull(canvas);
+                  sideRenders.set(side, {
+                    image: await canvasBlob(canvas),
+                    thumbnail,
+                    width: canvas.width,
+                    height: canvas.height,
+                  });
+                } finally {
+                  canvas.width = 0;
+                  canvas.height = 0;
+                }
+              }
+            } finally {
+              for (const canvas of canvases) {
+                if (canvas) {
+                  canvas.width = 0;
+                  canvas.height = 0;
+                }
+              }
+            }
+            renderedBySource.set(sourceId, sideRenders);
+            updatedSourceMap.set(sourceId, { ...source, settings });
+          } finally {
+            raw.close?.();
+          }
+        }
+        if (!isCurrent()) return null;
         let rotatedCount = 0;
         let preservedCount = 0;
         const usedSourceIds = new Set();
@@ -307,16 +315,19 @@ export function createPageBatchController({
           return nextPage;
         });
         const sources = [...usedSourceIds].map((sourceId) => updatedSourceMap.get(sourceId)).filter(Boolean);
-        return { nextDoc: { ...baseDoc, pages }, sources, rotatedCount, preservedCount };
+        return { plan, nextDoc: { ...baseDoc, pages }, sources, rotatedCount, preservedCount };
       };
-      let applied = applyRenders(doc);
+      let applied = await renderRotatedDoc(doc);
+      if (!applied || !isCurrent()) return;
       try {
         await saveDoc(applied.nextDoc, { sources: applied.sources });
       } catch (error) {
         if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
         const latest = await library.get(doc.id);
         if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
-        applied = applyRenders(latest);
+        if (!isCurrent()) return;
+        applied = await renderRotatedDoc(latest);
+        if (!applied || !isCurrent()) return;
         if (applied.rotatedCount > 0) {
           await saveDoc(applied.nextDoc, { sources: applied.sources });
         } else {
@@ -334,7 +345,7 @@ export function createPageBatchController({
         toast(batchRotateResultMessage({
           rotatedCount: applied.rotatedCount,
           delta,
-          unselectedSiblingCount: plan.unselectedSiblingCount,
+          unselectedSiblingCount: applied.plan.unselectedSiblingCount,
           preservedCount: applied.preservedCount,
         }));
       }

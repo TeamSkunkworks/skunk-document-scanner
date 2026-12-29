@@ -64,6 +64,12 @@ test('buildBatchDeletePlan retains shared book-spread source when sibling remain
   assert.equal(allDeleted.removedCount, 4);
   assert.deepEqual(allDeleted.removedSources, ['s1', 's2', 's3']);
   assert.equal(allDeleted.nextPageId, undefined);
+
+  const missingCurrentMiddle = buildBatchDeletePlan(sampleDoc, new Set(['p2', 'p3']), 'missing-page');
+  assert.equal(missingCurrentMiddle.nextPageId, 'p4');
+
+  const missingCurrentTail = buildBatchDeletePlan(sampleDoc, new Set(['p4']), 'missing-page');
+  assert.equal(missingCurrentTail.nextPageId, 'p3');
 });
 
 test('collectBatchRotatePlan deduplicates book-spread sources and counts unselected siblings', () => {

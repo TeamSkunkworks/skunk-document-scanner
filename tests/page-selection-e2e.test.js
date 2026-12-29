@@ -125,7 +125,12 @@ async function readDbState(page, docId) {
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
-      sources[key] = { turns: record.settings.turns, mode: record.settings.mode };
+      sources[key] = {
+        turns: record.settings.turns,
+        mode: record.settings.mode,
+        filter: record.settings.filter,
+        erasures: record.settings.erasures,
+      };
     }
     db.close();
     return {
@@ -245,4 +250,251 @@ test('multi-page selection supports shift-click, batch rotate with book spread a
   assert.equal(await page.locator('[data-action="toggle-page-selection"]').count(), 0);
 
   assert.deepEqual(errors, []);
+});
+
+test('multi-page batch conflict retry and lazy toggle boundaries', { timeout: 120_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+
+  await t.test('rotate conflict retry reloads latest source settings and preserves concurrent edits', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    t.after(async () => {
+      await context.close();
+    });
+    const tabA = await context.newPage({ viewport: { width: 1280, height: 800 } });
+    const tabB = await context.newPage({ viewport: { width: 1280, height: 800 } });
+    const errors = [];
+    for (const tab of [tabA, tabB]) {
+      tab.setDefaultTimeout(10_000);
+      tab.on('pageerror', (error) => errors.push(error.message));
+    }
+
+    await tabA.goto(origin);
+    await tabA.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    const docId = await seedMultiPageDocument(tabA);
+    await tabA.reload();
+    await tabA.locator('.document-card-open', { hasText: '강의 노트' }).click();
+    await tabA.getByRole('heading', { name: '강의 노트' }).waitFor();
+
+    await tabB.goto(origin);
+    await tabB.locator('.document-card-open', { hasText: '강의 노트' }).waitFor();
+
+    await tabA.getByRole('button', { name: '선택', exact: true }).click();
+    await tabA.getByRole('button', { name: '완료', exact: true }).waitFor();
+    await tabA.getByRole('checkbox', { name: /1페이지/ }).click();
+
+    await tabA.exposeFunction('__simulateOtherTabSourceEdit', async () => {
+      await tabB.evaluate(async (id) => {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open('skunk-scan');
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(['documents', 'summaries', 'sources'], 'readwrite');
+            const docsStore = tx.objectStore('documents');
+            const summariesStore = tx.objectStore('summaries');
+            const sourcesStore = tx.objectStore('sources');
+            const docReq = docsStore.get(id);
+            docReq.onsuccess = () => {
+              const latestDoc = docReq.result;
+              const nextRevision = (latestDoc.revision ?? 1) + 1;
+              latestDoc.revision = nextRevision;
+              latestDoc.pages[0] = {
+                ...latestDoc.pages[0],
+                ocr: { text: '다른 탭 교정', edited: true },
+              };
+              docsStore.put(latestDoc);
+            };
+            const sumReq = summariesStore.get(id);
+            sumReq.onsuccess = () => {
+              const latestSummary = sumReq.result;
+              latestSummary.revision = (latestSummary.revision ?? 1) + 1;
+              summariesStore.put(latestSummary);
+            };
+            const srcReq = sourcesStore.get('src-1');
+            srcReq.onsuccess = () => {
+              const latestSrc = srcReq.result;
+              latestSrc.settings = {
+                ...latestSrc.settings,
+                turns: 1,
+                filter: 'bw',
+                erasures: [{ side: 0, sx: 0.5, sy: 0.5, sr: 0.05 }],
+              };
+              sourcesStore.put(latestSrc);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } finally {
+          db.close();
+        }
+      }, docId);
+    });
+
+    await tabA.evaluate(() => {
+      const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function patchedToBlob(...args) {
+        HTMLCanvasElement.prototype.toBlob = originalToBlob;
+        Promise.resolve(window.__simulateOtherTabSourceEdit()).then(() => {
+          originalToBlob.apply(this, args);
+        });
+      };
+    });
+
+    await tabA.getByRole('button', { name: '오른쪽 회전' }).click();
+    await tabA.getByText('1장을 오른쪽으로 회전했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.').waitFor();
+
+    const afterConflictRotate = await readDbState(tabA, docId);
+    assert.equal(afterConflictRotate.revision, 3);
+    assert.equal(afterConflictRotate.sources['src-1'].turns, 2);
+    assert.equal(afterConflictRotate.sources['src-1'].filter, 'bw');
+    assert.deepEqual(afterConflictRotate.sources['src-1'].erasures, [{ side: 0, sx: 0.5, sy: 0.5, sr: 0.05 }]);
+    assert.equal(afterConflictRotate.pages[0].ocr, null);
+    assert.equal(afterConflictRotate.pages[0].preservedOcr?.text, '다른 탭 교정');
+    assert.ok(afterConflictRotate.pages[0].height > afterConflictRotate.pages[0].width);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('delete conflict retry failure shows inline dialog error and restores interactive UI on cancel', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    t.after(async () => {
+      await context.close();
+    });
+    const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto(origin);
+    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    const docId = await seedMultiPageDocument(page);
+    await page.reload();
+    await page.locator('.document-card-open', { hasText: '강의 노트' }).click();
+    await page.getByRole('heading', { name: '강의 노트' }).waitFor();
+
+    await page.getByRole('button', { name: '선택', exact: true }).click();
+    await page.getByRole('button', { name: '완료', exact: true }).waitFor();
+    await page.getByRole('checkbox', { name: /1페이지/ }).click();
+    await page.getByRole('button', { name: '선택 삭제 (1)' }).click();
+    const confirmDialog = page.getByRole('dialog', { name: '선택한 1장을 삭제할까요?' });
+    await confirmDialog.waitFor();
+
+    await page.evaluate(async (id) => {
+      const bumpRevision = async () => {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open('skunk-scan');
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(['documents', 'summaries'], 'readwrite');
+            const docsStore = tx.objectStore('documents');
+            const summariesStore = tx.objectStore('summaries');
+            const docReq = docsStore.get(id);
+            docReq.onsuccess = () => {
+              const latestDoc = docReq.result;
+              latestDoc.revision = (latestDoc.revision ?? 1) + 1;
+              docsStore.put(latestDoc);
+            };
+            const sumReq = summariesStore.get(id);
+            sumReq.onsuccess = () => {
+              const latestSummary = sumReq.result;
+              latestSummary.revision = (latestSummary.revision ?? 1) + 1;
+              summariesStore.put(latestSummary);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } finally {
+          db.close();
+        }
+      };
+
+      await bumpRevision();
+
+      const originalGet = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function patchedGet(key) {
+        const req = originalGet.call(this, key);
+        if (this.name === 'documents' && this.transaction.mode === 'readonly' && key === id) {
+          IDBObjectStore.prototype.get = originalGet;
+          const bumpTx = this.transaction.db.transaction(['documents', 'summaries'], 'readwrite');
+          const bumpDocs = bumpTx.objectStore('documents');
+          const bumpSummaries = bumpTx.objectStore('summaries');
+          const bumpDocReq = originalGet.call(bumpDocs, id);
+          bumpDocReq.onsuccess = () => {
+            const latestDoc = bumpDocReq.result;
+            latestDoc.revision = (latestDoc.revision ?? 1) + 1;
+            bumpDocs.put(latestDoc);
+          };
+          const bumpSumReq = originalGet.call(bumpSummaries, id);
+          bumpSumReq.onsuccess = () => {
+            const latestSummary = bumpSumReq.result;
+            latestSummary.revision = (latestSummary.revision ?? 1) + 1;
+            bumpSummaries.put(latestSummary);
+          };
+        }
+        return req;
+      };
+    }, docId);
+
+    await confirmDialog.getByRole('button', { name: '1장 삭제' }).click();
+    await confirmDialog.locator('.inline-message').filter({ hasText: /다른 탭에서/ }).waitFor();
+    assert.equal(await confirmDialog.isVisible(), true);
+    const toastText = (await page.locator('.toast').textContent()) ?? '';
+    assert.doesNotMatch(toastText, /삭제했어요/);
+
+    await confirmDialog.getByRole('button', { name: '취소' }).click();
+    await confirmDialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('button', { name: '완료', exact: true }).isDisabled(), false);
+    assert.equal(await page.getByRole('button', { name: '왼쪽 회전' }).isDisabled(), false);
+    assert.equal(await page.getByRole('button', { name: '선택 삭제 (1)' }).isDisabled(), false);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('lazy toggle-page-selection ignores duplicate clicks while pendingWorkflow is active', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    t.after(async () => {
+      await context.close();
+    });
+    const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto(origin);
+    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    await seedMultiPageDocument(page);
+    await page.reload();
+    await page.locator('.document-card-open', { hasText: '강의 노트' }).click();
+    await page.getByRole('heading', { name: '강의 노트' }).waitFor();
+
+    let releaseChunk;
+    const chunkGate = new Promise((resolve) => { releaseChunk = resolve; });
+    let markChunkRequested;
+    const chunkRequested = new Promise((resolve) => { markChunkRequested = resolve; });
+
+    await page.route('**/assets/page-batch-*.js', async (route) => {
+      markChunkRequested();
+      await chunkGate;
+      await route.continue();
+    });
+
+    const toggle = page.getByRole('button', { name: '선택', exact: true });
+    await toggle.click();
+    await chunkRequested;
+    assert.equal(await toggle.getAttribute('aria-busy'), 'true');
+    await toggle.click();
+
+    releaseChunk();
+
+    const doneButton = page.getByRole('button', { name: '완료', exact: true });
+    await doneButton.waitFor();
+    await page.unroute('**/assets/page-batch-*.js');
+    assert.equal(await doneButton.isDisabled(), false);
+    assert.equal(await doneButton.getAttribute('aria-busy'), null);
+    assert.equal(await page.locator('[data-page-selection-strip]').isVisible(), true);
+    assert.deepEqual(errors, []);
+  });
 });
