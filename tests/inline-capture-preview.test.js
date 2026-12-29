@@ -427,8 +427,8 @@ test('importOnly scanner modal does not render capture preview pill or quick-act
   page.setDefaultTimeout(7000);
 
   await page.goto(origin);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
 
   assert.equal(await dialog.locator('[data-capture-preview]').count(), 0);

@@ -95,8 +95,8 @@ async function jpegBuffer(page) {
 
 async function importValidPhoto(page) {
   const jpeg = await jpegBuffer(page);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({
     name: 'announce.jpg', mimeType: 'image/jpeg', buffer: jpeg,
   });
@@ -106,8 +106,8 @@ async function importValidPhoto(page) {
 
 async function importValidPhotos(page, count) {
   const jpeg = await jpegBuffer(page);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles(
     Array.from({ length: count }, (_, index) => ({
       name: `announce-${index + 1}.jpg`, mimeType: 'image/jpeg', buffer: jpeg,
@@ -242,8 +242,8 @@ test('live regions exist before the first message and announce import, OCR and e
     await page.goto(origin);
     await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 
-    await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-    const scanDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+    await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+    const scanDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
     await scanDialog.waitFor();
     assert.ok(await scanDialog.getByRole('status').count() >= 1);
     await recordStatus(page, '.scan-status');

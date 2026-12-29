@@ -54,8 +54,8 @@ async function importPhoto(page) {
     ctx.fillRect(0, 0, 160, 120);
     return canvas.toDataURL('image/jpeg').split(',')[1];
   });
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({
     name: 'focus.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpeg, 'base64'),
   });

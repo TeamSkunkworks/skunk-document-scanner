@@ -37,6 +37,12 @@ export const PDF_ENGINE_RESOURCE_GROUPS = ['pdf'];
 
 export const PDF_FONT_RESOURCE_GROUPS = ['pdf-font'];
 
+export const PDF_IMPORT_RESOURCE_GROUPS = ['pdf-import'];
+
+export function describePdfImportResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine) {
+  return describeOptionalResourceStatus('PDF 가져오기 엔진', state, online);
+}
+
 export function describePdfEngineResourceStatus(state, online = typeof navigator === 'undefined' || navigator.onLine) {
   return describeOptionalResourceStatus('이미지 PDF 엔진', state, online, '이미지 PDF를 만들 엔진');
 }

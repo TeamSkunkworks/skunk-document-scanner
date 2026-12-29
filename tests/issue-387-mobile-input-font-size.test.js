@@ -58,7 +58,7 @@ async function makeFixture(page, index) {
 }
 
 async function importTwoPages(page) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   const fixtures = [await makeFixture(page, 0), await makeFixture(page, 1)];
   await dialog.locator('input[type=file]').setInputFiles(fixtures);

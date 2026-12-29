@@ -335,7 +335,7 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
     return canvas.toDataURL('image/png').split(',')[1];
   });
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByText('책 · 두 장', { exact: true }).click();
   await dialog.locator('input[type=file]').setInputFiles({
