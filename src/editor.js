@@ -259,7 +259,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       dialog,
       settings,
       originalMode: originalMode(),
-      modeChangePlan: modeChangePlan(),
+      modeChangePlan: modeChangePlan(settings),
       bookControls,
       modeNote,
       modeConfirm,
