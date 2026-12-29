@@ -7,6 +7,17 @@ export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
 
+export function normalizeToneValue(value) {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-100, Math.min(100, Math.round(value)));
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function formatToneValue(value) {
+  const normalized = normalizeToneValue(value);
+  return normalized > 0 ? `+${normalized}` : String(normalized);
+}
+
 export function sourceCanvasLabel(book) {
   return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
 }
@@ -18,6 +29,8 @@ export function resultCanvasLabel({ book, side } = {}) {
 
 export function editorMarkup({ book, settings, side }) {
   const normalizedSide = normalizeSide(side);
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
@@ -55,6 +68,23 @@ export function editorMarkup({ book, settings, side }) {
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
+        <div class="tone-controls" data-tone-controls>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-brightness">밝기</label>
+              <span class="tone-value" data-brightness-value>${formatToneValue(brightness)}</span>
+            </div>
+            <input id="scan-brightness" type="range" min="-100" max="100" step="1" value="${brightness}">
+          </div>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-contrast">대비</label>
+              <span class="tone-value" data-contrast-value>${formatToneValue(contrast)}</span>
+            </div>
+            <input id="scan-contrast" type="range" min="-100" max="100" step="1" value="${contrast}">
+          </div>
+          <button type="button" class="button quiet tone-reset" data-tone-reset${brightness === 0 && contrast === 0 ? ' disabled' : ''}>밝기·대비 초기화</button>
+        </div>
         <div class="edit-pair">
           <button type="button" class="button secondary" data-rotate-left>${icon('rotate-left')}왼쪽으로 회전</button>
           <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>

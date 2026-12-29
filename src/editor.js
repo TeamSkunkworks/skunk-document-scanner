@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizeSide, normalizeToneValue, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -22,12 +22,16 @@ export function normalizeSettingsForCompare(settings) {
   const mode = settings.mode === 'book' ? 'book' : 'document';
   const turns = ((settings.turns ?? 0) % 4 + 4) % 4;
   const spreadTurns = ((settings.spreadTurns ?? 0) % 4 + 4) % 4;
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return canonicalValue({
     ...settings,
     mode,
     split: settings.split ?? null,
     turns,
     spreadTurns,
+    brightness,
+    contrast,
   });
 }
 
@@ -44,6 +48,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
+  settings.brightness = normalizeToneValue(settings.brightness);
+  settings.contrast = normalizeToneValue(settings.contrast);
   settings.erasures ??= [];
   const isBook = () => settings.mode === 'book';
   let autoSplitCache;
@@ -82,6 +88,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let frame;
   let autoSplitTimer = null;
   const autoSplitDebounceMs = 150;
+  let toneTimer = null;
+  const toneDebounceMs = 150;
   let changed = false;
   let working = false;
   let confirmingDiscard = false;
@@ -96,6 +104,21 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (autoSplitTimer == null) return;
     clearTimeout(autoSplitTimer);
     autoSplitTimer = null;
+  }
+
+  function cancelPendingToneRefresh() {
+    if (toneTimer == null) return;
+    clearTimeout(toneTimer);
+    toneTimer = null;
+  }
+
+  function scheduleToneRefresh() {
+    cancelPendingToneRefresh();
+    toneTimer = setTimeout(() => {
+      toneTimer = null;
+      if (!dialog.open || working || confirmingDiscard) return;
+      refresh();
+    }, toneDebounceMs);
   }
 
   function syncAutoSplitInput() {
@@ -119,6 +142,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
     cancelPendingAutoSplit();
+    cancelPendingToneRefresh();
     cancelAnimationFrame(frame);
     pixels.close?.();
     if (changed) onSaved();
@@ -159,6 +183,11 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const saveButton = dialog.querySelector('[data-save]');
   const resetButton = dialog.querySelector('[data-reset]');
   const filterSelect = dialog.querySelector('#scan-filter');
+  const brightnessInput = dialog.querySelector('#scan-brightness');
+  const contrastInput = dialog.querySelector('#scan-contrast');
+  const brightnessValue = dialog.querySelector('[data-brightness-value]');
+  const contrastValue = dialog.querySelector('[data-contrast-value]');
+  const toneResetButton = dialog.querySelector('[data-tone-reset]');
   const sideSelect = dialog.querySelector('[data-side]');
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
@@ -240,8 +269,26 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     Object.assign(settings, snapshot);
   }
 
+  function syncToneControls() {
+    const brightness = normalizeToneValue(settings.brightness);
+    const contrast = normalizeToneValue(settings.contrast);
+    brightnessInput.value = String(brightness);
+    contrastInput.value = String(contrast);
+    brightnessValue.textContent = formatToneValue(brightness);
+    contrastValue.textContent = formatToneValue(contrast);
+    toneResetButton.disabled = brightness === 0 && contrast === 0;
+  }
+
+  function syncDirtyState() {
+    const dirty = hasChanges();
+    if (dirty) window.addEventListener('beforeunload', warnBeforeUnload);
+    else window.removeEventListener('beforeunload', warnBeforeUnload);
+    resetButton.disabled = !dirty;
+  }
+
   function syncControlsFromSettings() {
     filterSelect.value = settings.filter;
+    syncToneControls();
     straightenInput.checked = Boolean(settings.straighten);
     restoreModeRadio();
     syncMode();
@@ -340,6 +387,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   function setDiscardPrompt(open) {
     if (open) {
       cancelPendingAutoSplit();
+      cancelPendingToneRefresh();
       hideModeConfirm(modeConfirm, saveButton, false);
     }
     if (open && !confirmingDiscard) {
@@ -451,6 +499,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function refresh({ deferAutoSplit = false } = {}) {
     if (!deferAutoSplit) cancelPendingAutoSplit();
+    cancelPendingToneRefresh();
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     const generation = ++previewGeneration;
@@ -461,10 +510,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       } catch {
       }
     }
-    const dirty = hasChanges();
-    if (dirty) window.addEventListener('beforeunload', warnBeforeUnload);
-    else window.removeEventListener('beforeunload', warnBeforeUnload);
-    resetButton.disabled = !dirty;
+    syncDirtyState();
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
@@ -496,8 +542,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     });
   }
 
-  function showTab(next) {
+  function showTab(next, { deferRefresh = false } = {}) {
     cancelPendingAutoSplit();
+    cancelPendingToneRefresh();
     zoomPan.resetPinches();
     handleDragController?.clearActiveDrag();
     hideMagnifier();
@@ -509,7 +556,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     dialog.querySelector('[data-result-hint]').hidden = result.hidden;
     for (const button of dialog.querySelectorAll('[data-tab]')) button.setAttribute('aria-pressed', String(button.dataset.tab === next));
     zoomPan.updateZoomToolbar();
-    refresh();
+    if (!deferRefresh) refresh();
     if (next === 'result') result.scrollIntoView({ block: 'start', inline: 'nearest' });
   }
 
@@ -716,6 +763,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       rotateBy(-1);
     } else if (button.hasAttribute('data-rotate')) {
       rotateBy(1);
+    } else if (button === toneResetButton) {
+      if (settings.brightness === 0 && settings.contrast === 0) return;
+      settings.brightness = 0;
+      settings.contrast = 0;
+      handoffFocusOnDisable(toneResetButton, () => brightnessInput);
+      syncToneControls();
+      if (tab !== 'result') showTab('result');
+      else refresh();
+      announce('밝기와 대비를 초기화했어요.');
     } else if (button === resetButton) {
       if (!hasChanges()) return;
       restoreSettingsSnapshot(structuredClone(initialSettings));
@@ -825,6 +881,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       updateEraserTarget(true);
     });
   }
+  for (const [input, key] of [[brightnessInput, 'brightness'], [contrastInput, 'contrast']]) {
+    input.addEventListener('input', () => {
+      if (working) return;
+      if (confirmingDiscard) setDiscardPrompt(false);
+      settings[key] = normalizeToneValue(input.valueAsNumber);
+      syncToneControls();
+      syncDirtyState();
+      if (tab !== 'result') showTab('result', { deferRefresh: true });
+      scheduleToneRefresh();
+    });
+  }
   splitInput?.addEventListener('input', () => {
     upgradeLegacyErasures();
     settings.split = splitInput.valueAsNumber / 100;
@@ -854,6 +921,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   async function attemptSave(saveFn, existingFocus = null) {
     if (working) return;
     cancelPendingAutoSplit();
+    cancelPendingToneRefresh();
     const active = dialog.contains(document.activeElement) ? document.activeElement : null;
     const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
     working = true;
@@ -908,6 +976,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   conflict.reapplyButton.addEventListener('click', async () => {
     if (working || !conflict.current() || typeof reload !== 'function') return;
     cancelPendingAutoSplit();
+    cancelPendingToneRefresh();
     const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     working = true;
     handleDragController?.clearActiveDrag();
