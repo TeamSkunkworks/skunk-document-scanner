@@ -1,4 +1,5 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
+import { cropGeometry } from './vision/geometry.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizePageOrder, normalizeSide, normalizeToneValue, pageOrderLabel, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
@@ -545,6 +546,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           if (oldCanvas) oldCanvas.replaceWith(previewCanvas);
           else resultSheet.prepend(previewCanvas);
           previewReady = true;
+        } else if (!isBook() || settings.split != null || shouldSkipAutoSplit) {
+          cropGeometry(pixels, settings.corners);
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
         else warning.textContent = '';
@@ -969,7 +972,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
-      saveButton.disabled = false;
+      saveButton.disabled = !cornersAreValid();
       keepEditingButton.disabled = false;
       discardChangesButton.disabled = false;
       modeCancelButton.disabled = false;
@@ -981,7 +984,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
         ? conflict.primaryAction()
         : active && !active.hidden && !active.disabled && !active.closest('[hidden]')
           ? active
-          : saveButton);
+          : saveButton.disabled
+            ? dialog.querySelector('[data-close]') ?? saveButton
+            : saveButton);
       if (dialog.open) syncAutoSplitInput();
     }
   }
