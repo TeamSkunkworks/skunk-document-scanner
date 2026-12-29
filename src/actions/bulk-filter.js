@@ -198,7 +198,7 @@ export function openBulkFilterDialog({
           ${FILTER_OPTIONS.map((option) => `<label class="export-mode-option"><input type="radio" name="bulk-filter" value="${option.value}"${option.value === selectedFilter ? ' checked' : ''}><span>${escape(option.label)}</span></label>`).join('')}
         </div>
       </fieldset>
-      <progress data-bulk-progress max="1" value="0" hidden></progress>
+      <progress data-bulk-progress max="1" value="0" aria-label="색상 일괄 적용 진행률" hidden></progress>
       <p class="inline-message" role="status" aria-live="polite" aria-atomic="true" aria-busy="false" data-bulk-status></p>
       ${conflictPanelMarkup({
         fallbackMessage: '모든 페이지 색상을 저장하지 못했어요.',
@@ -310,6 +310,7 @@ export function openBulkFilterDialog({
       if (error?.name === 'AbortError') {
         setStatus('색상 일괄 적용을 중단했어요. 문서는 바뀌지 않았어요.', false);
       } else if (isLibraryConflict(error) && (reload || saveAsNew)) {
+        if (error.code !== 'deleted') lastRendered = null;
         conflict.show(error);
         setStatus('', false);
       } else {
@@ -371,7 +372,8 @@ export function openBulkFilterDialog({
     if (running || !conflict.current() || typeof saveAsNew !== 'function') return;
     const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
     const controller = new AbortController();
-    const reusableRendered = lastRendered && lastRendered.targetFilter === selectedFilter && lastRendered.updatedSourceCount > 0
+    const isDeletedConflict = conflict.current()?.code === 'deleted';
+    const reusableRendered = isDeletedConflict && lastRendered && lastRendered.targetFilter === selectedFilter && lastRendered.updatedSourceCount > 0
       ? lastRendered
       : null;
     abortController = controller;

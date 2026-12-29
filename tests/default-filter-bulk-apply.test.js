@@ -319,6 +319,40 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
       assert.equal(await tabB.locator('[data-document-title]').textContent(), '다른 탭에서 바꾼 이름');
 
       await tabB.getByRole('button', { name: '모든 페이지 색상' }).click();
+      const preserveSameFilterDialog = tabB.getByRole('dialog');
+      await preserveSameFilterDialog.waitFor();
+
+      await tabA.bringToFront();
+      await tabA.getByRole('button', { name: /^1페이지/ }).click();
+      await saveOcrTextOnCurrentPage(tabA, '다른 탭에서 저장한 최신 OCR');
+      await tabA.getByRole('button', { name: '문서 이름 변경' }).click();
+      const renameDialogOcr = tabA.getByRole('dialog');
+      await renameDialogOcr.waitFor();
+      await renameDialogOcr.getByLabel('문서 이름').fill('최신 OCR 포함 제목');
+      await renameDialogOcr.getByRole('button', { name: '이름 저장' }).click();
+      await renameDialogOcr.waitFor({ state: 'hidden' });
+
+      await tabB.bringToFront();
+      await preserveSameFilterDialog.getByText('회색조', { exact: true }).click();
+      await preserveSameFilterDialog.getByRole('button', { name: '적용', exact: true }).click();
+      await preserveSameFilterDialog.locator('[data-conflict-panel]').waitFor({ state: 'visible' });
+
+      await preserveSameFilterDialog.locator('[data-conflict-preserve]').click();
+      await preserveSameFilterDialog.waitFor({ state: 'hidden' });
+      await tabB.getByText('모든 페이지 색상을 새 문서로 따로 저장했어요.', { exact: true }).waitFor();
+
+      const sameFilterDocId = new URLSearchParams(new URL(tabB.url()).hash.slice(1)).get('doc');
+      assert.notEqual(sameFilterDocId, docId);
+      assert.equal(await tabB.locator('[data-document-title]').textContent(), '최신 OCR 포함 제목');
+      const sameFilterPreserved = await readStoredState(tabB, sameFilterDocId);
+      assert.equal(sameFilterPreserved.pages[0].ocrText, '다른 탭에서 저장한 최신 OCR');
+      for (const p of sameFilterPreserved.pages) {
+        assert.equal(sameFilterPreserved.sources[p.sourceId].settings.filter, 'gray');
+      }
+
+      await tabB.goto(docUrl);
+      await tabB.getByRole('button', { name: /^1페이지/ }).waitFor();
+      await tabB.getByRole('button', { name: '모든 페이지 색상' }).click();
       const preserveDialog = tabB.getByRole('dialog');
       await preserveDialog.waitFor();
 
@@ -345,12 +379,84 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
       assert.equal(await tabB.locator('[data-document-title]').textContent(), '최신 탭 제목');
       const preservedState = await readStoredState(tabB, newDocId);
       const originalState = await readStoredState(tabB, docId);
+      assert.equal(preservedState.pages[0].ocrText, '다른 탭에서 저장한 최신 OCR');
       for (const p of preservedState.pages) {
         assert.equal(preservedState.sources[p.sourceId].settings.filter, 'color');
       }
       for (const p of originalState.pages) {
         assert.equal(originalState.sources[p.sourceId].settings.filter, 'bw');
       }
+
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test('editor bulk apply can be cancelled via footer cancel button while controls are inert', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.setDefaultTimeout(15_000);
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    try {
+      await page.goto(baseUrl);
+      await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+      const scanDialog = page.getByRole('dialog');
+      await scanDialog.waitFor();
+
+      const f1 = await createColoredFixture(page, 'cancel-1.png', '#2e6ad6', 'CANCEL 1');
+      const f2 = await createColoredFixture(page, 'cancel-2.png', '#d64545', 'CANCEL 2');
+      await scanDialog.locator('input[type="file"]').setInputFiles([f1, f2]);
+      await scanDialog.getByRole('button', { name: '완료 · 2장' }).click();
+      await scanDialog.waitFor({ state: 'hidden' });
+
+      await page.getByRole('button', { name: /^1페이지/ }).waitFor();
+      const docId = new URLSearchParams(new URL(page.url()).hash.slice(1)).get('doc');
+      const beforeCancel = await readStoredState(page, docId);
+
+      await page.getByRole('button', { name: '자르기 · 보정' }).click();
+      const editor = page.getByRole('dialog');
+      await editor.waitFor();
+      await editor.locator('#scan-filter').selectOption('bw');
+      await editor.getByLabel('모든 페이지에 적용').check();
+
+      await page.evaluate(() => {
+        const originalDecode = window.createImageBitmap.bind(window);
+        window.__decodePaused = false;
+        window.createImageBitmap = async (...args) => {
+          window.createImageBitmap = originalDecode;
+          await new Promise((resolve) => {
+            window.__releaseDecode = resolve;
+            window.__decodePaused = true;
+          });
+          return originalDecode(...args);
+        };
+      });
+
+      await editor.getByRole('button', { name: '보정 저장' }).click();
+      await page.waitForFunction(() => window.__decodePaused === true);
+
+      assert.equal(await editor.locator('.edit-controls').evaluate((el) => el.inert), true);
+      const cancelSaveButton = editor.getByRole('button', { name: '적용 중단' });
+      await cancelSaveButton.waitFor({ state: 'visible' });
+      await cancelSaveButton.click();
+
+      await page.evaluate(() => window.__releaseDecode?.());
+      await editor.getByRole('status').filter({ hasText: '모든 페이지 색상 적용을 중단했어요. 문서는 바뀌지 않았어요.' }).waitFor();
+      await cancelSaveButton.waitFor({ state: 'hidden' });
+      assert.equal(await editor.getByRole('button', { name: '보정 저장' }).isEnabled(), true);
+
+      const afterCancel = await readStoredState(page, docId);
+      assert.equal(afterCancel.revision, beforeCancel.revision);
+      for (const p of afterCancel.pages) {
+        assert.equal(afterCancel.sources[p.sourceId].settings.filter, 'auto');
+      }
+
+      await editor.getByRole('button', { name: '닫기' }).click();
+      await editor.getByRole('button', { name: '변경 버리기' }).click();
+      await editor.waitFor({ state: 'hidden' });
 
       assert.deepEqual(errors, []);
     } finally {
