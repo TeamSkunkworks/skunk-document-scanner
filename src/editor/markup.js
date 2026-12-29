@@ -1,6 +1,6 @@
+import { FILTER_OPTIONS } from '../filters.js';
 import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
 
-const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 export const fraction = (value) => Math.max(0, Math.min(1, value));
@@ -16,7 +16,7 @@ export function resultCanvasLabel({ book, side } = {}) {
   return `보정 결과 미리보기 (${normalizeSide(side) === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
 }
 
-export function editorMarkup({ book, settings, side }) {
+export function editorMarkup({ book, settings, side, canApplyFilterToAll = false }) {
   const normalizedSide = normalizeSide(side);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -54,7 +54,7 @@ export function editorMarkup({ book, settings, side }) {
           <label><input type="radio" name="edit-mode" value="book"${book ? ' checked' : ''}><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
-        <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
+        <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${FILTER_OPTIONS.map(({ value, label }) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${label}</option>`).join('')}</select>${canApplyFilterToAll ? '<label class="switch filter-apply-all"><input type="checkbox" data-apply-filter-all>모든 페이지에 적용</label>' : ''}</div>
         <div class="edit-pair">
           <button type="button" class="button secondary" data-rotate-left>${icon('rotate-left')}왼쪽으로 회전</button>
           <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
@@ -116,7 +116,7 @@ export function editorMarkup({ book, settings, side }) {
       preserveClass: 'button primary',
       cancelClass: 'button secondary',
     })}
-    <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
+    <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button secondary" data-cancel-save hidden>적용 중단</button><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
 }
 
 export function planForMode(modeChangePlan, settings) {

@@ -2,6 +2,7 @@ import './style.css';
 import { openConfirm, openRename } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
+import { filterLabel, loadDefaultFilter, normalizeFilter, saveDefaultFilter } from './filters.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
@@ -1239,6 +1240,86 @@ async function openBackupRestore(trigger) {
   }, trigger);
 }
 
+function remapSourcesForNewDocument(doc, updatedSources) {
+  const remapped = new Map();
+  const sources = [];
+  for (const source of updatedSources) {
+    if (!source) continue;
+    const nextId = id();
+    remapped.set(source.id, nextId);
+    sources.push({ ...source, id: nextId });
+  }
+  const pages = doc.pages.map((page) => {
+    const nextSourceId = remapped.get(page.sourceId);
+    return nextSourceId ? { ...page, sourceId: nextSourceId } : page;
+  });
+  return { nextDoc: { ...doc, pages }, sources, remapped };
+}
+
+async function openBulkFilter(doc, trigger) {
+  await runLazyWorkflow('bulk-filter', () => activeDoc?.id === doc.id && (activeDoc?.pages?.length ?? 0) > 1, async () => {
+    const [{ applyBulkFilterToDocument, openBulkFilterDialog }, { renderPages }] = await Promise.all([
+      import('./actions/bulk-filter.js'),
+      import('./vision/render.js'),
+    ]);
+    return () => {
+      const currentDoc = activeDoc;
+      if (!currentDoc || currentDoc.pages.length < 2) return;
+      let live = currentDoc;
+      const runRender = (targetDoc, targetFilter, options) => applyBulkFilterToDocument({
+        doc: targetDoc,
+        targetFilter,
+        loadSources: (ids) => library.sources(ids),
+        decode: decodeImage,
+        render: renderPages,
+        toBlob: canvasBlob,
+        toThumbnail: thumbnailOrNull,
+        yieldTurn: nextFramePause,
+        signal: options?.signal,
+        onProgress: options?.onProgress,
+      });
+      openBulkFilterDialog({
+        initialFilter: loadDefaultFilter(readingStorage()),
+        pageCount: currentDoc.pages.length,
+        async apply(targetFilter, { signal, onProgress, onRendered }) {
+          const built = await runRender(live, targetFilter, { signal, onProgress });
+          onRendered?.(built);
+          if (built.updatedSourceCount > 0) {
+            live = await saveDoc(built.nextDoc, { sources: built.updatedSources });
+          }
+          return built;
+        },
+        async reload() {
+          live = await reloadDocument(currentDoc.id);
+          return live;
+        },
+        async saveAsNew(targetFilter, { rendered, signal, onProgress }) {
+          const built = rendered ?? await runRender(live, targetFilter, { signal, onProgress });
+          const { nextDoc, sources } = remapSourcesForNewDocument(built.nextDoc, built.updatedSources);
+          const next = await saveAsNewDocument(nextDoc, { sources });
+          live = next;
+          if (activeDoc?.id === currentDoc.id) {
+            activeDoc = next;
+            setRoute(next.id, true);
+          }
+          return next;
+        },
+        onFinished(result) {
+          render('[data-action="bulk-filter"]');
+          if (result.path === 'preserved') {
+            toast('모든 페이지 색상을 새 문서로 따로 저장했어요.');
+          } else if (result.path === 'unchanged') {
+            toast(`이미 모든 페이지가 ${filterLabel(result.filter)} 색상이에요.`);
+          } else {
+            toast(`모든 페이지에 ${filterLabel(result.filter)} 색상을 적용했어요.`);
+          }
+          if (result.path !== 'unchanged') void storageUI.refreshStatus();
+        },
+      });
+    };
+  }, trigger);
+}
+
 async function scan(doc, importOnly, trigger) {
   await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
     const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
@@ -1262,13 +1343,13 @@ async function scan(doc, importOnly, trigger) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), initialFilter: loadDefaultFilter(readingStorage()), onFilterChange(nextFilter) { saveDefaultFilter(readingStorage(), nextFilter); }, async append(blob, { mode, filter, pixels, corners, fileKey }) {
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
           const source = {
             id: id(), blob,
-            settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+            settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: normalizeFilter(filter), turns: 0, erasures: [] },
           };
           const importedFileKey = pixels ? undefined : fileKey;
           const pages = await settleAll(renderPages(raw, source.settings).map(async (canvas, side) => {
@@ -1358,16 +1439,39 @@ async function editPage(doc, page, isCurrent) {
   if (!isCurrent()) return;
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const targetMode = originalMode === 'book' ? 'document' : 'book';
+  const canApplyFilterToAll = new Set(doc.pages.map((item) => item.sourceId)).size > 1;
   let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode);
   let preservedCount = 0;
   let modeChangeSaved = false;
+  let appliedFilterToAll = false;
   let preservedAsNew = false;
   let editorBase = doc;
   function refreshModeChangePlan(baseDoc = editorBase) {
     modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode);
     return modeChangePlan;
   }
-  async function buildEdited(baseDoc, settings, renderSide) {
+  async function applyFilterToOtherSources(baseDoc, targetFilter, options) {
+    if (!options?.applyFilterAll) return { nextDoc: baseDoc, updatedSources: [], applied: false };
+    const [{ applyBulkFilterToDocument }, { renderPages }] = await Promise.all([
+      import('./actions/bulk-filter.js'),
+      import('./vision/render.js'),
+    ]);
+    const bulk = await applyBulkFilterToDocument({
+      doc: baseDoc,
+      targetFilter,
+      excludeSourceIds: new Set([original.id]),
+      loadSources: (ids) => library.sources(ids),
+      decode: decodeImage,
+      render: renderPages,
+      toBlob: canvasBlob,
+      toThumbnail: thumbnailOrNull,
+      yieldTurn: nextFramePause,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+    return { nextDoc: bulk.nextDoc, updatedSources: bulk.updatedSources, applied: true };
+  }
+  async function buildEdited(baseDoc, settings, renderSide, options = {}) {
     if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {
       throw new Error('페이지가 삭제되어 적용할 수 없어요.');
     }
@@ -1401,9 +1505,12 @@ async function editPage(doc, page, isCurrent) {
           savedAt: Date.now(),
         });
         const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
+        const bulk = await applyFilterToOtherSources({ ...baseDoc, pages }, settings.filter, options);
         return {
-          nextDoc: { ...baseDoc, pages },
+          nextDoc: bulk.nextDoc,
           replacements,
+          extraSources: bulk.updatedSources,
+          appliedFilterToAll: bulk.applied,
           nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
         };
       } finally {
@@ -1448,9 +1555,16 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }));
-    return { nextDoc: { ...baseDoc, pages: changed }, nextPreservedCount };
+    const bulk = await applyFilterToOtherSources({ ...baseDoc, pages: changed }, settings.filter, options);
+    return {
+      nextDoc: bulk.nextDoc,
+      extraSources: bulk.updatedSources,
+      appliedFilterToAll: bulk.applied,
+      nextPreservedCount,
+    };
   }
   function noteBuilt(built) {
+    appliedFilterToAll = Boolean(built.appliedFilterToAll);
     if (built.replacements) {
       pageId = built.replacements[0]?.id;
       preservedCount = built.nextPreservedCount;
@@ -1460,11 +1574,11 @@ async function editPage(doc, page, isCurrent) {
       modeChangeSaved = false;
     }
   }
-  await openEditor({ source: original, side: page.side, isCurrent,
+  await openEditor({ source: original, side: page.side, isCurrent, canApplyFilterToAll,
     getModeChangePlan: () => modeChangePlan,
-    async save(settings, renderSide) {
-      const built = await buildEdited(editorBase, settings, renderSide);
-      editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
+    async save(settings, renderSide, options) {
+      const built = await buildEdited(editorBase, settings, renderSide, options);
+      editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings }, sources: built.extraSources });
       noteBuilt(built);
     },
     async reload() {
@@ -1472,11 +1586,11 @@ async function editPage(doc, page, isCurrent) {
       refreshModeChangePlan(editorBase);
       return editorBase;
     },
-    async saveAsNew(settings, renderSide) {
-      const built = await buildEdited(editorBase, settings, renderSide);
-      const newSourceId = id();
-      const pages = built.nextDoc.pages.map((item) => item.sourceId === original.id ? { ...item, sourceId: newSourceId } : item);
-      const next = await saveAsNewDocument({ ...built.nextDoc, pages }, { source: { ...original, id: newSourceId, settings } });
+    async saveAsNew(settings, renderSide, options) {
+      const built = await buildEdited(editorBase, settings, renderSide, options);
+      const { nextDoc, sources, remapped } = remapSourcesForNewDocument(built.nextDoc, [{ ...original, settings }, ...built.extraSources]);
+      const newSourceId = remapped.get(original.id);
+      const next = await saveAsNewDocument(nextDoc, { sources });
       editorBase = next;
       preservedAsNew = true;
       if (activeDoc?.id === doc.id) {
@@ -1484,7 +1598,7 @@ async function editPage(doc, page, isCurrent) {
         setRoute(next.id, true);
       }
       noteBuilt(built);
-      if (!built.replacements) pageId = pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
+      if (!built.replacements) pageId = nextDoc.pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
     }, onSaved() {
       render('[data-action="edit"]');
       toast(preservedAsNew
@@ -1493,9 +1607,13 @@ async function editPage(doc, page, isCurrent) {
           ? (preservedCount > 0
             ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
             : '스캔 유형을 바꿔 저장했어요.')
-          : preservedCount > 0
-            ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-            : '보정을 저장했어요.');
+          : appliedFilterToAll
+            ? (preservedCount > 0
+              ? '모든 페이지에 색상을 적용하고 보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+              : '모든 페이지에 색상을 적용하고 보정을 저장했어요.')
+            : preservedCount > 0
+              ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+              : '보정을 저장했어요.');
     },
   });
 }
@@ -1615,6 +1733,7 @@ app.addEventListener('click', async (event) => {
         finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
+      case 'bulk-filter': await openBulkFilter(doc, button); break;
       case 'toggle-selection': {
         if (!summaries.size) break;
         selectionMode = !selectionMode;

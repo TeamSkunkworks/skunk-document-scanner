@@ -1,3 +1,4 @@
+import { FILTER_OPTIONS, normalizeFilter } from './filters.js';
 import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
 
 const IMPORT_HEADER_BYTES = 256 * 1024;
@@ -312,10 +313,11 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [] }) {
+export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [], initialFilter = 'auto', onFilterChange }) {
   const mediaDevices = navigator.mediaDevices;
   const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
+  let filter = normalizeFilter(initialFilter);
   let saved = 0;
   const savedKeys = new Set(initialSavedKeys);
   let unresolvedFailures = [];
@@ -370,9 +372,16 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
           <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
+        <div class="scanner-filter-option">
+          <span class="scanner-option-label" id="scanner-filter-label">기본 색상</span>
+          <fieldset class="segmented scanner-filter-segmented" aria-labelledby="scanner-filter-label">
+            ${FILTER_OPTIONS.map((option) => `<label><input type="radio" name="filter" value="${option.value}"${option.value === filter ? ' checked' : ''}><span>${escape(option.label)}</span></label>`).join('')}
+          </fieldset>
+        </div>
         ${liveCamera ? `<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>
           <select aria-label="카메라 선택" data-camera hidden disabled><option value="" disabled>연결된 카메라 없음</option></select>` : ''}
       </div>
+      <p class="scanner-filter-note">선택한 색상이 앞으로 촬영하거나 가져오는 모든 페이지에 자동 적용됩니다.</p>
       ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
         <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진을 선택하거나 여기에 놓기</strong>
@@ -696,7 +705,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
       shootSerial = ++captureSerial;
-      noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
+      noteSaved(await append(blob, { pixels, mode, filter, corners: observation?.corners ?? null }));
       lastCapture = observation;
       lastCaptureSerial = shootSerial;
       stableFrames = 0;
@@ -706,7 +715,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (auto) auto.checked = false;
       if (blob) {
         const quota = isQuotaError(error);
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, filter, corners: observation?.corners ?? null }, quota });
         updateRetryButton();
         say(quota
           ? quotaFailureGuidance('capture')
@@ -958,7 +967,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
           try {
             const fileKey = fileKeys.get(file);
-            const count = await append(file, { mode, fileKey });
+            const count = await append(file, { mode, filter, fileKey });
             savedKeys.add(fileKey);
             resolvedIdentities.add(fileKey);
             resolvedIdentities.add(file);
@@ -1079,6 +1088,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       syncMutedVideoState();
       if (isVideoMuted()) say(mutedMessage);
       else if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
+    }
+    if (event.target.name === 'filter') {
+      filter = normalizeFilter(event.target.value);
+      onFilterChange?.(filter);
     }
     if (event.target === auto) {
       stableFrames = 0;

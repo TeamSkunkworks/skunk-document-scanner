@@ -376,6 +376,10 @@ dialog::backdrop { background: var(--backdrop); }
 .scanner-dialog { width: 670px; }
 .scanner-body { padding: 14px 17px 17px; }
 .scanner-options { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 11px; }
+.scanner-filter-option { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.scanner-option-label { color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.scanner-filter-segmented { flex-wrap: wrap; }
+.scanner-filter-note { margin: -3px 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; word-break: keep-all; overflow-wrap: break-word; }
 .segmented { display: inline-flex; gap: 3px; min-width: 0; margin: 0; padding: 3px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--segmented-bg); }
 .segmented label { position: relative; cursor: pointer; }
 .segmented input { position: absolute; opacity: 0; }
@@ -467,6 +471,8 @@ dialog::backdrop { background: var(--backdrop); }
 .edit-pair { display: flex; flex-wrap: wrap; gap: 3px; }
 .erase-controls small { color: var(--muted); font-size: 11px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }
 .field { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 700; }
+.filter-apply-all { margin-top: 2px; min-height: 30px; font-size: 12px; color: var(--ink); }
+.bulk-filter-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .field :is(input, select, textarea) { font-weight: 500; }
 .field input[type=range] { width: 100%; margin: 6px 0; accent-color: var(--green); }
 

@@ -35,7 +35,7 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, reload, saveAsNew }) {
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, reload, saveAsNew, canApplyFilterToAll = false }) {
   const modeChangePlan = () => getModeChangePlan?.() ?? null;
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
@@ -68,7 +68,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
   const initialSettings = structuredClone(settings);
   const initial = canonicalSettingsKey(initialSettings);
-  const hasChanges = () => canonicalSettingsKey(settings) !== initial;
+  let applyFilterAll = false;
+  const hasChanges = () => canonicalSettingsKey(settings) !== initial || applyFilterAll;
   const book = settings.mode === 'book';
   const originalMode = settings.mode;
   const modeChanged = () => settings.mode !== originalMode;
@@ -84,6 +85,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const autoSplitDebounceMs = 150;
   let changed = false;
   let working = false;
+  let saveAbortController = null;
   let confirmingDiscard = false;
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
@@ -116,8 +118,9 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }, autoSplitDebounceMs);
   }
 
-  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
+  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide, canApplyFilterToAll }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
+    saveAbortController?.abort();
     cancelPendingAutoSplit();
     cancelAnimationFrame(frame);
     pixels.close?.();
@@ -155,8 +158,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const keepEditingButton = dialog.querySelector('[data-keep-editing]');
   const discardChangesButton = dialog.querySelector('[data-discard-changes]');
   const saveButton = dialog.querySelector('[data-save]');
+  const cancelSaveButton = dialog.querySelector('[data-cancel-save]');
   const resetButton = dialog.querySelector('[data-reset]');
   const filterSelect = dialog.querySelector('#scan-filter');
+  const applyFilterAllInput = dialog.querySelector('[data-apply-filter-all]');
   const sideSelect = dialog.querySelector('[data-side]');
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
@@ -240,6 +245,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
 
   function syncControlsFromSettings() {
     filterSelect.value = settings.filter;
+    if (applyFilterAllInput) applyFilterAllInput.checked = applyFilterAll;
     straightenInput.checked = Boolean(settings.straighten);
     restoreModeRadio();
     syncMode();
@@ -585,6 +591,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     } else if (button === resetButton) {
       if (!hasChanges()) return;
       restoreSettingsSnapshot(structuredClone(initialSettings));
+      applyFilterAll = false;
       activeSide = initialSide;
       bookDraft = undefined;
       legacyChecked = false;
@@ -670,7 +677,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       return;
     }
     if (target.id === 'scan-filter') settings.filter = target.value;
-    else if (target.hasAttribute('data-straighten')) {
+    else if (target.hasAttribute('data-apply-filter-all')) {
+      applyFilterAll = target.checked;
+      refresh();
+      announce(applyFilterAll ? '저장 시 선택한 색상을 모든 페이지에 적용합니다.' : '선택한 색상을 이 사진에만 적용합니다.');
+      return;
+    } else if (target.hasAttribute('data-straighten')) {
       upgradeLegacyErasures();
       settings.straighten = target.checked;
     } else if (target.hasAttribute('data-side')) {
@@ -717,11 +729,21 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     confirmingDiscard = false;
     dialog.close();
   });
+  cancelSaveButton.addEventListener('click', () => {
+    if (!working || !saveAbortController || saveAbortController.signal.aborted) return;
+    cancelSaveButton.disabled = true;
+    cancelSaveButton.textContent = '중단하는 중…';
+    warning.textContent = '모든 페이지 색상 적용 중단을 요청했어요…';
+    announce(warning.textContent);
+    saveAbortController.abort();
+  });
   async function attemptSave(saveFn, existingFocus = null) {
     if (working) return;
     cancelPendingAutoSplit();
     const active = dialog.contains(document.activeElement) ? document.activeElement : null;
     const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
+    const controller = applyFilterAll ? new AbortController() : null;
+    saveAbortController = controller;
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
@@ -732,18 +754,38 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     modeApplyButton.disabled = true;
     conflict.reapplyButton.disabled = true;
     conflict.preserveButton.disabled = true;
-    warning.textContent = '보정한 이미지를 저장하고 있어요…';
+    if (applyFilterAll) {
+      cancelSaveButton.hidden = false;
+      cancelSaveButton.disabled = false;
+      cancelSaveButton.textContent = '적용 중단';
+    }
+    warning.textContent = applyFilterAll ? '모든 페이지에 색상을 적용하고 있어요…' : '보정한 이미지를 저장하고 있어요…';
     try {
-      await saveFn(settings, (side) => renderEditedPages(2048, side)[side]);
+      await saveFn(settings, (side) => renderEditedPages(2048, side)[side], {
+        applyFilterAll,
+        signal: controller?.signal,
+        onProgress({ current, total }) {
+          const text = `모든 페이지 색상 적용 중… ${current} / ${total}`;
+          warning.textContent = text;
+          announce(text);
+        },
+      });
       changed = true;
       dialog.close();
     } catch (error) {
-      if (isLibraryConflict(error) && (reload || saveAsNew)) conflict.show(error);
+      if (error?.name === 'AbortError') {
+        warning.textContent = '모든 페이지 색상 적용을 중단했어요. 문서는 바뀌지 않았어요.';
+        announce(warning.textContent);
+      } else if (isLibraryConflict(error) && (reload || saveAsNew)) conflict.show(error);
       else warning.textContent = message(error, '보정을 저장하지 못했어요.');
     } finally {
+      if (saveAbortController === controller) saveAbortController = null;
       working = false;
       controls.inert = false;
       setBusy(dialog, false);
+      cancelSaveButton.hidden = true;
+      cancelSaveButton.disabled = false;
+      cancelSaveButton.textContent = '적용 중단';
       saveButton.disabled = false;
       keepEditingButton.disabled = false;
       discardChangesButton.disabled = false;
