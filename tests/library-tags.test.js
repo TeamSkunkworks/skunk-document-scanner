@@ -463,6 +463,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await dialog.locator('[data-add-tag]').click();
   await dialog.getByRole('button', { name: '태그 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await page.locator('[data-document-tags] .doc-tag', { hasText: '영수증' }).waitFor();
   await goHome(page);
 
   await importDocument(page, '임대차계약서.png');
@@ -472,6 +473,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await dialog.locator('[data-add-tag]').click();
   await dialog.getByRole('button', { name: '태그 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await page.locator('[data-document-tags] .doc-tag', { hasText: '계약서' }).waitFor();
   await goHome(page);
 
   assert.equal(await page.locator('#doc-count').textContent(), '3개');
@@ -530,6 +532,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
     buffer: Buffer.from(backupBytes),
   });
   await restoreDialog.getByRole('button', { name: '복원하기' }).click();
+  await cleanPage.getByText('백업을 복원했어요. 4개 문서를 보관함에 추가했어요.', { exact: true }).waitFor();
   await restoreDialog.waitFor({ state: 'hidden' });
   assert.equal(await cleanPage.locator('#doc-count').textContent(), '4개');
   assert.equal(await cleanPage.locator('[data-action="toggle-tag-filter"][data-tag="세금"]').textContent(), '세금 (2)');
@@ -555,6 +558,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await secondDialog.locator('[data-add-tag]').click();
   await secondDialog.getByRole('button', { name: '태그 저장' }).click();
   await secondDialog.waitFor({ state: 'hidden' });
+  await secondTab.getByText('문서 태그를 저장했어요.').waitFor();
 
   await dialog.getByRole('button', { name: '태그 저장' }).click();
   await dialog.locator('[data-conflict-panel]').waitFor({ state: 'visible' });
