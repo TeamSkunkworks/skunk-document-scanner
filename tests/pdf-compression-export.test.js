@@ -3,9 +3,72 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function pngCrc(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const bytes = new Uint8Array(12 + data.length);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) bytes[4 + i] = type.charCodeAt(i);
+  bytes.set(data, 8);
+  view.setUint32(8 + data.length, pngCrc(bytes.subarray(4, 8 + data.length)));
+  return bytes;
+}
+
+function createSolidPngBytes(width, height) {
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rowBytes = 1 + width * 3;
+  const raw = new Uint8Array(rowBytes * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * rowBytes;
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const idx = rowStart + 1 + x * 3;
+      raw[idx] = 240;
+      raw[idx + 1] = 244;
+      raw[idx + 2] = 238;
+    }
+  }
+  const parts = [
+    Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', new Uint8Array(0)),
+  ];
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function parseDisplayedSavedPercent(text) {
+  const match = /대비 약 (\d+)% 절감 예상/.exec(text ?? '');
+  assert.ok(match, `expected savings percentage in "${text}"`);
+  return Number(match[1]);
+}
 
 async function startApp(t) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-pdf-compression-'));
@@ -176,11 +239,11 @@ test('PDF compression presets update live estimate, clear stale downloads, shrin
   await dialog.getByRole('radio', { name: /전체 페이지/ }).check();
 
   await page.evaluate(() => {
+    window.__toBlobOrig = HTMLCanvasElement.prototype.toBlob;
     window.__toBlobCalls = 0;
-    const orig = HTMLCanvasElement.prototype.toBlob;
     HTMLCanvasElement.prototype.toBlob = function (...args) {
       window.__toBlobCalls += 1;
-      return orig.apply(this, args);
+      return window.__toBlobOrig.apply(this, args);
     };
   });
 
@@ -195,15 +258,23 @@ test('PDF compression presets update live estimate, clear stale downloads, shrin
   assert.equal(await standardRadio.isChecked(), true);
   assert.equal(await dialog.locator('.export-ready').isVisible(), false, 'switching preset must clear ready download');
   const standardEstimate = await estimateSpan.textContent();
-  assert.match(standardEstimate, /절감/);
+  const displayedStandardSaved = parseDisplayedSavedPercent(standardEstimate);
 
   await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
   await saveLink.waitFor({ state: 'visible' });
   const standardPdfBytes = await triggerDownloadBytes(page, () => saveLink.click());
-  const toBlobAfterStandard = await page.evaluate(() => window.__toBlobCalls);
+  const toBlobAfterStandard = await page.evaluate(() => {
+    const calls = window.__toBlobCalls;
+    HTMLCanvasElement.prototype.toBlob = window.__toBlobOrig;
+    return calls;
+  });
   assert.ok(toBlobAfterStandard >= 2, '표준 preset must re-encode pages via canvas');
   assert.ok(standardPdfBytes.length < originalPdfBytes.length, `표준 PDF (${standardPdfBytes.length}) should be smaller than 원본 PDF (${originalPdfBytes.length})`);
-  assert.ok(standardPdfBytes.length / originalPdfBytes.length <= 0.75, `표준/원본 비율 (${(standardPdfBytes.length / originalPdfBytes.length).toFixed(3)}) should stay bounded`);
+  const actualStandardSaved = (1 - standardPdfBytes.length / originalPdfBytes.length) * 100;
+  assert.ok(
+    Math.abs(actualStandardSaved - displayedStandardSaved) <= 15,
+    `표준 실제 절감률 (${actualStandardSaved.toFixed(1)}%) should stay within 15pp of displayed estimate (${displayedStandardSaved}%)`,
+  );
 
   const standardPdf = await getDocumentProxy(new Uint8Array(standardPdfBytes));
   const standardExtracted = await extractText(standardPdf, { mergePages: false });
@@ -214,11 +285,17 @@ test('PDF compression presets update live estimate, clear stale downloads, shrin
   await dialog.locator('[data-quality-card="small"]').click();
   assert.equal(await smallRadio.isChecked(), true);
   assert.equal(await dialog.locator('.export-ready').isVisible(), false);
+  const smallEstimate = await estimateSpan.textContent();
+  const displayedSmallSaved = parseDisplayedSavedPercent(smallEstimate);
   await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
   await saveLink.waitFor({ state: 'visible' });
   const smallPdfBytes = await triggerDownloadBytes(page, () => saveLink.click());
   assert.ok(smallPdfBytes.length < standardPdfBytes.length, `작은 용량 PDF (${smallPdfBytes.length}) should be smaller than 표준 PDF (${standardPdfBytes.length})`);
-  assert.ok(smallPdfBytes.length / originalPdfBytes.length <= 0.55, `작은 용량/원본 비율 (${(smallPdfBytes.length / originalPdfBytes.length).toFixed(3)}) should stay bounded`);
+  const actualSmallSaved = (1 - smallPdfBytes.length / originalPdfBytes.length) * 100;
+  assert.ok(
+    Math.abs(actualSmallSaved - displayedSmallSaved) <= 15,
+    `작은 용량 실제 절감률 (${actualSmallSaved.toFixed(1)}%) should stay within 15pp of displayed estimate (${displayedSmallSaved}%)`,
+  );
 
   const storedSizesAfter = await readStoredPageSizes(page, 'doc-pdf-presets');
   assert.deepEqual(storedSizesAfter, initialSizes, 'IndexedDB stored page blobs must remain untouched');
@@ -280,12 +357,18 @@ test('compressed PDF exports bound actual compression ratios on text-heavy pages
     });
 
     const pngRecord = await createDocRecord('doc-png-compress', 'PNG 페이지 문서', 2000, 2600, 'image/png', undefined, (ctx, w, h) => {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 300; i += 1) {
-        ctx.fillStyle = `rgb(${(i * 43) % 210}, ${(i * 67) % 210}, ${(i * 89) % 210})`;
-        ctx.fillRect((i * 157) % (w - 160) + 40, (i * 223) % (h - 160) + 40, 120, 40);
+      const imgData = ctx.createImageData(w, h);
+      const data = imgData.data;
+      let seed = 1337;
+      for (let i = 0; i < data.length; i += 4) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        const grain = (seed >>> 24) & 31;
+        data[i] = 210 + grain;
+        data[i + 1] = 208 + grain;
+        data[i + 2] = 202 + grain;
+        data[i + 3] = 255;
       }
+      ctx.putImageData(imgData, 0, 0);
       ctx.fillStyle = '#111111';
       ctx.font = 'bold 48px sans-serif';
       ctx.fillText('PNG Scan Page', 120, 180);
@@ -315,25 +398,36 @@ test('compressed PDF exports bound actual compression ratios on text-heavy pages
   const dialog = page.getByRole('dialog', { name: '내보내기' });
   await dialog.waitFor();
 
+  const textEstimateSpan = dialog.locator('[data-summary-pdf-size] span');
   const saveLink = dialog.locator('.export-ready a[download]');
   await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
   await saveLink.waitFor({ state: 'visible' });
   const textOriginalPdf = await triggerDownloadBytes(page, () => saveLink.click());
 
   await dialog.locator('[data-quality-card="standard"]').click();
+  const displayedTextStandardSaved = parseDisplayedSavedPercent(await textEstimateSpan.textContent());
   await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
   await saveLink.waitFor({ state: 'visible' });
   const textStandardPdf = await triggerDownloadBytes(page, () => saveLink.click());
 
   await dialog.locator('[data-quality-card="small"]').click();
+  const displayedTextSmallSaved = parseDisplayedSavedPercent(await textEstimateSpan.textContent());
   await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
   await saveLink.waitFor({ state: 'visible' });
   const textSmallPdf = await triggerDownloadBytes(page, () => saveLink.click());
 
   const standardRatio = textStandardPdf.length / textOriginalPdf.length;
   const smallRatio = textSmallPdf.length / textOriginalPdf.length;
-  assert.ok(standardRatio <= 0.7, `text-heavy standard/original ratio (${standardRatio.toFixed(3)}) should stay within upper bound`);
-  assert.ok(smallRatio <= 0.5, `text-heavy small/original ratio (${smallRatio.toFixed(3)}) should stay within upper bound`);
+  const actualTextStandardSaved = (1 - standardRatio) * 100;
+  const actualTextSmallSaved = (1 - smallRatio) * 100;
+  assert.ok(
+    Math.abs(actualTextStandardSaved - displayedTextStandardSaved) <= 10,
+    `text-heavy standard actual savings (${actualTextStandardSaved.toFixed(1)}%) should stay within 10pp of displayed estimate (${displayedTextStandardSaved}%)`,
+  );
+  assert.ok(
+    Math.abs(actualTextSmallSaved - displayedTextSmallSaved) <= 10,
+    `text-heavy small actual savings (${actualTextSmallSaved.toFixed(1)}%) should stay within 10pp of displayed estimate (${displayedTextSmallSaved}%)`,
+  );
   assert.ok(textSmallPdf.length < textStandardPdf.length);
 
   await dialog.getByRole('button', { name: '닫기' }).click();
@@ -343,15 +437,131 @@ test('compressed PDF exports bound actual compression ratios on text-heavy pages
   const pngDialog = page.getByRole('dialog', { name: '내보내기' });
   await pngDialog.waitFor();
 
+  await page.evaluate(() => {
+    window.__pngToBlobOrig = HTMLCanvasElement.prototype.toBlob;
+    window.__pngToBlobCalls = 0;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      window.__pngToBlobCalls += 1;
+      return window.__pngToBlobOrig.apply(this, args);
+    };
+  });
+
+  const pngSaveLink = pngDialog.locator('.export-ready a[download]');
+  await pngDialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  await pngSaveLink.waitFor({ state: 'visible' });
+  const pngOriginalPdf = await triggerDownloadBytes(page, () => pngSaveLink.click());
+  const pngToBlobAfterOriginal = await page.evaluate(() => window.__pngToBlobCalls);
+  assert.equal(pngToBlobAfterOriginal, 0, '원본 PNG export should not invoke canvas re-encoding');
+
   await pngDialog.locator('[data-quality-card="standard"]').click();
   await pngDialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
-  const pngSaveLink = pngDialog.locator('.export-ready a[download]');
   await pngSaveLink.waitFor({ state: 'visible' });
   const pngStandardPdf = await triggerDownloadBytes(page, () => pngSaveLink.click());
+  const pngToBlobAfterStandard = await page.evaluate(() => {
+    const calls = window.__pngToBlobCalls;
+    HTMLCanvasElement.prototype.toBlob = window.__pngToBlobOrig;
+    return calls;
+  });
   assert.equal(Buffer.from(pngStandardPdf.subarray(0, 5)).toString('utf8'), '%PDF-');
+  assert.ok(pngToBlobAfterStandard >= 1, 'PNG 표준 export must re-encode via canvas instead of falling back');
+  assert.ok(
+    pngStandardPdf.length < pngOriginalPdf.length,
+    `PNG 표준 PDF (${pngStandardPdf.length}) should be smaller than PNG 원본 PDF (${pngOriginalPdf.length})`,
+  );
 
   const storedPngSizes = await readStoredPageSizes(page, 'doc-png-compress');
   assert.deepEqual(storedPngSizes, [seeded.pngSize]);
+});
+
+test('compressed PDF export decodes oversized pages via resize-only path in Chromium without falling back', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(15_000);
+  await page.addInitScript(() => {
+    delete Navigator.prototype.serviceWorker;
+  });
+  await page.goto(origin);
+  await page.locator('.hero').waitFor();
+
+  const oversizedPngBytes = createSolidPngBytes(17000, 120);
+  await page.evaluate(async ({ bytes }) => {
+    const blob = new Blob([new Uint8Array(bytes)], { type: 'image/png' });
+    const now = Date.now();
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('skunk-scan', 3);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['summaries', 'documents'], 'readwrite');
+      tx.objectStore('summaries').put({
+        id: 'doc-oversized-compress',
+        title: '거대 해상도 압축 문서',
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+        pageCount: 1,
+        ocrCount: 0,
+        searchText: '',
+      });
+      tx.objectStore('documents').put({
+        id: 'doc-oversized-compress',
+        title: '거대 해상도 압축 문서',
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+        pages: [{ id: 'doc-oversized-compress-p1', width: 17000, height: 120, image: blob, ocr: null }],
+      });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, { bytes: Array.from(oversizedPngBytes) });
+
+  await page.reload();
+  await page.getByRole('button', { name: /거대 해상도 압축 문서/ }).click();
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '내보내기' });
+  await dialog.waitFor();
+
+  await page.evaluate(() => {
+    window.__oversizedCreateBitmapOrig = window.createImageBitmap;
+    window.__oversizedCreateBitmapCalls = [];
+    window.createImageBitmap = function (source, options) {
+      window.__oversizedCreateBitmapCalls.push(options ?? null);
+      return window.__oversizedCreateBitmapOrig.apply(this, arguments);
+    };
+    window.__oversizedToBlobOrig = HTMLCanvasElement.prototype.toBlob;
+    window.__oversizedToBlobCalls = 0;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      window.__oversizedToBlobCalls += 1;
+      return window.__oversizedToBlobOrig.apply(this, args);
+    };
+  });
+
+  await dialog.locator('[data-quality-card="standard"]').click();
+  await dialog.getByRole('button', { name: /PDF 문서 · A4 맞춤/ }).click();
+  const saveLink = dialog.locator('.export-ready a[download]');
+  await saveLink.waitFor({ state: 'visible' });
+  const oversizedStandardPdf = await triggerDownloadBytes(page, () => saveLink.click());
+  const telemetry = await page.evaluate(() => {
+    const result = {
+      createBitmapCalls: window.__oversizedCreateBitmapCalls,
+      toBlobCalls: window.__oversizedToBlobCalls,
+    };
+    window.createImageBitmap = window.__oversizedCreateBitmapOrig;
+    HTMLCanvasElement.prototype.toBlob = window.__oversizedToBlobOrig;
+    return result;
+  });
+
+  assert.equal(Buffer.from(oversizedStandardPdf.subarray(0, 5)).toString('utf8'), '%PDF-');
+  assert.ok(
+    telemetry.createBitmapCalls.some((opts) => opts?.resizeWidth === 4096 && opts?.resizeHeight === 29),
+    `expected resize-only createImageBitmap call (4096x29), got ${JSON.stringify(telemetry.createBitmapCalls)}`,
+  );
+  assert.ok(telemetry.toBlobCalls >= 1, 'oversized 표준 export must re-encode via canvas without falling back');
+  const storedOversizedSizes = await readStoredPageSizes(page, 'doc-oversized-compress');
+  assert.deepEqual(storedOversizedSizes, [oversizedPngBytes.length]);
 });
 
 test('canceling an in-progress compressed PDF export aborts cleanly and restores dialog focus', { timeout: 60_000 }, async (t) => {
