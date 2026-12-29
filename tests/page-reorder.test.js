@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computePageDropTarget } from '../src/main/page-reorder.js';
+import { computeAutoScrollDelta, computePageDropTarget } from '../src/main/page-reorder.js';
 
 const verticalRects = [
   { left: 0, top: 0, width: 180, height: 60 },
@@ -57,4 +57,26 @@ test('computePageDropTarget calculates horizontal mobile slots and handles inval
   assert.equal(computePageDropTarget([verticalRects[0]], 0, 10, false), null);
   assert.equal(computePageDropTarget(verticalRects, -1, 10, false), null);
   assert.equal(computePageDropTarget(verticalRects, 0, Number.NaN, false), null);
+});
+
+test('computeAutoScrollDelta scrolls near vertical and horizontal container edges', () => {
+  const verticalBox = { left: 0, top: 100, width: 200, height: 400 };
+  assert.equal(computeAutoScrollDelta(verticalBox, 300, false, 40, 12), 0);
+  assert.equal(computeAutoScrollDelta(verticalBox, 140, false, 40, 12), 0);
+  assert.equal(computeAutoScrollDelta(verticalBox, 460, false, 40, 12), 0);
+  assert.equal(computeAutoScrollDelta(verticalBox, 100, false, 40, 12), -12);
+  assert.equal(computeAutoScrollDelta(verticalBox, 80, false, 40, 12), -12);
+  assert.equal(computeAutoScrollDelta(verticalBox, 120, false, 40, 12), -6);
+  assert.equal(computeAutoScrollDelta(verticalBox, 500, false, 40, 12), 12);
+  assert.equal(computeAutoScrollDelta(verticalBox, 520, false, 40, 12), 12);
+  assert.equal(computeAutoScrollDelta(verticalBox, 480, false, 40, 12), 6);
+
+  const horizontalBox = { left: 20, top: 0, width: 300, height: 80 };
+  assert.equal(computeAutoScrollDelta(horizontalBox, 170, true, 40, 12), 0);
+  assert.equal(computeAutoScrollDelta(horizontalBox, 20, true, 40, 12), -12);
+  assert.equal(computeAutoScrollDelta(horizontalBox, 320, true, 40, 12), 12);
+
+  assert.equal(computeAutoScrollDelta(null, 100, false), 0);
+  assert.equal(computeAutoScrollDelta(verticalBox, Number.NaN, false), 0);
+  assert.equal(computeAutoScrollDelta({ left: 0, top: 0, width: 0, height: 0 }, 0, false), 0);
 });
