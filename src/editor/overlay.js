@@ -71,7 +71,20 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-export function computeMagnifierPosition({ stageRect, handlePoint, size, margin = 10, clearance = 56 }) {
+export const MAGNIFIER_DEFAULT_SIZE = 104;
+const MAGNIFIER_STAGE_MARGIN = 10;
+const MAGNIFIER_HANDLE_CLEARANCE = 56;
+const MAGNIFIER_DEFAULT_ZOOM = 3;
+const MAGNIFIER_DEFAULT_BG = '#e7ede6';
+const MAGNIFIER_MIN_SAMPLE_SPAN = 16;
+
+export function computeMagnifierPosition({
+  stageRect,
+  handlePoint,
+  size,
+  margin = MAGNIFIER_STAGE_MARGIN,
+  clearance = MAGNIFIER_HANDLE_CLEARANCE,
+}) {
   const maxLeft = Math.max(margin, stageRect.width - size - margin);
   const maxTop = Math.max(margin, stageRect.height - size - margin);
   const localX = handlePoint.x - stageRect.left;
@@ -94,27 +107,40 @@ export function computeMagnifierPosition({ stageRect, handlePoint, size, margin 
   };
 }
 
-export function drawMagnifier({ canvas, source, point, corners, cornerIndex, sheetRect, background = '#e7ede6', zoom = 3 }) {
+export function drawMagnifier({
+  canvas,
+  source,
+  point,
+  corners,
+  cornerIndex,
+  sheetRect,
+  background = MAGNIFIER_DEFAULT_BG,
+  zoom = MAGNIFIER_DEFAULT_ZOOM,
+}) {
   const sourceWidth = source?.naturalWidth || source?.width || 0;
   const sourceHeight = source?.naturalHeight || source?.height || 0;
   if (!(sourceWidth > 0 && sourceHeight > 0)) return false;
   const ctx = canvas?.getContext?.('2d');
   if (!ctx) return false;
-  const cssSize = Math.max(1, Math.round(canvas.clientWidth || canvas.width || 104));
+  const cssSize = Math.max(1, Math.round(canvas.clientWidth || canvas.width || MAGNIFIER_DEFAULT_SIZE));
   const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
   const pixelSize = Math.max(1, Math.round(cssSize * dpr));
   if (canvas.width !== pixelSize || canvas.height !== pixelSize) {
     canvas.width = pixelSize;
     canvas.height = pixelSize;
   }
+  const mid = pixelSize / 2;
   ctx.save();
+  ctx.beginPath();
+  ctx.arc(mid, mid, mid, 0, Math.PI * 2);
+  ctx.clip();
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, pixelSize, pixelSize);
 
   const scaleX = sheetRect?.width > 0 ? sourceWidth / sheetRect.width : sourceWidth / 320;
   const scaleY = sheetRect?.height > 0 ? sourceHeight / sheetRect.height : sourceHeight / 320;
   const baseScale = Math.max(scaleX, scaleY);
-  const sampleSpan = clamp((cssSize / Math.max(1, zoom)) * baseScale, 16, Math.max(sourceWidth, sourceHeight));
+  const sampleSpan = clamp((cssSize / Math.max(1, zoom)) * baseScale, MAGNIFIER_MIN_SAMPLE_SPAN, Math.max(sourceWidth, sourceHeight));
   const cx = fraction(point.x) * sourceWidth;
   const cy = fraction(point.y) * sourceHeight;
   const sx0 = cx - sampleSpan / 2;
@@ -135,7 +161,6 @@ export function drawMagnifier({ canvas, source, point, corners, cornerIndex, she
     ctx.drawImage(source, clampedX, clampedY, clampedW, clampedH, dx, dy, dw, dh);
   }
 
-  const mid = pixelSize / 2;
   if (Array.isArray(corners) && corners.length === 4 && cornerIndex >= 0 && cornerIndex < 4) {
     const prev = corners[(cornerIndex + 3) % 4];
     const next = corners[(cornerIndex + 1) % 4];
@@ -197,7 +222,7 @@ export function bindHandleEvents({
     if (activeDrag?.pointerId !== event.pointerId) return;
     const drag = activeDrag;
     activeDrag = null;
-    onDragEnd(drag.index, { moved: drag.moved, cancelled: event.type === 'pointercancel' });
+    onDragEnd(drag.index, { moved: drag.moved });
   }
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
@@ -235,13 +260,13 @@ export function bindHandleEvents({
         drag.handle.releasePointerCapture(drag.pointerId);
       }
       if (drag.moved) restorePoint(drag.index, drag.snapshot);
-      onDragEnd(drag.index, { moved: false, cancelled: true });
+      onDragEnd(drag.index, { moved: false });
     },
     clearActiveDrag() {
       if (!activeDrag) return;
       const drag = activeDrag;
       activeDrag = null;
-      onDragEnd(drag.index, { moved: false, cancelled: true });
+      onDragEnd(drag.index, { moved: false });
     },
   };
 }

@@ -102,20 +102,38 @@ test('computeMagnifierPosition offsets away from handle and clamps inside stage'
   });
   assert.equal(outOfBounds.left, 10);
   assert.ok(outOfBounds.top >= 10 && outOfBounds.top + size <= stageRect.height - 10);
+
+  const customOffset = computeMagnifierPosition({
+    stageRect,
+    handlePoint: { x: 190, y: 340 },
+    size,
+    margin: 16,
+    clearance: 72,
+  });
+  assert.equal(customOffset.top, Math.round(240 - 72 - size));
+  assert.ok(customOffset.left >= 16 && customOffset.left + size <= stageRect.width - 16);
 });
 
-test('drawMagnifier clamps source crop bounds at image borders without error', () => {
+function createMockCanvas() {
+  const ops = [];
   const drawCalls = [];
+  let strokeCalls = 0;
   const ctx = {
-    save() {},
-    restore() {},
-    fillRect() {},
+    save() { ops.push('save'); },
+    restore() { ops.push('restore'); },
+    arc(x, y, radius) { ops.push({ op: 'arc', x, y, radius }); },
+    clip() { ops.push('clip'); },
+    fillRect() { ops.push('fillRect'); },
     beginPath() {},
     moveTo() {},
     lineTo() {},
-    stroke() {},
+    stroke() {
+      strokeCalls += 1;
+      ops.push('stroke');
+    },
     drawImage(_source, sx, sy, sw, sh, dx, dy, dw, dh) {
       drawCalls.push({ sx, sy, sw, sh, dx, dy, dw, dh });
+      ops.push('drawImage');
     },
   };
   const canvas = {
@@ -124,6 +142,11 @@ test('drawMagnifier clamps source crop bounds at image borders without error', (
     clientWidth: 104,
     getContext: () => ctx,
   };
+  return { canvas, ops, drawCalls, getStrokeCalls: () => strokeCalls };
+}
+
+test('drawMagnifier clamps source crop bounds at image borders and clips to circle without error', () => {
+  const { canvas, ops, drawCalls } = createMockCanvas();
   const source = { width: 800, height: 600 };
   const corners = [
     { x: 0, y: 0 },
@@ -150,6 +173,59 @@ test('drawMagnifier clamps source crop bounds at image borders without error', (
     assert.ok(call.sx + call.sw <= source.width);
     assert.ok(call.sy + call.sh <= source.height);
   }
+  assert.ok(ops.indexOf('clip') > ops.indexOf('save'));
+  assert.ok(ops.indexOf('clip') < ops.indexOf('drawImage'));
+  const arcOp = ops.find((entry) => entry && entry.op === 'arc');
+  assert.ok(arcOp);
+  assert.equal(arcOp.x, arcOp.radius);
+  assert.equal(arcOp.y, arcOp.radius);
+});
+
+test('drawMagnifier returns false on invalid source or missing context and omits guides when corners are invalid', () => {
+  const validCanvas = createMockCanvas().canvas;
+  assert.equal(drawMagnifier({
+    canvas: validCanvas,
+    source: { width: 0, height: 0 },
+    point: { x: 0.5, y: 0.5 },
+  }), false);
+  assert.equal(drawMagnifier({
+    canvas: { width: 104, height: 104, getContext: () => null },
+    source: { width: 800, height: 600 },
+    point: { x: 0.5, y: 0.5 },
+  }), false);
+
+  const outOfRange = createMockCanvas();
+  assert.equal(drawMagnifier({
+    canvas: outOfRange.canvas,
+    source: { width: 800, height: 600 },
+    point: { x: 0.5, y: 0.5 },
+    corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+    cornerIndex: 4,
+    sheetRect: { width: 320, height: 240 },
+  }), true);
+  assert.equal(outOfRange.getStrokeCalls(), 2);
+
+  const shortCorners = createMockCanvas();
+  assert.equal(drawMagnifier({
+    canvas: shortCorners.canvas,
+    source: { width: 800, height: 600 },
+    point: { x: 0.5, y: 0.5 },
+    corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+    cornerIndex: 0,
+    sheetRect: { width: 320, height: 240 },
+  }), true);
+  assert.equal(shortCorners.getStrokeCalls(), 2);
+
+  const validCorners = createMockCanvas();
+  assert.equal(drawMagnifier({
+    canvas: validCorners.canvas,
+    source: { width: 800, height: 600 },
+    point: { x: 0.5, y: 0.5 },
+    corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+    cornerIndex: 1,
+    sheetRect: { width: 320, height: 240 },
+  }), true);
+  assert.equal(validCorners.getStrokeCalls(), 4);
 });
 
 test('crop corner magnifier shows during touch drag, clamps inside stage, hides on release or pinch, and stays hidden on keyboard or nudge moves', async (t) => {
@@ -192,11 +268,20 @@ test('crop corner magnifier shows during touch drag, clamps inside stage, hides 
 
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [p1Moved] });
   const magBox = await magnifier.boundingBox();
+  const activeHandle0Box = await handle0.boundingBox();
   assert.ok(magBox);
+  assert.ok(activeHandle0Box);
   assert.ok(magBox.x >= stageBox.x - 1);
   assert.ok(magBox.y >= stageBox.y - 1);
   assert.ok(magBox.x + magBox.width <= stageBox.x + stageBox.width + 1);
   assert.ok(magBox.y + magBox.height <= stageBox.y + stageBox.height + 1);
+  const overlapsHandle0 = !(
+    magBox.x + magBox.width <= activeHandle0Box.x ||
+    magBox.x >= activeHandle0Box.x + activeHandle0Box.width ||
+    magBox.y + magBox.height <= activeHandle0Box.y ||
+    magBox.y >= activeHandle0Box.y + activeHandle0Box.height
+  );
+  assert.equal(overlapsHandle0, false);
 
   const hasNonUniformPixels = await magnifier.locator('canvas').evaluate((canvas) => {
     const ctx = canvas.getContext('2d');
@@ -249,6 +334,13 @@ test('crop corner magnifier shows during touch drag, clamps inside stage, hides 
   const zoomedMagBox = await magnifier.boundingBox();
   assert.ok(zoomedMagBox);
   assert.ok(Math.abs(zoomedMagBox.width - magBox.width) <= 2);
+  const overlapsZoomedHandle2 = !(
+    zoomedMagBox.x + zoomedMagBox.width <= zoomedHandle2Box.x ||
+    zoomedMagBox.x >= zoomedHandle2Box.x + zoomedHandle2Box.width ||
+    zoomedMagBox.y + zoomedMagBox.height <= zoomedHandle2Box.y ||
+    zoomedMagBox.y >= zoomedHandle2Box.y + zoomedHandle2Box.height
+  );
+  assert.equal(overlapsZoomedHandle2, false);
 
   await dialog.locator('[data-tab="result"]').click();
   assert.equal(await magnifier.isVisible(), false);

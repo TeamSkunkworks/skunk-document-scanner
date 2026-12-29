@@ -1,7 +1,7 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
-import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
+import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
 import { defaultPanStep } from './zoom.js';
@@ -513,7 +513,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     if (next === 'result') result.scrollIntoView({ block: 'start', inline: 'nearest' });
   }
 
+  let magnifierDragState = null;
+
   function hideMagnifier() {
+    magnifierDragState = null;
     if (magnifier) magnifier.hidden = true;
   }
 
@@ -523,14 +526,25 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       return;
     }
     const point = settings.corners[index];
-    const stageRect = crop.getBoundingClientRect();
-    const sheetRect = sourceSheet.getBoundingClientRect();
-    if (!point || !(stageRect.width > 0 && stageRect.height > 0) || !(sheetRect.width > 0 && sheetRect.height > 0)) {
+    if (!point) {
       hideMagnifier();
       return;
     }
-    magnifier.hidden = false;
-    const size = magnifier.offsetWidth || 104;
+    if (!magnifierDragState) {
+      const stageRect = crop.getBoundingClientRect();
+      const sheetRect = sourceSheet.getBoundingClientRect();
+      if (!(stageRect.width > 0 && stageRect.height > 0) || !(sheetRect.width > 0 && sheetRect.height > 0)) {
+        hideMagnifier();
+        return;
+      }
+      magnifier.hidden = false;
+      const size = magnifier.offsetWidth || MAGNIFIER_DEFAULT_SIZE;
+      const background = getComputedStyle(crop).getPropertyValue('--stage-bg').trim() || undefined;
+      magnifierDragState = { stageRect, sheetRect, size, background };
+    } else {
+      magnifier.hidden = false;
+    }
+    const { stageRect, sheetRect, size, background } = magnifierDragState;
     const handlePoint = {
       x: sheetRect.left + point.x * sheetRect.width,
       y: sheetRect.top + point.y * sheetRect.height,
@@ -538,7 +552,6 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     const { left, top } = computeMagnifierPosition({ stageRect, handlePoint, size });
     magnifier.style.left = `${left}px`;
     magnifier.style.top = `${top}px`;
-    const background = getComputedStyle(crop).backgroundColor || '#e7ede6';
     const drawn = drawMagnifier({
       canvas: magnifierCanvas,
       source: pixels,
