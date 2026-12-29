@@ -457,3 +457,38 @@ test('splitDocument clones shared sources with fallback, supports deleteEmptySou
   );
   assert.equal(stores.get('documents').has('split-conflict-2'), false);
 });
+
+test('splitDocument deletes emptied source document and incremental records by default while preserving transferred sources', async (t) => {
+  const { stores } = installMock(t);
+  const library = await openLibrary();
+
+  const appended = await library.appendPages(
+    { id: 'full-split-src', title: '전체 분리 원본', createdAt: 100, updatedAt: 100 },
+    [makePage('p1', 'src-full-1'), makePage('p2', 'src-full-2')],
+    { source: makeSource('src-full-1') },
+  );
+  stores.get('sources').set('src-full-2', makeSource('src-full-2', 'document', 7));
+  const loaded = await library.get(appended.doc.id);
+  assert.ok(incrementalKeysFor(stores, 'full-split-src').length > 0);
+
+  const result = await library.splitDocument(loaded, ['p1', 'p2'], {
+    title: '전체 분리 새 문서',
+    id: 'full-split-created',
+    updatedAt: 300,
+    makeId: seqIds('full-sp'),
+  });
+
+  assert.equal(result.sourceDeleted, true);
+  assert.equal(result.sourceDoc, null);
+  assert.equal(result.sourceSummary, null);
+  assert.equal(stores.get('documents').has('full-split-src'), false);
+  assert.equal(stores.get('summaries').has('full-split-src'), false);
+  assert.deepEqual(incrementalKeysFor(stores, 'full-split-src'), []);
+  assert.equal(await library.get('full-split-src'), undefined);
+  assert.deepEqual(result.createdDoc.pages.map((p) => p.sourceId), ['src-full-1', 'src-full-2']);
+  assert.equal(stores.get('sources').has('src-full-1'), true);
+  assert.equal(stores.get('sources').has('src-full-2'), true);
+  const storedCreated = await library.get('full-split-created');
+  assert.equal(storedCreated.pages.length, 2);
+  assert.equal(storedCreated.title, '전체 분리 새 문서');
+});

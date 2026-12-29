@@ -538,6 +538,7 @@ function clonePagesSources(pages, sourceIdsToClone, loadedSources, makeId) {
 function writeManyInDb(db, ensureOpen, stores, checks, enqueue) {
   return new Promise((resolve, reject) => {
     ensureOpen();
+    if (!checks.length) throw new RangeError('checks must not be empty');
     const tx = db.transaction(stores, 'readwrite');
     let failure;
     let failed = false;

@@ -323,7 +323,7 @@ export function runMovePagesWorkflow(ctx, sourceDoc, selectedPageIds) {
   }
   const pageNumbers = selectedPages.map((item) => sourceDoc.pages.indexOf(item) + 1);
   const moveIds = selectedPages.map((item) => item.id);
-  const targetRevisions = new Map(targets.map((summary) => [summary.id, summary.revision ?? 0]));
+  const targetRevisionsAtDialogOpen = new Map(targets.map((summary) => [summary.id, summary.revision ?? 0]));
   openMovePagesDialog({
     sourceDoc,
     pageNumbers,
@@ -333,9 +333,17 @@ export function runMovePagesWorkflow(ctx, sourceDoc, selectedPageIds) {
       if (!targetDoc) {
         throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: targetId, code: 'deleted' });
       }
-      const expectedTarget = { ...targetDoc, revision: targetRevisions.get(targetId) ?? targetDoc.revision };
+      const targetWithDialogOpenRevision = {
+        ...targetDoc,
+        revision: targetRevisionsAtDialogOpen.get(targetId) ?? targetDoc.revision,
+      };
       try {
-        return await ctx.library.movePagesBetweenDocuments(sourceDoc, expectedTarget, moveIds, { makeId: ctx.makeId });
+        return await ctx.library.movePagesBetweenDocuments(
+          sourceDoc,
+          targetWithDialogOpenRevision,
+          moveIds,
+          { makeId: ctx.makeId },
+        );
       } catch (error) {
         ctx.recordStorageWriteFailure('move-pages', error);
         throw error;
