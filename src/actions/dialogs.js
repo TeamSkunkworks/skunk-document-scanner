@@ -1,4 +1,4 @@
-import { MAX_DOCUMENT_TAGS, MAX_TAG_LENGTH, isLibraryConflict, normalizeTag, normalizeTags, normalized } from '../store.js';
+import { MAX_DOCUMENT_TAGS, MAX_TAG_LENGTH, isLibraryConflict, mergeTagChanges, normalizeTag, normalizeTags, normalized } from '../store.js';
 import { conflictPanelMarkup, createConflictController, dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy, setFieldError } from '../ui.js';
 
 const SHAREABLE_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/plain']);
@@ -154,8 +154,16 @@ function sameTagList(first, second) {
 export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, saveAsNew } = {}) {
   let savedPath = null;
   let baseTags = normalizeTags(doc.tags);
-  let draftTags = [...baseTags];
-  const allSuggestions = normalizeTags(existingTags);
+  let draftTags = [];
+  let draftTagsByKey = new Map();
+  const allSuggestions = normalizeTags(existingTags).map((tag) => ({ tag, key: normalized(tag) }));
+
+  function setDraftTags(nextTags) {
+    draftTags = normalizeTags(nextTags);
+    draftTagsByKey = new Map(draftTags.map((tag) => [normalized(tag), tag]));
+  }
+
+  setDraftTags(baseTags);
   const dialog = openDialog('action-dialog tag-dialog', `
     ${dialogHeader('문서 태그 편집', `문서당 최대 ${MAX_DOCUMENT_TAGS}개, 태그당 ${MAX_TAG_LENGTH}자까지 입력할 수 있어요.`)}
     <form class="action-body tag-editor-form" novalidate>
@@ -194,9 +202,8 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
   const status = dialog.querySelector('.inline-message');
   const conflict = createConflictController(dialog, { reload, saveAsNew });
 
-  function hasTag(candidate) {
-    const key = normalized(candidate);
-    return draftTags.some((item) => normalized(item) === key);
+  function findDraftTag(candidate) {
+    return draftTagsByKey.get(normalized(candidate));
   }
 
   function renderDrafts() {
@@ -206,18 +213,14 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
     } else {
       draftList.innerHTML = draftTags.map((tag) => `<span class="tag-draft-chip"><span>${escape(tag)}</span><button type="button" class="tag-remove-button" data-remove-tag="${escape(tag)}" aria-label="${escape(tag)} 태그 제거">${icon('x')}</button></span>`).join('');
     }
-    const availableSuggestions = allSuggestions.filter((tag) => !hasTag(tag));
+    const availableSuggestions = allSuggestions.filter((item) => !draftTagsByKey.has(item.key));
     suggestionsSection.hidden = availableSuggestions.length === 0;
-    suggestionsList.innerHTML = availableSuggestions.map((tag) => `<button type="button" class="tag-suggestion-chip" data-suggest-tag="${escape(tag)}">${icon('plus')}<span>${escape(tag)}</span></button>`).join('');
+    suggestionsList.innerHTML = availableSuggestions.map((item) => `<button type="button" class="tag-suggestion-chip" data-suggest-tag="${escape(item.tag)}">${icon('plus')}<span>${escape(item.tag)}</span></button>`).join('');
   }
 
-  function tryAddTag(rawValue, { allowEmpty = false } = {}) {
+  function tryAddTag(rawValue) {
     const trimmed = String(rawValue ?? '').trim();
     if (!trimmed) {
-      if (allowEmpty) {
-        setFieldError(tagInput, tagError, '');
-        return true;
-      }
       setFieldError(tagInput, tagError, '태그를 입력해 주세요.');
       tagInput.focus();
       return false;
@@ -233,8 +236,12 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
       tagInput.focus();
       return false;
     }
-    if (hasTag(tag)) {
-      setFieldError(tagInput, tagError, '이미 추가된 태그예요.');
+    const existing = findDraftTag(tag);
+    if (existing) {
+      const duplicateMessage = existing === tag
+        ? '이미 추가된 태그예요.'
+        : `‘${existing}’ 태그가 이미 추가되어 있어요.`;
+      setFieldError(tagInput, tagError, duplicateMessage);
       tagInput.focus();
       return false;
     }
@@ -243,7 +250,7 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
       tagInput.focus();
       return false;
     }
-    draftTags = [...draftTags, tag];
+    setDraftTags([...draftTags, tag]);
     setFieldError(tagInput, tagError, '');
     renderDrafts();
     return true;
@@ -261,7 +268,7 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
   });
 
   tagInput.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter') return;
+    if (event.isComposing || event.keyCode === 229 || event.key !== 'Enter') return;
     event.preventDefault();
     if (!tagInput.value.trim()) return;
     if (tryAddTag(tagInput.value)) tagInput.value = '';
@@ -278,7 +285,7 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
     const removeButton = event.target.closest('[data-remove-tag]');
     if (removeButton && !removeButton.disabled) {
       const targetTag = removeButton.dataset.removeTag;
-      draftTags = draftTags.filter((item) => item !== targetTag);
+      setDraftTags(draftTags.filter((item) => item !== targetTag));
       setFieldError(tagInput, tagError, '');
       renderDrafts();
       tagInput.focus();
@@ -302,9 +309,14 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
     setBusy(dialog, true);
     setControlsDisabled(true);
     let failed = false;
+    let merged = null;
     try {
       const latest = await reload();
-      baseTags = normalizeTags(latest?.tags);
+      const latestTags = normalizeTags(latest?.tags);
+      merged = mergeTagChanges(baseTags, draftTags, latestTags);
+      baseTags = latestTags;
+      setDraftTags(merged.tags);
+      renderDrafts();
     } catch (error) {
       failed = true;
       if (isLibraryConflict(error)) conflict.show(error);
@@ -316,6 +328,11 @@ export function openTagEditor(doc, { existingTags = [], save, onSaved, reload, s
       if (failed) finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : tagInput);
     }
     conflict.clear();
+    if (merged?.truncated) {
+      status.textContent = `최신 태그와 합치면 최대 ${MAX_DOCUMENT_TAGS}개를 넘어 일부 태그를 적용하지 못했어요. 확인 후 다시 저장해 주세요.`;
+      finishFocus?.(tagInput);
+      return;
+    }
     finishFocus?.(tagInput);
     form.requestSubmit();
   });

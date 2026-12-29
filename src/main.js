@@ -400,9 +400,8 @@ function matchesSelectedTags(doc) {
   return true;
 }
 
-function refreshResults() {
+function refreshResults(tagStats = collectTagStats()) {
   cancelSearchDebounce(true);
-  const tagStats = collectTagStats();
   pruneSelectedTags(tagStats);
   syncTagBar(tagStats);
   const needle = normalize(query.trim());
@@ -725,7 +724,7 @@ function render(focusTarget) {
       { tagStats, selectedTags, totalCount: summaries.size },
     ), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
-    refreshResults();
+    refreshResults(tagStats);
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
@@ -1692,6 +1691,7 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'clear-filters': {
+        const hadQuery = query.trim().length > 0;
         cancelSearchDebounce();
         selectedTags.clear();
         query = '';
@@ -1699,7 +1699,9 @@ app.addEventListener('click', async (event) => {
         const input = app.querySelector('#document-search');
         if (input) input.value = '';
         refreshResults();
-        const focusTarget = app.querySelector('[data-action="clear-tag-filters"]') ?? input;
+        const tagBar = app.querySelector('[data-tag-bar]');
+        const allTagsButton = tagBar && !tagBar.hidden ? tagBar.querySelector('[data-action="clear-tag-filters"]') : null;
+        const focusTarget = hadQuery ? (input ?? allTagsButton) : (allTagsButton ?? input);
         focusTarget?.focus();
         break;
       }

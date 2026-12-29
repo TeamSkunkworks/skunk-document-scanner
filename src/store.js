@@ -71,7 +71,7 @@ export function normalizeTag(value) {
 }
 
 export function normalizeTags(values) {
-  if (!values || typeof values[Symbol.iterator] !== 'function' || typeof values === 'string') return [];
+  if (!Array.isArray(values)) return [];
   const tags = [];
   const seen = new Set();
   for (const value of values) {
@@ -84,6 +84,24 @@ export function normalizeTags(values) {
     if (tags.length >= MAX_DOCUMENT_TAGS) break;
   }
   return tags;
+}
+
+export function mergeTagChanges(baseTags, draftTags, latestTags) {
+  const base = normalizeTags(baseTags);
+  const draft = normalizeTags(draftTags);
+  const latest = normalizeTags(latestTags);
+  const baseKeys = new Set(base.map(normalized));
+  const draftKeys = new Set(draft.map(normalized));
+  const removedKeys = new Set([...baseKeys].filter((key) => !draftKeys.has(key)));
+  const addedTags = draft.filter((tag) => !baseKeys.has(normalized(tag)));
+  const keptLatest = latest.filter((tag) => !removedKeys.has(normalized(tag)));
+  const keptKeys = new Set(keptLatest.map(normalized));
+  const uniqueAdded = addedTags.filter((tag) => !keptKeys.has(normalized(tag)));
+  const combined = [...keptLatest, ...uniqueAdded];
+  return {
+    tags: normalizeTags(combined),
+    truncated: combined.length > MAX_DOCUMENT_TAGS,
+  };
 }
 
 function foldOcrWhitespace(text) {

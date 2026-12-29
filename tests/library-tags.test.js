@@ -7,7 +7,7 @@ import { unzipSync, zipSync } from 'fflate';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 import { BACKUP_VERSION, createBackupBlob, parseBackupBlob } from '../src/backup.js';
-import { MAX_DOCUMENT_TAGS, MAX_TAG_LENGTH, normalizeTag, normalizeTags } from '../src/store.js';
+import { MAX_DOCUMENT_TAGS, MAX_TAG_LENGTH, mergeTagChanges, normalizeTag, normalizeTags } from '../src/store.js';
 import { documentView, libraryResults, libraryTagBarMarkup, libraryView } from '../src/views.js';
 
 const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
@@ -64,11 +64,30 @@ test('normalizeTag and normalizeTags trim, deduplicate case-insensitively, and e
   assert.equal(limited[19], '태그-20');
 
   assert.deepEqual(
-    normalizeTags(['  의료  ', 'Tax', 'tax', 'TAX', '', '  ', '영수증']),
+    normalizeTags(['  의료  ', 'Tax', 'tax', 'TAX', 'ＴＡＸ', '', '  ', '영수증']),
     ['의료', 'Tax', '영수증'],
   );
   assert.deepEqual(normalizeTags(null), []);
   assert.deepEqual(normalizeTags('not-an-array'), []);
+  assert.deepEqual(normalizeTags(new Map([['의료', 1]])), []);
+  assert.deepEqual(normalizeTags(new Set(['의료'])), []);
+
+  assert.deepEqual(
+    mergeTagChanges(['의료', '세금'], ['의료', '세금', '충돌테스트'], ['의료', '세금', '다른탭태그']),
+    { tags: ['의료', '세금', '다른탭태그', '충돌테스트'], truncated: false },
+  );
+  assert.deepEqual(
+    mergeTagChanges(['의료', '세금'], ['의료', '충돌테스트'], ['의료', '세금', '다른탭태그']),
+    { tags: ['의료', '다른탭태그', '충돌테스트'], truncated: false },
+  );
+  assert.deepEqual(
+    mergeTagChanges(['의료'], ['의료', 'tax'], ['의료', 'Tax']),
+    { tags: ['의료', 'Tax'], truncated: false },
+  );
+  const nineteenTags = Array.from({ length: 19 }, (_, index) => `기존-${index + 1}`);
+  const overflow = mergeTagChanges([], ['새태그-1', '새태그-2'], nineteenTags);
+  assert.equal(overflow.truncated, true);
+  assert.equal(overflow.tags.length, MAX_DOCUMENT_TAGS);
 });
 
 test('library and document views render tag filter chips, up to three card tags with overflow, and document tag controls', () => {
@@ -129,17 +148,38 @@ test('backup creation and parsing preserve document tags while remaining compati
 
   const parsed = await parseBackupBlob(blob);
   assert.deepEqual(parsed.documents[0].doc.tags, ['영수증', '의료']);
+  assert.deepEqual(normalizeTags(parsed.documents[0].doc.tags), parsed.documents[0].doc.tags);
   assert.deepEqual(parsed.documents[1].doc.tags, []);
 
-  delete manifest.documents[0].tags;
-  entries['manifest.json'] = new TextEncoder().encode(JSON.stringify(manifest));
-  const legacyBlob = new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' });
+  const unnormalizedManifest = structuredClone(manifest);
+  unnormalizedManifest.documents[0].tags = ['  의료 ', 'Tax', 'tax', '영수증'];
+  const unnormalizedEntries = {
+    ...entries,
+    'manifest.json': new TextEncoder().encode(JSON.stringify(unnormalizedManifest)),
+  };
+  const unnormalizedBlob = new Blob([zipSync(unnormalizedEntries, { level: 0 })], { type: 'application/zip' });
+  const parsedUnnormalized = await parseBackupBlob(unnormalizedBlob);
+  assert.deepEqual(parsedUnnormalized.documents[0].doc.tags, ['의료', 'Tax', '영수증']);
+  assert.deepEqual(normalizeTags(parsedUnnormalized.documents[0].doc.tags), ['의료', 'Tax', '영수증']);
+
+  const legacyManifest = structuredClone(manifest);
+  delete legacyManifest.documents[0].tags;
+  const legacyEntries = {
+    ...entries,
+    'manifest.json': new TextEncoder().encode(JSON.stringify(legacyManifest)),
+  };
+  const legacyBlob = new Blob([zipSync(legacyEntries, { level: 0 })], { type: 'application/zip' });
   const parsedLegacy = await parseBackupBlob(legacyBlob);
   assert.deepEqual(parsedLegacy.documents[0].doc.tags, []);
+  assert.deepEqual(parsedLegacy.documents[1].doc.tags, []);
 
-  manifest.documents[0].tags = [123];
-  entries['manifest.json'] = new TextEncoder().encode(JSON.stringify(manifest));
-  const corruptBlob = new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' });
+  const corruptManifest = structuredClone(manifest);
+  corruptManifest.documents[0].tags = [123];
+  const corruptEntries = {
+    ...entries,
+    'manifest.json': new TextEncoder().encode(JSON.stringify(corruptManifest)),
+  };
+  const corruptBlob = new Blob([zipSync(corruptEntries, { level: 0 })], { type: 'application/zip' });
   await assert.rejects(() => parseBackupBlob(corruptBlob), /손상/);
 });
 
@@ -202,12 +242,19 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await importDocument(page, '병원영수증.png');
   await page.locator('[data-action="edit-tags"]').click();
   let dialog = page.getByRole('dialog');
+  await dialog.locator('#tag-editor-input').fill('조합중');
+  await dialog.locator('#tag-editor-input').evaluate((input) => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await dialog.locator('#tag-editor-input').inputValue(), '조합중');
+  assert.equal(await dialog.locator('.tag-draft-chip').count(), 0);
   await dialog.locator('#tag-editor-input').fill('의료');
   await dialog.locator('[data-add-tag]').click();
   await dialog.locator('#tag-editor-input').fill('세금');
   await dialog.locator('[data-add-tag]').click();
   await dialog.getByRole('button', { name: '태그 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('문서 태그를 저장했어요.').waitFor();
 
   assert.deepEqual(await page.locator('[data-document-tags] .doc-tag').allTextContents(), ['의료', '세금']);
   await goHome(page);
@@ -248,6 +295,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await page.getByRole('heading', { name: '조건에 맞는 문서가 없어요' }).waitFor();
   assert.equal(await page.locator('#doc-count').textContent(), '0개');
   await page.locator('[data-action="clear-filters"]').click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'document-search');
   assert.equal(await page.locator('#doc-count').textContent(), '3개');
   assert.equal(await page.locator('.document-card').count(), 3);
 
@@ -301,6 +349,7 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
 
   await page.locator('[data-action="edit-tags"]').click();
   dialog = page.getByRole('dialog');
+  await dialog.locator('[data-remove-tag="세금"]').click();
   await dialog.locator('#tag-editor-input').fill('충돌테스트');
   await dialog.locator('[data-add-tag]').click();
 
@@ -317,8 +366,11 @@ test('multi-tag assignment, AND filtering, auto-tagging, backup restore, and cro
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('문서 태그를 저장했어요.').waitFor();
 
-  assert.deepEqual(await page.locator('[data-document-tags] .doc-tag').allTextContents(), ['의료', '세금', '충돌테스트']);
-  await secondTab.waitForFunction(() => [...document.querySelectorAll('[data-document-tags] .doc-tag')].map((el) => el.textContent).includes('충돌테스트'));
+  assert.deepEqual(await page.locator('[data-document-tags] .doc-tag').allTextContents(), ['의료', '다른탭태그', '충돌테스트']);
+  await secondTab.waitForFunction(() => {
+    const tags = [...document.querySelectorAll('[data-document-tags] .doc-tag')].map((el) => el.textContent);
+    return tags.length === 3 && tags[0] === '의료' && tags[1] === '다른탭태그' && tags[2] === '충돌테스트';
+  });
   await secondTab.close();
 
   assert.deepEqual(errors, []);
