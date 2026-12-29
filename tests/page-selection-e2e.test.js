@@ -228,6 +228,9 @@ test('multi-page selection supports shift-click, batch rotate with book spread a
   assert.equal('src-2' in afterDelete.sources, false);
   assert.equal('src-book' in afterDelete.sources, true);
   assert.equal('src-3' in afterDelete.sources, true);
+  const currentRowAfterDelete = page.locator('.page-row[aria-current="true"]');
+  assert.equal(await currentRowAfterDelete.getAttribute('data-id'), 'page-4');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-id')), 'page-4');
 
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '선택', exact: true }).waitFor();
@@ -495,6 +498,58 @@ test('multi-page batch conflict retry and lazy toggle boundaries', { timeout: 12
     assert.equal(await doneButton.isDisabled(), false);
     assert.equal(await doneButton.getAttribute('aria-busy'), null);
     assert.equal(await page.locator('[data-page-selection-strip]').isVisible(), true);
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('rotate failure on missing source clears working state and status text', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    t.after(async () => {
+      await context.close();
+    });
+    const page = await context.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+
+    await page.goto(origin);
+    await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+    await seedMultiPageDocument(page);
+    await page.reload();
+    await page.locator('.document-card-open', { hasText: '강의 노트' }).click();
+    await page.getByRole('heading', { name: '강의 노트' }).waitFor();
+
+    await page.getByRole('button', { name: '선택', exact: true }).click();
+    await page.getByRole('button', { name: '완료', exact: true }).waitFor();
+    await page.getByRole('checkbox', { name: /1페이지/ }).click();
+
+    await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('skunk-scan');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(['sources'], 'readwrite');
+          tx.objectStore('sources').delete('src-1');
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } finally {
+        db.close();
+      }
+    });
+
+    await page.getByRole('button', { name: '오른쪽 회전' }).click();
+    await page.getByText('원본 사진을 찾지 못했어요.').waitFor();
+
+    assert.equal(await page.locator('[data-batch-status]').textContent(), '');
+    assert.equal(await page.getByRole('button', { name: '완료', exact: true }).isDisabled(), false);
+    assert.equal(await page.getByRole('button', { name: '왼쪽 회전' }).isDisabled(), false);
+    assert.equal(await page.getByRole('button', { name: '오른쪽 회전' }).isDisabled(), false);
+    assert.equal(await page.getByRole('button', { name: '선택 삭제 (1)' }).isDisabled(), false);
+    assert.equal(await page.getByRole('checkbox', { name: /1페이지/ }).isDisabled(), false);
+    assert.equal(await page.getByRole('checkbox', { name: /1페이지/ }).isChecked(), true);
     assert.deepEqual(errors, []);
   });
 });
