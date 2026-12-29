@@ -349,7 +349,7 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .page-row { position: relative; display: flex; align-items: center; gap: 8px; padding: 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
 .page-row:hover { background: var(--soft); }
 .page-row[aria-current] { background: var(--mint); border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
-.page-drag-handle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 18px; height: 32px; margin-left: -2px; border-radius: 6px; color: var(--subtle); cursor: grab; touch-action: none; user-select: none; }
+.page-drag-handle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; height: 44px; margin: -4px -2px -4px -6px; border-radius: 6px; color: var(--subtle); cursor: grab; touch-action: none; user-select: none; }
 .page-drag-handle .icon { width: 14px; height: 14px; }
 .page-row:hover .page-drag-handle { color: var(--muted); }
 .page-row.dragging { opacity: .6; background: var(--mint); border-color: var(--green); box-shadow: 0 6px 18px var(--card-hover-shadow); cursor: grabbing; user-select: none; }
@@ -637,7 +637,6 @@ dialog::backdrop { background: var(--backdrop); }
   .page-preview { height: min(49dvh, 455px); min-height: 236px; }
   .page-list { display: flex; max-height: none; padding: 6px 10px; scroll-padding-inline: 10px; }
   .page-row { flex: 0 0 auto; min-width: 92px; }
-  .page-drag-handle { width: 16px; height: 36px; }
   .page-row[data-drop-position="before"]::before, .page-row[data-drop-position="after"]::after { top: 6px; bottom: 6px; left: auto; right: auto; width: 3px; height: auto; }
   .page-row[data-drop-position="before"]::before { left: -4px; }
   .page-row[data-drop-position="after"]::after { right: -4px; }

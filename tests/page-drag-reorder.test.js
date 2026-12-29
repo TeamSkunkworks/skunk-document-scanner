@@ -150,6 +150,12 @@ test('pointer drag-and-drop reorders pages on desktop and mobile, cancels cleanl
   await page.locator('.page-row[aria-current="true"][data-id="drag-page-2"]').waitFor();
   assert.equal((await readDocState(page, 'drag-multi-doc')).revision, 1);
 
+  const thirdHandleBox = await rows.nth(2).locator('[data-page-drag-handle]').boundingBox();
+  assert.ok(thirdHandleBox.width >= 24 && thirdHandleBox.height >= 24);
+  await page.mouse.click(thirdHandleBox.x + thirdHandleBox.width / 2, thirdHandleBox.y + thirdHandleBox.height / 2);
+  await page.locator('.page-row[aria-current="true"][data-id="drag-page-3"]').waitFor();
+  assert.equal((await readDocState(page, 'drag-multi-doc')).revision, 1);
+
   const firstHandleBox = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
   const thirdRowBox = await rows.nth(2).boundingBox();
   await page.mouse.move(firstHandleBox.x + firstHandleBox.width / 2, firstHandleBox.y + firstHandleBox.height / 2);
@@ -210,6 +216,7 @@ test('pointer drag-and-drop reorders pages on desktop and mobile, cancels cleanl
   await page.setViewportSize({ width: 390, height: 844 });
   await rows.first().scrollIntoViewIfNeeded();
   const mobileHandle = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
+  assert.ok(mobileHandle.width >= 24 && mobileHandle.height >= 24);
   const mobileSecond = await rows.nth(1).boundingBox();
   await page.mouse.move(mobileHandle.x + mobileHandle.width / 2, mobileHandle.y + mobileHandle.height / 2);
   await page.mouse.down();
@@ -382,6 +389,17 @@ test('touch context reorders only from drag handle and ignores row body touch sw
   assert.deepEqual(await rowIds(), ['drag-page-1', 'drag-page-2', 'drag-page-3', 'drag-page-4']);
   assert.equal((await readDocState(page, 'drag-multi-doc')).revision, 1);
 
+  const tapHandleBox = await rows.nth(2).locator('[data-page-drag-handle]').boundingBox();
+  assert.ok(tapHandleBox.width >= 24 && tapHandleBox.height >= 24);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: tapHandleBox.x + tapHandleBox.width / 2, y: tapHandleBox.y + tapHandleBox.height / 2, id: 1 }],
+  });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.locator('.page-row[aria-current="true"][data-id="drag-page-3"]').waitFor();
+  assert.equal((await readDocState(page, 'drag-multi-doc')).revision, 1);
+
+  await page.locator('.page-list').evaluate((el) => { el.scrollLeft = 0; });
   const handleBox = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
   const targetBox = await rows.nth(1).boundingBox();
   await dispatchTouchDrag(
@@ -447,4 +465,104 @@ test('dragging near the edge of an overflowing page list auto-scrolls and reorde
   const saved = await readDocState(page, 'drag-long-doc');
   assert.equal(saved.revision, 2);
   assert.equal(saved.pageIds[saved.pageIds.length - 1], 'long-page-1');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await list.scrollIntoViewIfNeeded();
+  await list.evaluate((el) => { el.scrollLeft = 0; });
+  const horizontalOverflow = await list.evaluate((el) => el.scrollWidth > el.clientWidth);
+  assert.equal(horizontalOverflow, true);
+
+  const mobileHandleBox = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
+  const mobileListBox = await list.boundingBox();
+  await page.mouse.move(mobileHandleBox.x + mobileHandleBox.width / 2, mobileHandleBox.y + mobileHandleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(mobileListBox.x + mobileListBox.width - 8, mobileListBox.y + mobileListBox.height / 2, { steps: 10 });
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.page-list');
+    return Boolean(el && el.scrollLeft + el.clientWidth >= el.scrollWidth - 2);
+  });
+  await page.mouse.up();
+
+  await page.waitForFunction(() => {
+    const items = [...document.querySelectorAll('.page-row')].map((el) => el.dataset.id);
+    return items[items.length - 1] === 'long-page-2';
+  });
+  const savedHorizontal = await readDocState(page, 'drag-long-doc');
+  assert.equal(savedHorizontal.revision, 3);
+  assert.equal(savedHorizontal.pageIds[savedHorizontal.pageIds.length - 1], 'long-page-2');
+});
+
+test('drag-and-drop retries cleanly when another tab updates page order before drop', { timeout: 90_000 }, async (t) => {
+  const server = await preview({ logLevel: 'error', preview: { host: '127.0.0.1', port: 0 } });
+  t.after(() => new Promise((resolve) => {
+    server.httpServer.close(resolve);
+    server.httpServer.closeAllConnections();
+  }));
+  const browser = await launchChromium();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await seedDocuments(page);
+  await page.reload();
+
+  await page.locator('.document-card-open[data-id="drag-multi-doc"]').click();
+  const rows = page.locator('.page-row');
+  await rows.nth(3).waitFor();
+  await page.locator('#app[data-page-reorder-ready="1"]').waitFor();
+  const rowIds = () => rows.evaluateAll((items) => items.map((item) => item.dataset.id));
+
+  const firstHandleBox = await rows.nth(0).locator('[data-page-drag-handle]').boundingBox();
+  const thirdRowBox = await rows.nth(2).boundingBox();
+  await page.mouse.move(firstHandleBox.x + firstHandleBox.width / 2, firstHandleBox.y + firstHandleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thirdRowBox.x + thirdRowBox.width / 2, thirdRowBox.y + thirdRowBox.height * 0.85, { steps: 10 });
+  assert.equal(await rows.nth(0).evaluate((el) => el.classList.contains('dragging')), true);
+  assert.equal(await rows.nth(2).getAttribute('data-drop-position'), 'after');
+
+  await page.evaluate(async () => {
+    const requestResult = (request) => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await requestResult(indexedDB.open('skunk-scan'));
+    try {
+      const tx = db.transaction(['documents', 'summaries'], 'readwrite');
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      const [doc, summary] = await Promise.all([
+        requestResult(tx.objectStore('documents').get('drag-multi-doc')),
+        requestResult(tx.objectStore('summaries').get('drag-multi-doc')),
+      ]);
+      const pages = [doc.pages[0], doc.pages[1], doc.pages[3], doc.pages[2]];
+      tx.objectStore('documents').put({ ...doc, revision: 2, updatedAt: 10, pages });
+      tx.objectStore('summaries').put({
+        ...summary,
+        revision: 2,
+        updatedAt: 10,
+        cover: pages[0].image,
+        ocrTexts: pages.map((item) => item.ocr.text),
+        ocrPages: pages.map((item, index) => ({ id: item.id, number: index + 1, text: item.ocr.text })),
+      });
+      await done;
+    } finally {
+      db.close();
+    }
+  });
+
+  await page.mouse.up();
+  const expectedOrder = ['drag-page-2', 'drag-page-4', 'drag-page-1', 'drag-page-3'];
+  await page.waitForFunction(() => {
+    const items = [...document.querySelectorAll('.page-row')].map((el) => el.dataset.id);
+    return items.join(',') === 'drag-page-2,drag-page-4,drag-page-1,drag-page-3';
+  });
+  assert.deepEqual(await rowIds(), expectedOrder);
+  const saved = await readDocState(page, 'drag-multi-doc');
+  assert.equal(saved.revision, 3);
+  assert.deepEqual(saved.pageIds, expectedOrder);
 });

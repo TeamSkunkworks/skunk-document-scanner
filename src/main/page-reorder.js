@@ -262,6 +262,7 @@ export function createPageReorderController({ app, canReorder, onMove }) {
       lastClientX: event.clientX,
       lastClientY: event.clientY,
       active: false,
+      moved: false,
       targetPosition: null,
       indicatorRow: null,
       rows: null,
@@ -274,7 +275,6 @@ export function createPageReorderController({ app, canReorder, onMove }) {
       onWindowResize: null,
     };
     if (fromHandle) {
-      event.preventDefault();
       activateDrag(drag);
     }
   });
@@ -287,8 +287,10 @@ export function createPageReorderController({ app, canReorder, onMove }) {
     }
     drag.lastClientX = event.clientX;
     drag.lastClientY = event.clientY;
+    const movedEnough = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= DRAG_THRESHOLD;
+    if (movedEnough) drag.moved = true;
     if (!drag.active) {
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < DRAG_THRESHOLD) return;
+      if (!movedEnough) return;
       if (!activateDrag(drag)) return;
     }
     event.preventDefault();
@@ -302,7 +304,9 @@ export function createPageReorderController({ app, canReorder, onMove }) {
     drag = null;
     cleanupDrag(state);
     if (!state.active) return;
-    scheduleClickSuppression(state.row);
+    if (state.moved || state.targetPosition !== null) {
+      scheduleClickSuppression(state.row);
+    }
     if (state.targetPosition !== null && canReorder()) {
       onMove(state.pageId, state.targetPosition);
     }
