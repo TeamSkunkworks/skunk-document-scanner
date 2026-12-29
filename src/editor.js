@@ -43,7 +43,7 @@ export function canonicalSettingsKey(settings) {
 }
 
 export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, getOriginalMode, reload, saveAsNew }) {
-  const modeChangePlan = (currentSettings) => getModeChangePlan?.(currentSettings) ?? null;
+  const modeChangePlan = () => getModeChangePlan?.(settings) ?? null;
   const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
