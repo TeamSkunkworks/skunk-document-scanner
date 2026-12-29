@@ -7,7 +7,15 @@ import { unzipSync, zipSync } from 'fflate';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 import { BACKUP_VERSION, createBackupBlob, parseBackupBlob } from '../src/backup.js';
-import { MAX_DOCUMENT_TAGS, MAX_TAG_LENGTH, mergeTagChanges, normalizeTag, normalizeTags } from '../src/store.js';
+import {
+  LibraryConflictError,
+  MAX_DOCUMENT_TAGS,
+  MAX_TAG_LENGTH,
+  mergeTagChanges,
+  normalizeTag,
+  normalizeTags,
+  openLibrary,
+} from '../src/store.js';
 import { documentView, libraryResults, libraryTagBarMarkup, libraryView } from '../src/views.js';
 
 const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
@@ -56,6 +64,9 @@ test('normalizeTag and normalizeTags trim, deduplicate case-insensitively, and e
   assert.equal(normalizeTag('   '), '');
   assert.equal(normalizeTag(123), '');
   assert.equal(normalizeTag('가'.repeat(40)).length, MAX_TAG_LENGTH);
+  assert.equal(normalizeTag(`${'a'.repeat(31)}😀`), 'a'.repeat(31));
+  assert.equal(normalizeTag(`${'a'.repeat(30)}😀`), `${'a'.repeat(30)}😀`);
+  assert.equal(normalizeTag(`${'a'.repeat(30)} 😀`), 'a'.repeat(30));
 
   const many = Array.from({ length: 25 }, (_, index) => `태그-${index + 1}`);
   const limited = normalizeTags(many);
@@ -181,6 +192,191 @@ test('backup creation and parsing preserve document tags while remaining compati
   };
   const corruptBlob = new Blob([zipSync(corruptEntries, { level: 0 })], { type: 'application/zip' });
   await assert.rejects(() => parseBackupBlob(corruptBlob), /손상/);
+});
+
+function createIndexedDbMock() {
+  const stores = new Map([
+    ['documents', new Map()],
+    ['summaries', new Map()],
+    ['sources', new Map()],
+  ]);
+  const puts = [];
+
+  function asyncRequest(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+    queueMicrotask(() => {
+      try {
+        req.result = executor();
+        req.onsuccess?.();
+      } catch (error) {
+        req.error = error;
+        req.onerror?.();
+      }
+    });
+    return req;
+  }
+
+  const db = {
+    version: 3,
+    onversionchange: null,
+    close() {},
+    transaction(storeNames, mode = 'readonly') {
+      const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+      const snapshot = mode === 'readwrite'
+        ? new Map(names.map((name) => [name, new Map(stores.get(name))]))
+        : null;
+      let aborted = false;
+      let pending = 0;
+      let finalized = false;
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onabort: null,
+        abort() {
+          if (aborted || finalized) return;
+          aborted = true;
+          if (snapshot) {
+            for (const [name, copy] of snapshot) stores.set(name, copy);
+          }
+          queueMicrotask(() => tx.onabort?.());
+        },
+        objectStore(name) {
+          const map = stores.get(name);
+          const schedule = (fn) => {
+            pending += 1;
+            const req = { result: undefined, error: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => {
+              if (aborted) return;
+              try {
+                req.result = fn();
+                req.onsuccess?.();
+              } catch (error) {
+                req.error = error;
+                req.onerror?.();
+                tx.abort();
+                return;
+              }
+              pending -= 1;
+              if (pending === 0 && !aborted && !finalized) {
+                finalized = true;
+                tx.oncomplete?.();
+              }
+            });
+            return req;
+          };
+          return {
+            get: (key) => schedule(() => map.get(key)),
+            getAll: () => schedule(() => Array.from(map.values())),
+            put: (value) => schedule(() => {
+              puts.push({ store: name, key: value.id });
+              map.set(value.id, structuredClone(value));
+              return value.id;
+            }),
+            delete: (key) => schedule(() => map.delete(key)),
+          };
+        },
+      };
+      return tx;
+    },
+  };
+
+  return {
+    fakeIndexedDb: {
+      open() {
+        const req = asyncRequest(() => db);
+        req.onupgradeneeded = null;
+        req.onblocked = null;
+        return req;
+      },
+    },
+    puts,
+    stores,
+  };
+}
+
+function installIndexedDbMock(t) {
+  const previousIndexedDb = globalThis.indexedDB;
+  const mock = createIndexedDbMock();
+  globalThis.indexedDB = mock.fakeIndexedDb;
+  t.after(() => {
+    globalThis.indexedDB = previousIndexedDb;
+  });
+  return mock;
+}
+
+function makeMockPage(index) {
+  return {
+    id: `page-${index}`,
+    sourceId: `src-${index}`,
+    side: 0,
+    width: 800,
+    height: 1000,
+    image: { size: 1024, type: 'image/png', tag: `img-${index}` },
+    ocr: null,
+  };
+}
+
+test('updateDocumentTags checks revisions, handles deleted or missing main records, and appendPages preserves tags', async (t) => {
+  const { puts, stores } = installIndexedDbMock(t);
+  const library = await openLibrary();
+
+  const created = await library.appendPages(
+    { id: 'tag-doc', title: '진료비 영수증', tags: ['  의료 ', '세금', '의료'], createdAt: 100, updatedAt: 100, pages: [] },
+    [makeMockPage(1)],
+  );
+  assert.deepEqual(created.doc.tags, ['의료', '세금']);
+  assert.deepEqual(created.summary.tags, ['의료', '세금']);
+  assert.deepEqual(stores.get('documents').get('tag-doc').tags, ['의료', '세금']);
+
+  const loaded = await library.get('tag-doc');
+  assert.deepEqual(loaded.tags, ['의료', '세금']);
+
+  const appended = await library.appendPages(
+    { ...loaded, tags: undefined, updatedAt: 200 },
+    [makeMockPage(2)],
+  );
+  assert.deepEqual(appended.doc.tags, ['의료', '세금']);
+  assert.deepEqual(appended.summary.tags, ['의료', '세금']);
+  assert.deepEqual((await library.get('tag-doc')).tags, ['의료', '세금']);
+
+  const currentDoc = await library.get('tag-doc');
+  puts.length = 0;
+  const updated = await library.updateDocumentTags(currentDoc, ['의료', '보험', '의료'], 300);
+  assert.deepEqual(updated.doc.tags, ['의료', '보험']);
+  assert.deepEqual(updated.summary.tags, ['의료', '보험']);
+  assert.deepEqual(stores.get('documents').get('tag-doc').tags, ['의료', '보험']);
+  assert.deepEqual(stores.get('summaries').get('tag-doc').tags, ['의료', '보험']);
+  assert.equal(puts.some((entry) => entry.store === 'documents' && entry.key.includes('\0ord\0')), false);
+
+  await assert.rejects(
+    () => library.updateDocumentTags(currentDoc, ['오래된수정'], 400),
+    (error) => error instanceof LibraryConflictError && error.code === 'changed' && error.docId === 'tag-doc',
+  );
+  assert.deepEqual((await library.get('tag-doc')).tags, ['의료', '보험']);
+
+  stores.get('documents').delete('tag-doc');
+  const summaryBeforeMissingMain = structuredClone(stores.get('summaries').get('tag-doc'));
+  await assert.rejects(
+    () => library.updateDocumentTags(updated.doc, ['누락테스트'], 500),
+    /문서 형식을 확인할 수 없어요/,
+  );
+  assert.deepEqual(stores.get('summaries').get('tag-doc'), summaryBeforeMissingMain);
+  await assert.rejects(
+    () => library.renameDocument(updated.doc, '누락이름변경', 500),
+    /문서 형식을 확인할 수 없어요/,
+  );
+  assert.deepEqual(stores.get('summaries').get('tag-doc'), summaryBeforeMissingMain);
+
+  const deletedDoc = await library.appendPages(
+    { id: 'deleted-doc', title: '삭제될 문서', tags: ['임시'], createdAt: 100, updatedAt: 100, pages: [] },
+    [makeMockPage(3)],
+  );
+  const loadedDeleted = await library.get(deletedDoc.doc.id);
+  await library.remove(loadedDeleted);
+  await assert.rejects(
+    () => library.updateDocumentTags(loadedDeleted, ['복구불가'], 600),
+    (error) => error instanceof LibraryConflictError && error.code === 'deleted' && error.docId === 'deleted-doc',
+  );
 });
 
 async function startApp(t) {

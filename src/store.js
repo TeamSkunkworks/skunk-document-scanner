@@ -732,9 +732,12 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
             if (!current) {
               throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
             }
+            if (!mainReq.result) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
             summary = storedSummary({ ...current, title, updatedAt, revision: nextRevision });
             tx.objectStore('summaries').put(summary);
-            if (mainReq.result) docs.put({ ...mainReq.result, title, updatedAt, revision: nextRevision });
+            docs.put({ ...mainReq.result, title, updatedAt, revision: nextRevision });
           } catch (error) {
             fail(error);
           }
@@ -756,9 +759,12 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
             if (!current) {
               throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
             }
+            if (!mainReq.result) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
             summary = storedSummary({ ...current, tags: nextTags, updatedAt, revision: nextRevision });
             tx.objectStore('summaries').put(summary);
-            if (mainReq.result) docs.put({ ...mainReq.result, tags: nextTags, updatedAt, revision: nextRevision });
+            docs.put({ ...mainReq.result, tags: nextTags, updatedAt, revision: nextRevision });
           } catch (error) {
             fail(error);
           }
