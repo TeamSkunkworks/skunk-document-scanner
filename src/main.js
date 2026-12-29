@@ -3,11 +3,12 @@ import { openConfirm, openRename } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
-import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
+import { announce, captureFocusDescriptor, handoffFocusOnDisable, icon, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
+import { batchDeleteResultMessage, batchRotateResultMessage, buildBatchDeletePlan, collectBatchRotatePlan, nextRotatedTurns, pruneSelectedPages, togglePageSelection } from './main/page-selection.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
@@ -52,6 +53,11 @@ let sort = 'newest';
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
+let pageSelectionMode = false;
+const selectedPageIds = new Set();
+let pageSelectionAnchorId = null;
+let batchWorking = false;
+let batchStatusText = '';
 const SEARCH_DEBOUNCE_MS = 150;
 let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
@@ -630,12 +636,73 @@ function showAdjacentPage(offset, navigationAction) {
   return true;
 }
 
+function resetPageSelection() {
+  pageSelectionMode = false;
+  selectedPageIds.clear();
+  pageSelectionAnchorId = null;
+  batchStatusText = '';
+}
+
+function prunePageSelection(doc) {
+  if (!doc?.pages?.length) {
+    resetPageSelection();
+    return;
+  }
+  pruneSelectedPages(selectedPageIds, doc.pages);
+  if (pageSelectionAnchorId && !doc.pages.some((item) => item.id === pageSelectionAnchorId)) {
+    pageSelectionAnchorId = null;
+  }
+}
+
+function syncPageSelectionUI() {
+  const { doc } = current();
+  if (!doc || !pageSelectionMode) return;
+  const count = doc.pages.length;
+  const selectedCount = doc.pages.filter((item) => selectedPageIds.has(item.id)).length;
+  const allSelected = count > 0 && selectedCount === count;
+  const batchDisabled = batchWorking || selectedCount === 0;
+  const toggleButton = app.querySelector('[data-action="toggle-page-selection"]');
+  if (toggleButton) toggleButton.disabled = batchWorking;
+  const countNode = app.querySelector('[data-page-selection-count]');
+  if (countNode) countNode.textContent = `${selectedCount}장 선택됨`;
+  const selectAllButton = app.querySelector('[data-action="select-all-pages"]');
+  const clearButton = app.querySelector('[data-action="clear-page-selection"]');
+  if (selectAllButton) {
+    const nextDisabled = batchWorking || allSelected;
+    if (nextDisabled) handoffFocusOnDisable(selectAllButton, () => (clearButton && !batchDisabled ? clearButton : toggleButton));
+    selectAllButton.disabled = nextDisabled;
+  }
+  if (clearButton) {
+    if (batchDisabled) handoffFocusOnDisable(clearButton, () => (selectAllButton && !selectAllButton.disabled ? selectAllButton : toggleButton));
+    clearButton.disabled = batchDisabled;
+  }
+  for (const row of app.querySelectorAll('.page-stack.selecting .page-row[data-action="page"]')) {
+    const isChecked = selectedPageIds.has(row.dataset.id);
+    row.classList.toggle('selected', isChecked);
+    row.setAttribute('aria-checked', isChecked ? 'true' : 'false');
+    row.disabled = batchWorking;
+    const checkBox = row.querySelector('.page-check');
+    if (checkBox) checkBox.innerHTML = isChecked ? icon('check') : '';
+  }
+  for (const action of ['batch-rotate-left', 'batch-rotate-right', 'batch-delete-pages']) {
+    const button = app.querySelector(`[data-action="${action}"]`);
+    if (!button) continue;
+    if (batchDisabled) handoffFocusOnDisable(button, () => toggleButton);
+    button.disabled = batchDisabled;
+  }
+  const deleteLabel = app.querySelector('[data-action="batch-delete-pages"] span');
+  if (deleteLabel) deleteLabel.textContent = selectedCount > 0 ? `선택 삭제 (${selectedCount})` : '선택 삭제';
+  const statusNode = app.querySelector('[data-batch-status]');
+  if (statusNode) statusNode.textContent = batchStatusText;
+}
+
 function render(focusTarget) {
   pageZoom.resetPinch();
   const active = document.activeElement;
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
   const { doc, page } = current();
   if (doc) {
+    prunePageSelection(doc);
     pageId = page?.id;
     if (!readingPositionPersistSuppressed) {
       if (page) {
@@ -649,7 +716,14 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    documentMediaUrls.reconcile(doc, page, (imageURL) => {
+      app.innerHTML = frame(documentView(doc, page, imageURL, {
+        mode: pageSelectionMode,
+        selectedIds: selectedPageIds,
+        working: batchWorking,
+        statusText: batchStatusText,
+      }), false);
+    });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
@@ -690,7 +764,10 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
   pageId = doc
     ? resolveReadingPageId({ explicitPageId: selected, storedPageId: loadReadingPageId(readingStorage(), doc.id), pages: doc.pages })
     : undefined;
-  if (moved) storageUI.clearMessage();
+  if (moved) {
+    resetPageSelection();
+    storageUI.clearMessage();
+  }
   setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
   else if (moved && userInitiated) {
@@ -889,7 +966,7 @@ function hasOpenDialog() {
 
 async function syncLibrary(change) {
   if (!library || !summaries) return;
-  if (hasOpenDialog()) {
+  if (hasOpenDialog() || batchWorking) {
     syncDeferred = true;
     if (change?.docId && change.docId === activeDoc?.id) toast('다른 탭에서 문서가 변경됐어요. 편집이 끝나면 최신 내용을 불러옵니다.');
     return;
@@ -1500,6 +1577,206 @@ async function editPage(doc, page, isCurrent) {
   });
 }
 
+function openBatchDeletePages(doc) {
+  if (!doc || !pageSelectionMode || batchWorking) return;
+  const initialPlan = buildBatchDeletePlan(doc, selectedPageIds, pageId);
+  if (!initialPlan.removedCount) return;
+  const targetIds = new Set(selectedPageIds);
+  let removedCount = 0;
+  openConfirm({
+    title: `선택한 ${initialPlan.removedCount}장을 삭제할까요?`,
+    description: `선택한 ${initialPlan.removedCount}장과 인식한 텍스트가 삭제됩니다.`,
+    confirmLabel: `${initialPlan.removedCount}장 삭제`,
+    async confirm() {
+      batchWorking = true;
+      syncPageSelectionUI();
+      try {
+        try {
+          const built = buildBatchDeletePlan(doc, targetIds, pageId);
+          await saveDoc(built.nextDoc, { removedSources: built.removedSources });
+          removedCount = built.removedCount;
+          pageId = built.nextPageId;
+        } catch (error) {
+          if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
+          const latest = await library.get(doc.id);
+          if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+          const built = buildBatchDeletePlan(latest, targetIds, pageId);
+          if (!built.removedCount) {
+            await refreshSummaries();
+            activeDoc = latest;
+            pageId = latest.pages[0]?.id;
+          } else {
+            await saveDoc(built.nextDoc, { removedSources: built.removedSources });
+            removedCount = built.removedCount;
+            pageId = built.nextPageId;
+          }
+        }
+        await storageUI.refreshStatus();
+      } finally {
+        batchWorking = false;
+        if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+      }
+    },
+    onSaved() {
+      selectedPageIds.clear();
+      pageSelectionAnchorId = null;
+      if (!activeDoc?.pages.length) pageSelectionMode = false;
+      readingPositionPersistSuppressed = false;
+      saved(batchDeleteResultMessage(removedCount), focusPageRow);
+    },
+  });
+}
+
+async function batchRotatePages(doc, delta, trigger) {
+  if (!doc || !pageSelectionMode || batchWorking) return;
+  const plan = collectBatchRotatePlan(doc, selectedPageIds);
+  if (!plan.sourceIds.length) return;
+  const generation = navigation;
+  const docId = doc.id;
+  const triggerAction = trigger?.dataset?.action ?? (delta < 0 ? 'batch-rotate-left' : 'batch-rotate-right');
+  batchWorking = true;
+  batchStatusText = '회전 준비 중…';
+  syncPageSelectionUI();
+  try {
+    const { createRenderCache, detectGutter, erasureToSource, renderPages } = await import('./vision.js');
+    if (generation !== navigation || activeDoc?.id !== docId) return;
+    const loadedSources = await library.sources(plan.sourceIds);
+    if (generation !== navigation || activeDoc?.id !== docId) return;
+    const renderedBySource = new Map();
+    const updatedSourceMap = new Map();
+    for (let index = 0; index < plan.sourceIds.length; index += 1) {
+      if (generation !== navigation || activeDoc?.id !== docId) return;
+      const sourceId = plan.sourceIds[index];
+      batchStatusText = `회전 적용 중… (${index + 1}/${plan.sourceIds.length})`;
+      syncPageSelectionUI();
+      const source = loadedSources.get(sourceId);
+      if (!source) throw new Error('원본 사진을 찾지 못했어요.');
+      const raw = await decodeImage(source.blob);
+      try {
+        const cache = createRenderCache();
+        const settings = structuredClone(source.settings);
+        if (Array.isArray(settings.erasures) && settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) {
+          const baseSettings = source.settings.mode === 'book' && source.settings.split == null
+            ? { ...source.settings, split: detectGutter(raw, source.settings.corners) }
+            : source.settings;
+          settings.erasures = settings.erasures.map((spot) => (
+            !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(raw, baseSettings, spot.side, spot, { cache })
+          ));
+        }
+        settings.turns = nextRotatedTurns(settings.turns, delta);
+        const neededSides = [...new Set(doc.pages.filter((item) => item.sourceId === sourceId).map((item) => item.side))];
+        const option = settings.mode === 'book' && neededSides.length === 1
+          ? { onlySide: neededSides[0], cache }
+          : { cache };
+        const canvases = renderPages(raw, settings, 2048, option);
+        const sideRenders = new Map();
+        try {
+          for (let side = 0; side < canvases.length; side += 1) {
+            const canvas = canvases[side];
+            if (!canvas) continue;
+            try {
+              const thumbnail = await thumbnailOrNull(canvas);
+              sideRenders.set(side, {
+                image: await canvasBlob(canvas),
+                thumbnail,
+                width: canvas.width,
+                height: canvas.height,
+              });
+            } finally {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+          }
+        } finally {
+          for (const canvas of canvases) {
+            if (canvas) {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+          }
+        }
+        renderedBySource.set(sourceId, sideRenders);
+        updatedSourceMap.set(sourceId, { ...source, settings });
+      } finally {
+        raw.close?.();
+      }
+    }
+    if (generation !== navigation || activeDoc?.id !== docId) return;
+    const applyRenders = (baseDoc) => {
+      let rotatedCount = 0;
+      let preservedCount = 0;
+      const usedSourceIds = new Set();
+      const pages = baseDoc.pages.map((item) => {
+        const rendered = renderedBySource.get(item.sourceId)?.get(item.side);
+        if (!rendered) return item;
+        usedSourceIds.add(item.sourceId);
+        rotatedCount += 1;
+        const nextPage = {
+          ...item,
+          image: rendered.image,
+          width: rendered.width,
+          height: rendered.height,
+        };
+        if (rendered.thumbnail) nextPage.thumbnail = rendered.thumbnail;
+        else delete nextPage.thumbnail;
+        const edited = isEditedOcr(item.ocr);
+        if (edited) preservedCount += 1;
+        nextPage.ocr = null;
+        nextPage.preservedOcr = edited
+          ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() })
+          : preservedOcrWithoutLines(item.preservedOcr);
+        return nextPage;
+      });
+      const sources = [...usedSourceIds].map((sourceId) => updatedSourceMap.get(sourceId)).filter(Boolean);
+      return { nextDoc: { ...baseDoc, pages }, sources, rotatedCount, preservedCount };
+    };
+    let applied = applyRenders(doc);
+    try {
+      await saveDoc(applied.nextDoc, { sources: applied.sources });
+    } catch (error) {
+      if (!isLibraryConflict(error) || error.code !== 'changed') throw error;
+      const latest = await library.get(doc.id);
+      if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+      applied = applyRenders(latest);
+      if (applied.rotatedCount > 0) {
+        await saveDoc(applied.nextDoc, { sources: applied.sources });
+      } else {
+        await refreshSummaries();
+        activeDoc = latest;
+      }
+    }
+    void storageUI.refreshStatus();
+    if (generation !== navigation || activeDoc?.id !== docId) return;
+    batchWorking = false;
+    batchStatusText = '';
+    const oldList = app.querySelector('.page-list');
+    const oldTop = oldList?.scrollTop ?? 0;
+    const oldLeft = oldList?.scrollLeft ?? 0;
+    render(`[data-action="${triggerAction}"]`);
+    const nextList = app.querySelector('.page-list');
+    if (nextList) {
+      nextList.scrollTop = oldTop;
+      nextList.scrollLeft = oldLeft;
+    }
+    if (applied.rotatedCount > 0) {
+      toast(batchRotateResultMessage({
+        rotatedCount: applied.rotatedCount,
+        delta,
+        unselectedSiblingCount: plan.unselectedSiblingCount,
+        preservedCount: applied.preservedCount,
+      }));
+    }
+  } finally {
+    const wasWorking = batchWorking;
+    batchWorking = false;
+    batchStatusText = '';
+    if (wasWorking && generation === navigation && activeDoc?.id === docId) {
+      syncPageSelectionUI();
+    }
+    if (syncDeferred && !hasOpenDialog()) void syncLibrary();
+  }
+}
+
 function saved(text, focusTarget) { render(focusTarget); toast(text); }
 
 function help() {
@@ -1522,7 +1799,7 @@ app.addEventListener('click', async (event) => {
     openDiagnostics();
     return;
   }
-  if (!summaries || !button || reordering) return;
+  if (!summaries || !button || reordering || batchWorking) return;
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
   if (action !== 'edit') pendingEditor = undefined;
@@ -1534,6 +1811,13 @@ app.addEventListener('click', async (event) => {
       case 'home': go(null); break;
       case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
+        if (pageSelectionMode && doc) {
+          const result = togglePageSelection(doc.pages, selectedPageIds, pageSelectionAnchorId, selected, event.shiftKey);
+          pageSelectionAnchorId = result.anchorId;
+          syncPageSelectionUI();
+          button.focus({ preventScroll: true });
+          break;
+        }
         readingPositionPersistSuppressed = false;
         pageId = selected;
         const nextPage = selectedPage(doc);
@@ -1550,6 +1834,42 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
+      case 'toggle-page-selection': {
+        if (!doc?.pages.length) break;
+        pageSelectionMode = !pageSelectionMode;
+        if (!pageSelectionMode) {
+          selectedPageIds.clear();
+          pageSelectionAnchorId = null;
+        }
+        const oldList = app.querySelector('.page-list');
+        const oldTop = oldList?.scrollTop ?? 0;
+        const oldLeft = oldList?.scrollLeft ?? 0;
+        render('[data-action="toggle-page-selection"]');
+        const nextList = app.querySelector('.page-list');
+        if (nextList) {
+          nextList.scrollTop = oldTop;
+          nextList.scrollLeft = oldLeft;
+        }
+        announce(pageSelectionMode ? '페이지 선택 모드를 켰어요.' : '페이지 선택 모드를 종료했어요.');
+        break;
+      }
+      case 'select-all-pages': {
+        if (!doc || !pageSelectionMode) break;
+        for (const item of doc.pages) selectedPageIds.add(item.id);
+        pageSelectionAnchorId = doc.pages[doc.pages.length - 1]?.id ?? null;
+        syncPageSelectionUI();
+        break;
+      }
+      case 'clear-page-selection': {
+        if (!doc || !pageSelectionMode) break;
+        selectedPageIds.clear();
+        pageSelectionAnchorId = null;
+        syncPageSelectionUI();
+        break;
+      }
+      case 'batch-rotate-left': await batchRotatePages(doc, -1, button); break;
+      case 'batch-rotate-right': await batchRotatePages(doc, 1, button); break;
+      case 'batch-delete-pages': openBatchDeletePages(doc); break;
       case 'prev-page': showAdjacentPage(-1, action); break;
       case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': await scan(doc, false, button); break;
@@ -1811,7 +2131,7 @@ app.addEventListener('submit', async (event) => {
   const form = event.target;
   if (!form.matches('[data-page-move]')) return;
   event.preventDefault();
-  if (reordering) return;
+  if (reordering || batchWorking) return;
   const { doc, page } = current();
   if (!page) return;
   const input = form.elements.position;
@@ -1874,9 +2194,25 @@ app.addEventListener('change', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
-  if (!summaries || libraryClosed || reordering) return;
+  if (!summaries || libraryClosed || reordering || batchWorking) return;
   const { doc, page } = current();
-  if (!doc || !page) return;
+  if (!doc) return;
+  if (event.key === 'Escape' && pageSelectionMode && !hasOpenDialog()) {
+    event.preventDefault();
+    resetPageSelection();
+    const oldList = app.querySelector('.page-list');
+    const oldTop = oldList?.scrollTop ?? 0;
+    const oldLeft = oldList?.scrollLeft ?? 0;
+    render('[data-action="toggle-page-selection"]');
+    const nextList = app.querySelector('.page-list');
+    if (nextList) {
+      nextList.scrollTop = oldTop;
+      nextList.scrollLeft = oldLeft;
+    }
+    announce('페이지 선택 모드를 종료했어요.');
+    return;
+  }
+  if (!page) return;
   const offset = pageNavigationOffsetForKeyEvent(event, { dialogOpen: hasOpenDialog(), zoomScale: pageZoom.getZoomScale() });
   if (!offset) return;
   if (doc.pages.length > 1) event.preventDefault();
