@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { applyCaptureUpdate, removeCapturePages, shouldCleanupEmptyScanDoc } from '../src/main/capture-session.js';
 import { captureFilterLabel, nextCaptureFilter } from '../src/scanner.js';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
@@ -133,6 +134,59 @@ test('nextCaptureFilter and captureFilterLabel cycle through all supported filte
   assert.equal(nextCaptureFilter('color'), 'gray');
   assert.equal(nextCaptureFilter('gray'), 'bw');
   assert.equal(nextCaptureFilter('bw'), 'auto');
+  assert.equal(nextCaptureFilter('unknown'), 'auto');
+  assert.equal(nextCaptureFilter(undefined), 'auto');
+});
+
+test('applyCaptureUpdate preserves existing OCR across rotate and filter updates and scopes by pageIds', () => {
+  const existingOcr = { text: '영수증 합계 12,000원', lines: [{ text: '영수증 합계 12,000원' }], edited: false };
+  const otherOcr = { text: '다른 페이지 텍스트', lines: [], edited: true };
+  const pages = [
+    { id: 'p1', sourceId: 's1', side: 0, width: 100, height: 200, image: 'old-1', thumbnail: 'old-thumb-1', ocr: existingOcr },
+    { id: 'p2', sourceId: 's1', side: 0, width: 100, height: 200, image: 'old-2', thumbnail: 'old-thumb-2', ocr: otherOcr },
+  ];
+  const updated = applyCaptureUpdate(
+    pages,
+    { sourceId: 's1', pageIds: ['p1'] },
+    [{ image: 'rotated-1', thumbnail: null, width: 200, height: 100 }],
+  );
+  assert.equal(updated[0].image, 'rotated-1');
+  assert.equal(updated[0].width, 200);
+  assert.equal(updated[0].height, 100);
+  assert.equal('thumbnail' in updated[0], false);
+  assert.deepEqual(updated[0].ocr, existingOcr);
+  assert.equal(updated[1], pages[1]);
+  assert.deepEqual(updated[1].ocr, otherOcr);
+});
+
+test('removeCapturePages removes only specified pageIds and keeps shared source when still referenced', () => {
+  const pages = [
+    { id: 'p1', sourceId: 's1', side: 0 },
+    { id: 'p2', sourceId: 's1', side: 0 },
+    { id: 'p3', sourceId: 's2', side: 0 },
+  ];
+  const scoped = removeCapturePages(pages, { sourceId: 's1', pageIds: ['p2'] });
+  assert.deepEqual(scoped.remainingPages.map((page) => page.id), ['p1', 'p3']);
+  assert.equal(scoped.removedCount, 1);
+  assert.equal(scoped.removeSource, false);
+
+  const lastRef = removeCapturePages(scoped.remainingPages, { sourceId: 's1', pageIds: ['p1'] });
+  assert.deepEqual(lastRef.remainingPages.map((page) => page.id), ['p3']);
+  assert.equal(lastRef.removedCount, 1);
+  assert.equal(lastRef.removeSource, true);
+
+  const fallback = removeCapturePages(pages, { sourceId: 's2' });
+  assert.deepEqual(fallback.remainingPages.map((page) => page.id), ['p1', 'p2']);
+  assert.equal(fallback.removedCount, 1);
+  assert.equal(fallback.removeSource, true);
+});
+
+test('shouldCleanupEmptyScanDoc cleans up empty new or preserved documents regardless of count', () => {
+  assert.equal(shouldCleanupEmptyScanDoc({ currentDoc: null, preservedAsNew: false, target: { id: 'd1', pages: [] } }), true);
+  assert.equal(shouldCleanupEmptyScanDoc({ currentDoc: { id: 'orig' }, preservedAsNew: true, target: { id: 'd2', pages: [] } }), true);
+  assert.equal(shouldCleanupEmptyScanDoc({ currentDoc: { id: 'orig' }, preservedAsNew: false, target: { id: 'orig', pages: [] } }), false);
+  assert.equal(shouldCleanupEmptyScanDoc({ currentDoc: null, preservedAsNew: false, target: { id: 'd1', pages: [{ id: 'p1' }] } }), false);
+  assert.equal(shouldCleanupEmptyScanDoc({ currentDoc: null, preservedAsNew: false, target: null }), false);
 });
 
 test('inline preview pill supports rotate, filter cycling, URL revocation, and fits 390x844 mobile viewport', { timeout: 60_000 }, async (t) => {
@@ -354,6 +408,9 @@ test('IndexedDB conflict during rotate or retake shows status message without cl
   await page.waitForFunction(() => document.querySelector('.scan-status')?.textContent?.includes('다른 탭에서 문서가 변경됐어요'));
   assert.equal(await dialog.isVisible(), true);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  assert.equal(await dialog.locator('[data-capture-count]').textContent(), '1');
+  assert.equal(await dialog.locator('[data-quick-actions]').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-capture-retake]')), true);
 
   await context.close();
 });

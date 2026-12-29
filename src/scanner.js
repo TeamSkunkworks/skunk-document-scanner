@@ -528,6 +528,8 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
   const filterButton = dialog.querySelector('[data-capture-filter]');
   const filterLabel = dialog.querySelector('[data-capture-filter-label]');
   const dismissButton = dialog.querySelector('[data-capture-dismiss]');
+  const supportsCapturePreview = Boolean(previewButton && quickActions);
+  const canFocusControl = (element) => Boolean(element && !element.disabled && !element.hidden && !element.closest('[hidden]'));
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const mutedMessage = '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.';
   const unmutedMessage = '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.';
@@ -576,7 +578,7 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
     const count = Number(capture.count ?? 0);
     saved += count;
     syncDoneLabel();
-    if (!importOnly && count > 0 && capture.sourceId) {
+    if (supportsCapturePreview && count > 0 && capture.sourceId) {
       captures.push({
         count,
         sourceId: capture.sourceId,
@@ -1294,11 +1296,12 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
         ? '최근 촬영한 페이지를 지웠어요. 다시 촬영해 주세요.'
         : '최근 촬영한 페이지를 지웠어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
+      syncCapturePreview();
       say(message(error, '최근 촬영한 페이지를 삭제하지 못했어요. 다시 시도해 주세요.'));
     } finally {
       lock(false);
       if (!busy && !ended && dialog.open) {
-        finishFocus?.(!shutter?.disabled ? shutter : !startButton?.disabled && !startOverlay?.hidden ? startButton : done);
+        finishFocus?.(canFocusControl(retakeButton) ? retakeButton : canFocusControl(shutter) ? shutter : canFocusControl(startButton) ? startButton : done);
       }
     }
   }
@@ -1311,17 +1314,18 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
     say(progressText);
     try {
       const updated = await onUpdateCapture({ sourceId: current.sourceId, pageIds: current.pageIds }, patch);
-      if (updated?.thumbnail !== undefined) current.thumbnail = updated.thumbnail;
+      if (updated && 'thumbnail' in updated) current.thumbnail = updated.thumbnail ?? null;
       if (updated?.filter) current.filter = updated.filter;
       if (typeof updated?.turns === 'number') current.turns = updated.turns;
       syncCapturePreview();
       say(doneText(current));
     } catch (error) {
+      syncCapturePreview();
       say(message(error, '촬영본을 다시 보정하지 못했어요. 다시 시도해 주세요.'));
     } finally {
       lock(false);
       if (!busy && !ended && dialog.open) {
-        finishFocus?.(triggerButton && !triggerButton.disabled && !triggerButton.closest('[hidden]') ? triggerButton : previewButton && !previewButton.hidden ? previewButton : done);
+        finishFocus?.(canFocusControl(triggerButton) ? triggerButton : canFocusControl(previewButton) ? previewButton : done);
       }
     }
   }

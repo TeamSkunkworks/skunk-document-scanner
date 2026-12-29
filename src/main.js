@@ -5,6 +5,7 @@ import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, record
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
+import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
@@ -1330,18 +1331,19 @@ async function scan(doc, importOnly, trigger) {
         } finally {
           if (!pixels) raw.close?.();
         }
-      }, async onRemoveCapture({ sourceId }) {
-        if (!target || !sourceId) return { removedCount: 0 };
-        const remainingPages = target.pages.filter((item) => item.sourceId !== sourceId);
-        const removedCount = target.pages.length - remainingPages.length;
+      }, async onRemoveCapture({ sourceId, pageIds }) {
+        if (!target || (!sourceId && !(Array.isArray(pageIds) && pageIds.length))) return { removedCount: 0 };
+        const { remainingPages, removedCount, removeSource } = removeCapturePages(target.pages, { sourceId, pageIds });
         if (!removedCount) return { removedCount: 0 };
-        target = await saveDoc({ ...target, pages: remainingPages }, { removedSources: [sourceId] });
+        const saveOptions = removeSource ? { removedSources: [sourceId] } : undefined;
+        target = await saveDoc({ ...target, pages: remainingPages }, saveOptions);
+        const matchesRemoved = capturePageMatcher({ sourceId, pageIds });
         for (let index = added.length - 1; index >= 0; index -= 1) {
-          if (added[index].sourceId === sourceId) added.splice(index, 1);
+          if (matchesRemoved(added[index])) added.splice(index, 1);
         }
         newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
         return { removedCount };
-      }, async onUpdateCapture({ sourceId }, { filter, turns } = {}) {
+      }, async onUpdateCapture({ sourceId, pageIds }, { filter, turns } = {}) {
         if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
         const original = await library.source(sourceId);
         if (!original) throw new Error('원본 사진을 찾지 못했어요.');
@@ -1369,15 +1371,7 @@ async function scan(doc, importOnly, trigger) {
               }
             }
           }));
-          const updatedPages = target.pages.map((item) => {
-            if (item.sourceId !== sourceId) return item;
-            const output = rendered[item.side] ?? rendered[0];
-            if (!output) return item;
-            const nextPage = { ...item, image: output.image, width: output.width, height: output.height, ocr: null };
-            if (output.thumbnail) nextPage.thumbnail = output.thumbnail;
-            else delete nextPage.thumbnail;
-            return nextPage;
-          });
+          const updatedPages = applyCaptureUpdate(target.pages, { sourceId, pageIds }, rendered);
           target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
           return {
             thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
@@ -1408,14 +1402,16 @@ async function scan(doc, importOnly, trigger) {
           ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
           : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
         const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-        if (!count && !currentDoc && target && target.pages.length === 0) {
+        if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
           const emptyDoc = target;
           target = null;
           clearDeletedDocumentState(emptyDoc.id);
-          void library.remove(emptyDoc).catch(() => {});
+          void library.remove(emptyDoc).catch((error) => {
+            recordStorageWriteFailure('remove', error);
+          });
           if (!historyPop && !routeId()) render();
         }
-        if (count) {
+        if (count && target) {
           storageUI.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
