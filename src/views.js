@@ -1,4 +1,5 @@
 import { SEARCH_EXCERPT_LIMIT, pageThumbnail, summaryThumbnail } from './store.js';
+import { selectionOrderMap } from './main/library-selection.js';
 import { contextualLabel, escape, icon } from './ui.js';
 import { storageStatusCopy } from './storage.js';
 
@@ -136,6 +137,7 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
         <div class="library-selection-actions">
           <button type="button" class="button secondary" data-action="select-all-visible">${icon('check')}전체 선택</button>
           <button type="button" class="button secondary" data-action="clear-selection">${icon('x')}전체 해제</button>
+          <button type="button" class="button primary" data-action="merge-selected"${selectedCount < 2 ? ' disabled' : ''}>${icon('merge')}문서 합치기</button>
           <button type="button" class="button secondary" data-action="backup-selected"${selectedCount ? '' : ' disabled'}>${icon('download')}선택 백업 만들기</button>
           <button type="button" class="button danger" data-action="delete-selected"${selectedCount ? '' : ' disabled'}>${icon('trash')}선택 문서 삭제</button>
         </div>
@@ -191,6 +193,7 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
 export function libraryResults(docs, query, imageURL, expandedIds = new Set(), selection = {}) {
   const selectionMode = Boolean(selection?.mode);
   const selectedIds = selection?.selectedIds ?? new Set();
+  const orderMap = selection?.orderMap ?? selectionOrderMap(selectedIds);
   if (!docs.length) return `<div class="empty-state">
     <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
     <h3>${query ? '검색 결과가 없어요' : '아직 스캔한 문서가 없어요'}</h3>
@@ -200,8 +203,10 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set(), s
   return `<div class="document-grid">${docs.map((doc) => {
     const cover = summaryThumbnail(doc);
     const hasOcr = (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0;
-    return `<div class="document-card${selectionMode && selectedIds.has(doc.id) ? ' selected' : ''}" data-doc-id="${escape(doc.id)}">
-    ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${selectedIds.has(doc.id) ? ' checked' : ''}><span>선택</span></label>` : ''}
+    const isSelected = selectionMode && selectedIds.has(doc.id);
+    const order = isSelected ? orderMap.get(doc.id) : undefined;
+    return `<div class="document-card${isSelected ? ' selected' : ''}" data-doc-id="${escape(doc.id)}">
+    ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${isSelected ? ' checked' : ''}><span>선택</span><span class="selection-order-badge" data-selection-order${order ? ` aria-label="합치기 순서 ${order}번"` : ' hidden'}>${order ?? ''}</span></label>` : ''}
     <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
     <span class="card-cover">${cover ? `<img src="${imageURL(cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
       <span class="page-chip">${doc.pageCount}장</span></span>
@@ -251,9 +256,15 @@ export function syncPageOcrChip(container, pageState) {
   }
 }
 
-export function documentView(doc, selected, imageURL) {
+export function documentView(doc, selected, imageURL, pageSelection = {}) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
+  const pageSelectionMode = Boolean(pageSelection?.mode) && count > 0;
+  const selectedPageIds = pageSelection?.selectedIds ?? new Set();
+  const selectedPageCount = pageSelectionMode
+    ? doc.pages.filter((item) => selectedPageIds.has(item.id)).length
+    : 0;
+  const hasOtherDocuments = Boolean(pageSelection?.hasOtherDocuments);
   const pageState = selected ? documentPageState(index, count, selected) : null;
   const pageCounter = pageState?.hasMultiplePages
     ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
@@ -296,11 +307,35 @@ export function documentView(doc, selected, imageURL) {
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
       <aside class="page-stack" aria-label="페이지 목록">
-        <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>
-        <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${escape(page.id)}"${selected === page ? ' aria-current="true"' : ''}>
+        <header class="stack-title">
+          <div class="stack-title-main"><h2>페이지</h2><span class="count">${count}</span></div>
+          <button type="button" class="button secondary stack-select-toggle" data-action="toggle-page-selection" aria-pressed="${pageSelectionMode ? 'true' : 'false'}"${count ? '' : ' disabled'}>페이지 선택</button>
+        </header>
+        <div class="page-selection-bar" data-page-selection-bar role="group" aria-label="선택한 페이지 작업"${pageSelectionMode ? '' : ' hidden'}>
+          <div class="page-selection-top">
+            <p class="selection-count" role="status" aria-live="polite" tabindex="-1" data-page-selection-count>${selectedPageCount}장 선택됨</p>
+            <div class="page-selection-quick">
+              <button type="button" class="text-button" data-action="select-all-pages"${!pageSelectionMode || !count || selectedPageCount >= count ? ' disabled' : ''}>전체 선택</button>
+              <button type="button" class="text-button" data-action="clear-page-selection"${!pageSelectionMode || !selectedPageCount ? ' disabled' : ''}>해제</button>
+            </div>
+          </div>
+          <div class="page-selection-actions">
+            <button type="button" class="button secondary" data-action="move-pages"${!pageSelectionMode || !selectedPageCount || !hasOtherDocuments ? ' disabled' : ''}>${icon('move-doc')}다른 문서로 이동</button>
+            <button type="button" class="button primary" data-action="split-pages"${!pageSelectionMode || !selectedPageCount ? ' disabled' : ''}>${icon('split')}새 문서로 분리</button>
+          </div>
+        </div>
+        <div class="page-list">${doc.pages.map((page, i) => {
+          const rowButton = `<button type="button" class="page-row" data-action="page" data-id="${escape(page.id)}"${selected === page ? ' aria-current="true"' : ''}>
           <span class="page-thumb"><img src="${imageURL(pageThumbnail(page))}" alt="" loading="lazy" decoding="async"></span>
           <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${icon('chevron')}
-        </button>`).join('')}</div>
+        </button>`;
+          if (!pageSelectionMode) return rowButton;
+          const isChecked = selectedPageIds.has(page.id);
+          return `<div class="page-row-item${isChecked ? ' selected' : ''}">
+          <label class="page-select"><input type="checkbox" data-select-page="${escape(page.id)}" aria-label="${i + 1}페이지 선택"${isChecked ? ' checked' : ''}></label>
+          ${rowButton}
+        </div>`;
+        }).join('')}</div>
         <div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>
           <button type="button" class="button quiet" data-action="import">${icon('images')}사진 추가</button></div>
       </aside>

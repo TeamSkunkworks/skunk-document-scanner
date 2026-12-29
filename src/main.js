@@ -1,11 +1,11 @@
 import './style.css';
-import { openConfirm, openRename } from './actions/dialogs.js';
+import { openConfirm, openMergeDialog, openMovePagesDialog, openRename, openSplitDocumentDialog } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
-import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
+import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments, pruneSelectedPages, selectedPagesInOrder, selectionOrderList, selectionOrderMap } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -52,6 +52,8 @@ let sort = 'newest';
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
+let pageSelectionMode = false;
+const selectedPageIds = new Set();
 const SEARCH_DEBOUNCE_MS = 150;
 let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
@@ -181,7 +183,11 @@ function libraryCardHitsKey(doc) {
 
 function createLibraryCard(doc, needle) {
   const template = document.createElement('template');
-  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs, { mode: selectionMode, selectedIds: selectedDocIds });
+  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs, {
+    mode: selectionMode,
+    selectedIds: selectedDocIds,
+    orderMap: selectionOrderMap(selectedDocIds, summaries?.keys()),
+  });
   return template.content.querySelector('.document-card');
 }
 
@@ -339,14 +345,67 @@ function syncSelectionUI() {
     selectAllButton.disabled = !selectionMode || !visibleDocIds.length
       || visibleDocIds.every((docId) => selectedDocIds.has(docId));
   }
+  const mergeButton = bar.querySelector('[data-action="merge-selected"]');
+  if (mergeButton) mergeButton.disabled = !selectionMode || selectedDocIds.size < 2;
   for (const action of ['clear-selection', 'backup-selected', 'delete-selected']) {
     const button = bar.querySelector(`[data-action="${action}"]`);
     if (button) button.disabled = !selectionMode || !selectedDocIds.size;
   }
+  const orderMap = selectionOrderMap(selectedDocIds, summaries?.keys());
   for (const input of app.querySelectorAll('[data-select-doc]')) {
-    const isSelected = selectedDocIds.has(input.dataset.selectDoc);
+    const docId = input.dataset.selectDoc;
+    const isSelected = selectedDocIds.has(docId);
+    const order = isSelected ? orderMap.get(docId) : undefined;
     input.checked = isSelected;
-    input.closest('.document-card')?.classList.toggle('selected', isSelected);
+    const card = input.closest('.document-card');
+    card?.classList.toggle('selected', isSelected);
+    const badge = card?.querySelector('[data-selection-order]');
+    if (badge) {
+      badge.hidden = !order;
+      badge.textContent = order ? String(order) : '';
+      if (order) badge.setAttribute('aria-label', `합치기 순서 ${order}번`);
+      else badge.removeAttribute('aria-label');
+    }
+  }
+}
+
+function prunePageSelection(doc = activeDoc) {
+  if (!doc?.pages?.length) {
+    pageSelectionMode = false;
+    selectedPageIds.clear();
+    return;
+  }
+  pruneSelectedPages(selectedPageIds, doc.pages);
+}
+
+function syncPageSelectionUI() {
+  prunePageSelection(activeDoc);
+  const count = activeDoc?.pages?.length ?? 0;
+  const selectedCount = selectedPageIds.size;
+  const hasOtherDocuments = (summaries?.size ?? 0) > 1;
+  const toggle = app.querySelector('[data-action="toggle-page-selection"]');
+  if (toggle) {
+    toggle.setAttribute('aria-pressed', pageSelectionMode ? 'true' : 'false');
+    toggle.disabled = !count;
+  }
+  const bar = app.querySelector('[data-page-selection-bar]');
+  if (bar) {
+    bar.hidden = !pageSelectionMode;
+    const countNode = bar.querySelector('[data-page-selection-count]');
+    if (countNode) countNode.textContent = `${selectedCount}장 선택됨`;
+    const selectAllButton = bar.querySelector('[data-action="select-all-pages"]');
+    if (selectAllButton) selectAllButton.disabled = !pageSelectionMode || !count || selectedCount >= count;
+    const clearButton = bar.querySelector('[data-action="clear-page-selection"]');
+    if (clearButton) clearButton.disabled = !pageSelectionMode || !selectedCount;
+    const moveButton = bar.querySelector('[data-action="move-pages"]');
+    if (moveButton) moveButton.disabled = !pageSelectionMode || !selectedCount || !hasOtherDocuments;
+    const splitButton = bar.querySelector('[data-action="split-pages"]');
+    if (splitButton) splitButton.disabled = !pageSelectionMode || !selectedCount;
+  }
+  for (const input of app.querySelectorAll('[data-select-page]')) {
+    const isSelected = selectedPageIds.has(input.dataset.selectPage);
+    input.checked = isSelected;
+    input.closest('.page-row-item')?.classList.toggle('selected', isSelected);
   }
 }
 
@@ -649,7 +708,14 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    prunePageSelection(doc);
+    documentMediaUrls.reconcile(doc, page, (imageURL) => {
+      app.innerHTML = frame(documentView(doc, page, imageURL, {
+        mode: pageSelectionMode,
+        selectedIds: selectedPageIds,
+        hasOtherDocuments: (summaries?.size ?? 0) > 1,
+      }), false);
+    });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
@@ -690,7 +756,11 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
   pageId = doc
     ? resolveReadingPageId({ explicitPageId: selected, storedPageId: loadReadingPageId(readingStorage(), doc.id), pages: doc.pages })
     : undefined;
-  if (moved) storageUI.clearMessage();
+  if (moved) {
+    pageSelectionMode = false;
+    selectedPageIds.clear();
+    storageUI.clearMessage();
+  }
   setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
   else if (moved && userInitiated) {
@@ -1209,6 +1279,190 @@ function openSelectedDelete() {
   });
 }
 
+async function openMergeSelected() {
+  const docIds = selectionOrderList(selectedDocIds, summaries.keys());
+  if (docIds.length < 2) return;
+  const loaded = await Promise.all(docIds.map((docId) => library.get(docId)));
+  if (activeDoc !== null || !selectionMode) return;
+  if (loaded.some((doc) => !doc)) {
+    await refreshSummaries();
+    refreshResults();
+    toast('선택한 문서 중 일부가 이미 삭제되어 목록을 새로 불러왔어요.');
+    return;
+  }
+  openMergeDialog({
+    docs: loaded,
+    async merge({ title, keepSources }) {
+      try {
+        return await library.mergeDocuments(loaded, { title, keepSources, makeId: id });
+      } catch (error) {
+        recordStorageWriteFailure('merge', error);
+        throw error;
+      }
+    },
+    async onReload() {
+      await refreshSummaries();
+      refreshResults();
+      toast('최신 문서 목록을 불러왔어요.');
+    },
+    onSaved(result) {
+      summaries.set(result.doc.id, result.summary);
+      dropLegacyOcrPages(result.doc.id);
+      for (const removedId of result.removedDocIds) clearDeletedDocumentState(removedId);
+      selectionMode = false;
+      selectedDocIds.clear();
+      pruneSelection();
+      pruneLibraryUrls();
+      void storageUI.refreshStatus();
+      go(result.doc, result.doc.pages[0]?.id, false, '[data-document-title]');
+      const notice = `문서 ${loaded.length}개를 ‘${result.doc.title}’로 합쳤어요.`;
+      toast(notice);
+      announce(notice);
+    },
+  });
+}
+
+function openMovePages() {
+  const { doc } = current();
+  if (!doc) return;
+  const selectedPages = selectedPagesInOrder(selectedPageIds, doc.pages);
+  if (!selectedPages.length) return;
+  const targets = [...summaries.values()]
+    .filter((summary) => summary.id !== doc.id)
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  if (!targets.length) {
+    toast('이동할 다른 문서가 없어요.');
+    return;
+  }
+  const sourceDoc = doc;
+  const pageNumbers = selectedPages.map((item) => sourceDoc.pages.indexOf(item) + 1);
+  const moveIds = selectedPages.map((item) => item.id);
+  const targetRevisions = new Map(targets.map((summary) => [summary.id, summary.revision ?? 0]));
+  openMovePagesDialog({
+    sourceDoc,
+    pageNumbers,
+    targets,
+    async move(targetId) {
+      const targetDoc = await library.get(targetId);
+      if (!targetDoc) {
+        throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: targetId, code: 'deleted' });
+      }
+      const expectedTarget = { ...targetDoc, revision: targetRevisions.get(targetId) ?? targetDoc.revision };
+      try {
+        return await library.movePagesBetweenDocuments(sourceDoc, expectedTarget, moveIds, { makeId: id });
+      } catch (error) {
+        recordStorageWriteFailure('move-pages', error);
+        throw error;
+      }
+    },
+    async onReload() {
+      await refreshSummaries();
+      const latest = await library.get(sourceDoc.id);
+      pageSelectionMode = false;
+      selectedPageIds.clear();
+      if (!latest) {
+        clearDeletedDocumentState(sourceDoc.id);
+        go(null, undefined, true, '[data-library-title]');
+      } else {
+        activeDoc = latest;
+        render('[data-action="toggle-page-selection"]');
+      }
+      toast('최신 문서 내용을 불러왔어요.');
+    },
+    onSaved(result) {
+      summaries.set(result.targetDoc.id, result.targetSummary);
+      libraryCards.delete(result.targetDoc.id);
+      dropLegacyOcrPages(result.targetDoc.id);
+      if (result.sourceDeleted) {
+        clearDeletedDocumentState(sourceDoc.id);
+      } else {
+        summaries.set(result.sourceDoc.id, result.sourceSummary);
+        libraryCards.delete(result.sourceDoc.id);
+        dropLegacyOcrPages(result.sourceDoc.id);
+      }
+      pageSelectionMode = false;
+      selectedPageIds.clear();
+      pruneSelection();
+      pruneLibraryUrls();
+      void storageUI.refreshStatus();
+      const movedCount = result.movedPages.length;
+      if (result.sourceDeleted) {
+        go(result.targetDoc, result.movedPages[0]?.id, false, '[data-document-title]');
+        const notice = `‘${result.targetDoc.title}’에 ${movedCount}장을 이동하고 빈 문서를 삭제했어요.`;
+        toast(notice);
+        announce(notice);
+      } else {
+        activeDoc = result.sourceDoc;
+        if (!result.sourceDoc.pages.some((item) => item.id === pageId)) {
+          pageId = result.sourceDoc.pages[0]?.id;
+        }
+        render('[data-action="toggle-page-selection"]');
+        const notice = `‘${result.targetDoc.title}’에 ${movedCount}장을 이동했어요.`;
+        toast(notice);
+        announce(notice);
+      }
+    },
+  });
+}
+
+function openSplitPages() {
+  const { doc } = current();
+  if (!doc) return;
+  const selectedPages = selectedPagesInOrder(selectedPageIds, doc.pages);
+  if (!selectedPages.length) return;
+  const sourceDoc = doc;
+  const pageNumbers = selectedPages.map((item) => sourceDoc.pages.indexOf(item) + 1);
+  const splitIds = selectedPages.map((item) => item.id);
+  openSplitDocumentDialog({
+    sourceDoc,
+    pageNumbers,
+    async split(title) {
+      try {
+        return await library.splitDocument(sourceDoc, splitIds, { title, makeId: id });
+      } catch (error) {
+        recordStorageWriteFailure('split-doc', error);
+        throw error;
+      }
+    },
+    async onReload() {
+      await refreshSummaries();
+      const latest = await library.get(sourceDoc.id);
+      pageSelectionMode = false;
+      selectedPageIds.clear();
+      if (!latest) {
+        clearDeletedDocumentState(sourceDoc.id);
+        go(null, undefined, true, '[data-library-title]');
+      } else {
+        activeDoc = latest;
+        render('[data-action="toggle-page-selection"]');
+      }
+      toast('최신 문서 내용을 불러왔어요.');
+    },
+    onSaved(result) {
+      summaries.set(result.createdDoc.id, result.createdSummary);
+      dropLegacyOcrPages(result.createdDoc.id);
+      if (result.sourceDeleted) {
+        clearDeletedDocumentState(sourceDoc.id);
+      } else {
+        summaries.set(result.sourceDoc.id, result.sourceSummary);
+        libraryCards.delete(result.sourceDoc.id);
+        dropLegacyOcrPages(result.sourceDoc.id);
+      }
+      pageSelectionMode = false;
+      selectedPageIds.clear();
+      pruneSelection();
+      pruneLibraryUrls();
+      void storageUI.refreshStatus();
+      go(result.createdDoc, result.createdDoc.pages[0]?.id, false, '[data-document-title]');
+      const notice = result.sourceDeleted
+        ? `‘${result.createdDoc.title}’로 ${result.createdDoc.pages.length}장을 분리하고 빈 문서를 삭제했어요.`
+        : `‘${result.createdDoc.title}’로 ${result.createdDoc.pages.length}장을 분리했어요.`;
+      toast(notice);
+      announce(notice);
+    },
+  });
+}
+
 async function openBackupRestore(trigger) {
   await runLazyWorkflow('restore-backup', () => activeDoc === null, async () => {
     const { openRestoreDialog } = await import('./actions/backup.js');
@@ -1620,6 +1874,7 @@ app.addEventListener('click', async (event) => {
         selectionMode = !selectionMode;
         if (!selectionMode) selectedDocIds.clear();
         refreshResults();
+        announce(selectionMode ? '문서 선택 모드를 켰어요.' : '문서 선택 모드를 껐어요.');
         break;
       }
       case 'select-all-visible': {
@@ -1632,8 +1887,32 @@ app.addEventListener('click', async (event) => {
         syncSelectionUI();
         break;
       }
+      case 'merge-selected': await openMergeSelected(); break;
       case 'backup-selected': await openSelectedBackup(button); break;
       case 'delete-selected': openSelectedDelete(); break;
+      case 'toggle-page-selection': {
+        if (!doc?.pages?.length) break;
+        pageSelectionMode = !pageSelectionMode;
+        if (!pageSelectionMode) selectedPageIds.clear();
+        render('[data-action="toggle-page-selection"]');
+        announce(pageSelectionMode ? '페이지 선택 모드를 켰어요.' : '페이지 선택 모드를 껐어요.');
+        break;
+      }
+      case 'select-all-pages': {
+        if (!doc?.pages?.length) break;
+        for (const item of doc.pages) selectedPageIds.add(item.id);
+        syncPageSelectionUI();
+        announce(`${selectedPageIds.size}장 모두 선택했어요.`);
+        break;
+      }
+      case 'clear-page-selection': {
+        selectedPageIds.clear();
+        syncPageSelectionUI();
+        announce('페이지 선택을 해제했어요.');
+        break;
+      }
+      case 'move-pages': openMovePages(); break;
+      case 'split-pages': openSplitPages(); break;
       case 'backup-doc': await openDocumentBackup(doc, button); break;
       case 'backup-library': await openLibraryBackup(button); break;
       case 'restore-backup': await openBackupRestore(button); break;
@@ -1865,6 +2144,19 @@ app.addEventListener('change', (event) => {
     if (selectInput.checked) selectedDocIds.add(docId);
     else selectedDocIds.delete(docId);
     syncSelectionUI();
+    return;
+  }
+  const selectPageInput = event.target.closest?.('[data-select-page]');
+  if (selectPageInput) {
+    const targetPageId = selectPageInput.dataset.selectPage;
+    if (!targetPageId || !activeDoc?.pages?.some((item) => item.id === targetPageId)) {
+      selectPageInput.checked = false;
+      syncPageSelectionUI();
+      return;
+    }
+    if (selectPageInput.checked) selectedPageIds.add(targetPageId);
+    else selectedPageIds.delete(targetPageId);
+    syncPageSelectionUI();
     return;
   }
   if (event.target.id === 'document-sort') {
