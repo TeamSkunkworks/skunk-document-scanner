@@ -390,6 +390,7 @@ dialog::backdrop { background: var(--backdrop); }
 .scanner-dialog { width: 670px; }
 .scanner-body { padding: 14px 17px 17px; }
 .scanner-options { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 11px; }
+.scanner-mode-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .segmented { display: inline-flex; gap: 3px; min-width: 0; margin: 0; padding: 3px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--segmented-bg); }
 .segmented label { position: relative; cursor: pointer; }
 .segmented input { position: absolute; opacity: 0; }
@@ -446,6 +447,7 @@ dialog::backdrop { background: var(--backdrop); }
 .editor-display { position: sticky; top: 0; align-self: start; z-index: 1; min-width: 0; background: var(--white); }
 .edit-tabs { margin-bottom: 9px; }
 .crop-stage, .result-stage { display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; overflow: hidden; border-radius: 11px; background: var(--stage-bg); touch-action: none; }
+.crop-stage { position: relative; }
 .crop-stage.zoomed, .result-stage.zoomed { cursor: grab; }
 .crop-stage.dragging, .result-stage.dragging { cursor: grabbing; }
 .editor-zoom-tools { margin-bottom: 9px; }
@@ -458,6 +460,8 @@ dialog::backdrop { background: var(--backdrop); }
 .corner-handle { display: grid; position: absolute; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 50%; padding: 0; transform: translate(-50%, -50%) scale(var(--zoom-inverse, 1)); background: transparent; cursor: move; touch-action: none; }
 .corner-handle::before { content: ''; width: 15px; height: 15px; background: #bcf3b3; border: 2px solid #174837; border-radius: 50%; box-shadow: 0 0 0 1px #fff; }
 .corner-handle.selected::before { background: #fff; border-color: #112f22; box-shadow: 0 0 0 3px #2b7958; transform: scale(1.18); }
+.crop-magnifier { position: absolute; top: 0; left: 0; z-index: 2; width: 104px; height: 104px; padding: 2px; border: 2px solid #174837; border-radius: 50%; background: #fff; box-shadow: 0 8px 22px #10251c47; overflow: hidden; pointer-events: none; user-select: none; }
+.crop-magnifier canvas { display: block; width: 100%; height: 100%; border-radius: 50%; }
 .result-stage.erasing canvas { cursor: crosshair; }
 .erase-target { position: absolute; width: 26px; height: 26px; transform: translate(-50%, -50%) scale(var(--zoom-inverse, 1)); border: 2px solid #174837; border-radius: 50%; background: #bcf3b366; box-shadow: 0 0 0 2px #fff; padding: 0; pointer-events: none; }
 .erase-target:focus-visible { outline: 3px solid #174837; outline-offset: 2px; box-shadow: 0 0 0 6px #fff; }
@@ -478,6 +482,13 @@ dialog::backdrop { background: var(--backdrop); }
 .erase-coords .field input[type=number] { min-height: 34px; padding: 4px 7px; font-size: 12px; }
 [data-erase-tools] .field-hint, [data-erase-tools] .field-error:not(:empty) { margin-top: 6px; }
 .edit-controls .button { min-height: 34px; padding: 5px 8px; font-size: 12px; }
+.tone-controls { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.tone-field { gap: 4px; }
+.tone-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tone-header label { color: var(--ink); font-size: 12px; font-weight: 700; }
+.tone-value { color: var(--green); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tone-field input[type=range] { margin: 2px 0; }
+.tone-reset { align-self: flex-end; min-height: 30px; padding: 4px 8px; }
 .edit-pair { display: flex; flex-wrap: wrap; gap: 3px; }
 .erase-controls small { color: var(--muted); font-size: 11px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; }
 .field { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 700; }
@@ -595,6 +606,7 @@ dialog::backdrop { background: var(--backdrop); }
   .storage-panel.warning, .library-closed-notice { border-color: Highlight; }
   .shutter { outline-color: ButtonText; }
   .hero-kicker span { background: Highlight; forced-color-adjust: none; }
+  .crop-magnifier { border-color: Highlight; background: Canvas; box-shadow: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -661,8 +673,9 @@ dialog::backdrop { background: var(--backdrop); }
   .editor-body { grid-template-columns: minmax(0, 1fr); }
   .editor-display { position: static; }
   .edit-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
-  .scan-mode-controls, .mode-change-note, .crop-controls, .book-controls, .erase-controls { grid-column: 1 / -1; }
+  .scan-mode-controls, .mode-change-note, .tone-controls, .crop-controls, .book-controls, .erase-controls { grid-column: 1 / -1; }
   .crop-stage, .result-stage { height: clamp(185px, 34dvh, 330px); }
+  .crop-magnifier { width: 92px; height: 92px; }
   .source-sheet canvas, .result-stage canvas { max-height: calc(clamp(185px, 34dvh, 330px) - 26px); }
   .ocr-dialog.ocr-photo-open .ocr-correction-layout { grid-template-columns: minmax(0, 1fr); }
   .ocr-photo-viewport { height: clamp(180px, 34dvh, 300px); }

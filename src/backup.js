@@ -130,6 +130,9 @@ function validateSettings(settings, makeError) {
     if (key in settings && settings[key] !== undefined && !(Number.isInteger(settings[key]) && settings[key] >= 0 && settings[key] <= 3)) throw makeError();
   }
   if ('filter' in settings && settings.filter !== undefined && typeof settings.filter !== 'string') throw makeError();
+  for (const key of ['brightness', 'contrast']) {
+    if (key in settings && settings[key] !== undefined && !(Number.isInteger(settings[key]) && settings[key] >= -100 && settings[key] <= 100)) throw makeError();
+  }
   if ('straighten' in settings && settings.straighten !== undefined && typeof settings.straighten !== 'boolean') throw makeError();
   if ('erasures' in settings && settings.erasures !== undefined) {
     if (!Array.isArray(settings.erasures)) throw makeError();

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { launchChromium } from './launch-chromium.js';
 import { build, preview } from './test-vite.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from '../src/mode-change.js';
+import { canonicalSettingsKey, normalizeSettingsForCompare } from '../src/editor.js';
 
 function editedPage(id, sourceId, side, text, extra = {}) {
   return {
@@ -277,6 +278,43 @@ test('restructurePagesForModeChange replaces only source pages at the first sour
   assert.equal(next[3], last);
   const split = restructurePagesForModeChange([first, middle], 'other', [left, right]);
   assert.deepEqual(split.map((page) => page.id), ['b', 'd', 'c']);
+});
+
+test('describeModeChange and buildModeChangePages support rtl pageOrder when splitting to book', () => {
+  const pages = [
+    plainPage('a', 'other', 0),
+    editedPage('b', 'target', 0, '우좌 교정본'),
+  ];
+  const plan = describeModeChange(pages, 'target', 'book', 'rtl');
+  assert.equal(plan.pageOrder, 'rtl');
+  assert.match(plan.orderText, /2페이지가 오른쪽·왼쪽 두 장으로 나뉘어 2페이지와 3페이지 자리에 순서대로 들어가요/);
+  assert.match(plan.preservedText, /2페이지에 저장한 교정본은 오른쪽 페이지의 보관본으로 남아/);
+
+  let serial = 0;
+  const made = buildModeChangePages({
+    pages,
+    sourceId: 'target',
+    mode: 'book',
+    pageOrder: 'rtl',
+    renders: [
+      { image: 'left', width: 50, height: 80 },
+      { image: 'right', width: 60, height: 80 },
+    ],
+    makeId: () => `rtl-${serial += 1}`,
+    savedAt: 456,
+  });
+  assert.deepEqual(made.map((page) => page.id), ['rtl-1', 'rtl-2']);
+  assert.deepEqual(made.map((page) => page.side), [1, 0]);
+  assert.deepEqual(made.map((page) => page.image), ['right', 'left']);
+  assert.deepEqual(made[0].preservedOcr, { text: '우좌 교정본', reason: 'edit', savedAt: 456 });
+  assert.equal(made[1].preservedOcr, null);
+});
+
+test('normalizeSettingsForCompare normalizes pageOrder defaults and detects rtl change', () => {
+  const base = { mode: 'book', corners: [], split: null, turns: 0, spreadTurns: 0, filter: 'auto', straighten: true, erasures: [] };
+  assert.equal(canonicalSettingsKey(base), canonicalSettingsKey({ ...base, pageOrder: 'ltr' }));
+  assert.equal(normalizeSettingsForCompare(base).pageOrder, 'ltr');
+  assert.notEqual(canonicalSettingsKey(base), canonicalSettingsKey({ ...base, pageOrder: 'rtl' }));
 });
 
 async function createFixtures(browser) {
@@ -611,6 +649,61 @@ test('switching document to book and back leaves no dirty state, keeps edited OC
   assert.equal(await ocrAfter.getByLabel('현재 페이지 텍스트').inputValue(), '왕복 테스트 교정본');
   assert.equal(await ocrAfter.locator('[data-preserved-panel]').isVisible(), false);
   await ocrAfter.getByRole('button', { name: '닫기' }).click();
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('converting document to book with rtl order places right page first and attaches preserved OCR to it', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const fixtures = await createFixtures(browser);
+  const { page, errors, externalRequests } = await openScenario(browser, origin, t);
+
+  await importDocument(page, fixtures.single);
+  await page.getByRole('heading', { name: 'single' }).waitFor();
+  await saveEditedText(page, '우좌 변환 교정본');
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const editor = page.getByRole('dialog');
+  await waitForPreviewRender(page, () => editor.getByText('책 · 두 장', { exact: true }).click());
+  assert.equal(await editor.locator('[data-order-label]').textContent(), '페이지 순서: 좌→우');
+
+  await editor.locator('[data-swap-order]').click();
+  assert.equal(await editor.locator('[data-order-label]').textContent(), '페이지 순서: 우→좌');
+  const note = await editor.locator('[data-mode-note]').textContent();
+  assert.match(note, /1페이지가 오른쪽·왼쪽 두 장으로 나뉘어 1페이지와 2페이지 자리에 순서대로 들어가요/);
+  assert.match(note, /1페이지에 저장한 교정본은 오른쪽 페이지의 보관본으로 남아/);
+
+  await editor.getByRole('button', { name: '보정 저장' }).click();
+  const confirmPanel = editor.locator('[data-mode-confirm]');
+  await confirmPanel.waitFor({ state: 'visible' });
+  assert.match(await editor.locator('[data-mode-confirm-text]').textContent(), /오른쪽·왼쪽 두 장으로 나뉘어/);
+  await editor.locator('[data-mode-apply]').click();
+  await editor.waitFor({ state: 'hidden' });
+
+  await page.getByText('1 / 2', { exact: true }).waitFor();
+  const sides = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('skunk-scan');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const docs = await new Promise((resolve, reject) => {
+        const tx = db.transaction('documents', 'readonly');
+        const req = tx.objectStore('documents').getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return docs[0].pages.map((item) => ({ side: item.side, preserved: item.preservedOcr?.text ?? null }));
+    } finally {
+      db.close();
+    }
+  });
+  assert.deepEqual(sides, [
+    { side: 1, preserved: '우좌 변환 교정본' },
+    { side: 0, preserved: null },
+  ]);
 
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
