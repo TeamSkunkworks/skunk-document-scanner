@@ -7,6 +7,17 @@ export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
 
+export function normalizeToneValue(value) {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-100, Math.min(100, Math.round(value)));
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function formatToneValue(value) {
+  const normalized = normalizeToneValue(value);
+  return normalized > 0 ? `+${normalized}` : String(normalized);
+}
+
 export function sourceCanvasLabel(book) {
   return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
 }
@@ -18,6 +29,8 @@ export function resultCanvasLabel({ book, side } = {}) {
 
 export function editorMarkup({ book, settings, side, canApplyFilterToAll = false }) {
   const normalizedSide = normalizeSide(side);
+  const brightness = normalizeToneValue(settings.brightness);
+  const contrast = normalizeToneValue(settings.contrast);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
     <div class="editor-body">
@@ -41,7 +54,7 @@ export function editorMarkup({ book, settings, side, canApplyFilterToAll = false
         <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
           <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
-        </div></div>
+        </div><div class="crop-magnifier" data-crop-magnifier aria-hidden="true" hidden><canvas width="112" height="112"></canvas></div></div>
         <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
         <p class="editor-hint" data-crop-hint>모서리를 끌거나, 모서리를 선택해 방향키·이동 버튼으로 테두리에 맞춰 주세요.</p>
         <p class="editor-hint" data-result-hint hidden>저장 전 스캔 결과를 확인하세요.</p>
@@ -55,6 +68,23 @@ export function editorMarkup({ book, settings, side, canApplyFilterToAll = false
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${FILTER_OPTIONS.map(({ value, label }) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${label}</option>`).join('')}</select>${canApplyFilterToAll ? '<label class="switch filter-apply-all"><input type="checkbox" data-apply-filter-all>모든 페이지에 적용</label>' : ''}</div>
+        <div class="tone-controls" data-tone-controls>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-brightness">밝기</label>
+              <span class="tone-value" data-brightness-value>${formatToneValue(brightness)}</span>
+            </div>
+            <input id="scan-brightness" type="range" min="-100" max="100" step="1" value="${brightness}">
+          </div>
+          <div class="field tone-field">
+            <div class="tone-header">
+              <label for="scan-contrast">대비</label>
+              <span class="tone-value" data-contrast-value>${formatToneValue(contrast)}</span>
+            </div>
+            <input id="scan-contrast" type="range" min="-100" max="100" step="1" value="${contrast}">
+          </div>
+          <button type="button" class="button quiet tone-reset" data-tone-reset${brightness === 0 && contrast === 0 ? ' disabled' : ''}>밝기·대비 초기화</button>
+        </div>
         <div class="edit-pair">
           <button type="button" class="button secondary" data-rotate-left>${icon('rotate-left')}왼쪽으로 회전</button>
           <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
