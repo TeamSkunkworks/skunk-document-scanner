@@ -634,6 +634,7 @@ function showAdjacentPage(offset, navigationAction) {
 function render(focusTarget) {
   pageZoom.resetPinch();
   const active = document.activeElement;
+  const hadLiveFocus = Boolean(active && active !== document.body && app.contains(active));
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
   const { doc, page } = current();
   if (doc) {
@@ -665,9 +666,13 @@ function render(focusTarget) {
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
-  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) {
+  if (focusTarget === undefined) {
     // A same-tab reload can replace the page list after keyboard focus landed.
     // If that target is gone, keep the selected page row focused.
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  } else if (typeof focusTarget === 'string' && hadLiveFocus && active.matches('[data-action="page"]')) {
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  } else if (!applyFocusTarget(focusTarget)) {
     if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
   }
 }

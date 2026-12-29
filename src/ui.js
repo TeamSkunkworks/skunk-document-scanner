@@ -141,11 +141,12 @@ export function openDialog(className, content, onClose) {
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
-    onClose?.();
     const active = document.activeElement;
-    if (active && active !== document.body && active.isConnected) return;
-    if (previous?.isConnected) previous.focus({ preventScroll: true });
-    else restoreFocusDescriptor(previousDescriptor);
+    if (!(active && active !== document.body && active.isConnected)) {
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      else restoreFocusDescriptor(previousDescriptor);
+    }
+    onClose?.();
   }, { once: true });
   document.body.append(dialog);
   dialog.showModal();
