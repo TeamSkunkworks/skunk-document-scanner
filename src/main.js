@@ -1294,7 +1294,14 @@ async function openBulkFilter(doc, trigger) {
           return live;
         },
         async saveAsNew(targetFilter, { rendered, signal, onProgress }) {
-          const built = rendered ?? await runRender(live, targetFilter, { signal, onProgress });
+          const normalizedTarget = normalizeFilter(targetFilter);
+          let built = rendered && rendered.targetFilter === normalizedTarget && rendered.updatedSourceCount > 0
+            ? rendered
+            : null;
+          if (!built) {
+            live = await reloadDocument(currentDoc.id);
+            built = await runRender(live, normalizedTarget, { signal, onProgress });
+          }
           const { nextDoc, sources } = remapSourcesForNewDocument(built.nextDoc, built.updatedSources);
           const next = await saveAsNewDocument(nextDoc, { sources });
           live = next;
@@ -1469,7 +1476,7 @@ async function editPage(doc, page, isCurrent) {
       signal: options.signal,
       onProgress: options.onProgress,
     });
-    return { nextDoc: bulk.nextDoc, updatedSources: bulk.updatedSources, applied: true };
+    return { nextDoc: bulk.nextDoc, updatedSources: bulk.updatedSources, applied: bulk.updatedSourceCount > 0 };
   }
   async function buildEdited(baseDoc, settings, renderSide, options = {}) {
     if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {

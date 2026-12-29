@@ -247,6 +247,15 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
       assert.equal(afterEditor.sources[spreadSourceId].settings.filter, 'bw');
       assert.equal(afterEditor.sources[spreadSourceId].settings.turns, 0);
 
+      await page.getByRole('button', { name: '자르기 · 보정' }).click();
+      const editorNoop = page.getByRole('dialog');
+      await editorNoop.waitFor();
+      await editorNoop.getByLabel('모든 페이지에 적용').check();
+      await editorNoop.getByRole('button', { name: '보정 저장' }).click();
+      await editorNoop.waitFor({ state: 'hidden' });
+      await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
+      assert.equal(await page.getByText('모든 페이지에 색상을 적용하고 보정을 저장했어요.', { exact: true }).count(), 0);
+
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
@@ -308,6 +317,40 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
         assert.equal(finalState.sources[p.sourceId].settings.filter, 'bw');
       }
       assert.equal(await tabB.locator('[data-document-title]').textContent(), '다른 탭에서 바꾼 이름');
+
+      await tabB.getByRole('button', { name: '모든 페이지 색상' }).click();
+      const preserveDialog = tabB.getByRole('dialog');
+      await preserveDialog.waitFor();
+
+      await tabA.bringToFront();
+      await tabA.getByRole('button', { name: '문서 이름 변경' }).click();
+      const renameDialog2 = tabA.getByRole('dialog');
+      await renameDialog2.waitFor();
+      await renameDialog2.getByLabel('문서 이름').fill('최신 탭 제목');
+      await renameDialog2.getByRole('button', { name: '이름 저장' }).click();
+      await renameDialog2.waitFor({ state: 'hidden' });
+
+      await tabB.bringToFront();
+      await preserveDialog.getByText('회색조', { exact: true }).click();
+      await preserveDialog.getByRole('button', { name: '적용', exact: true }).click();
+      await preserveDialog.locator('[data-conflict-panel]').waitFor({ state: 'visible' });
+
+      await preserveDialog.getByText('원본 색상', { exact: true }).click();
+      await preserveDialog.locator('[data-conflict-preserve]').click();
+      await preserveDialog.waitFor({ state: 'hidden' });
+      await tabB.getByText('모든 페이지 색상을 새 문서로 따로 저장했어요.', { exact: true }).waitFor();
+
+      const newDocId = new URLSearchParams(new URL(tabB.url()).hash.slice(1)).get('doc');
+      assert.notEqual(newDocId, docId);
+      assert.equal(await tabB.locator('[data-document-title]').textContent(), '최신 탭 제목');
+      const preservedState = await readStoredState(tabB, newDocId);
+      const originalState = await readStoredState(tabB, docId);
+      for (const p of preservedState.pages) {
+        assert.equal(preservedState.sources[p.sourceId].settings.filter, 'color');
+      }
+      for (const p of originalState.pages) {
+        assert.equal(originalState.sources[p.sourceId].settings.filter, 'bw');
+      }
 
       assert.deepEqual(errors, []);
     } finally {

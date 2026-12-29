@@ -258,7 +258,9 @@ export function openBulkFilterDialog({
 
   dialog.addEventListener('change', (event) => {
     if (event.target.name === 'bulk-filter') {
-      selectedFilter = normalizeFilter(event.target.value);
+      const nextFilter = normalizeFilter(event.target.value);
+      if (nextFilter !== selectedFilter) lastRendered = null;
+      selectedFilter = nextFilter;
     }
   });
 
@@ -333,6 +335,7 @@ export function openBulkFilterDialog({
 
   conflict.cancelButton.addEventListener('click', () => {
     if (running) return;
+    lastRendered = null;
     conflict.clear();
     setStatus('선택한 색상은 그대로 남아 있어요.', false);
     applyButton.focus();
@@ -349,12 +352,14 @@ export function openBulkFilterDialog({
       await reload();
     } catch (error) {
       failed = true;
+      if (error?.code !== 'deleted') lastRendered = null;
       if (isLibraryConflict(error)) conflict.show(error);
       setStatus(message(error, '최신 버전을 불러오지 못했어요.'), false);
       return;
     } finally {
       setRunningState(false);
       if (failed && dialog.open) {
+        if (!conflict.isOpen()) applyButton.hidden = false;
         finishFocus?.(conflict.isOpen() ? conflict.primaryAction() : applyButton);
       }
     }
@@ -366,12 +371,15 @@ export function openBulkFilterDialog({
     if (running || !conflict.current() || typeof saveAsNew !== 'function') return;
     const finishFocus = handoffDialogFocus(dialog, conflict.preserveButton);
     const controller = new AbortController();
+    const reusableRendered = lastRendered && lastRendered.targetFilter === selectedFilter && lastRendered.updatedSourceCount > 0
+      ? lastRendered
+      : null;
     abortController = controller;
     setRunningState(true);
     setStatus('새 문서로 따로 저장하는 중…', true);
     try {
       await saveAsNew(selectedFilter, {
-        rendered: lastRendered,
+        rendered: reusableRendered,
         signal: controller.signal,
         onProgress({ current, total }) {
           progress.max = Math.max(1, total);
@@ -395,6 +403,7 @@ export function openBulkFilterDialog({
       if (abortController === controller) abortController = null;
       setRunningState(false);
       if (dialog.open) {
+        if (!conflict.isOpen()) applyButton.hidden = false;
         finishFocus?.(!conflict.preserveButton.hidden ? conflict.preserveButton : conflict.isOpen() ? conflict.primaryAction() : applyButton);
       }
     }

@@ -197,3 +197,123 @@ test('applyBulkFilterToDocument aborts cleanly mid-run and releases decoded bitm
   assert.equal(activeDecoded, 0);
   assert.equal(canvases.every((canvas) => canvas.width === 0 && canvas.height === 0), true);
 });
+
+test('applyBulkFilterToDocument passes onlySide for single-side book sources and releases sparse canvases', async () => {
+  const sources = new Map([
+    ['book-right', {
+      id: 'book-right',
+      blob: new Blob(['right-spread']),
+      settings: { mode: 'book', corners: [], split: 0.5, spreadTurns: 1, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+    }],
+    ['book-left', {
+      id: 'book-left',
+      blob: new Blob(['left-spread']),
+      settings: { mode: 'book', corners: [], split: 0.5, spreadTurns: 0, straighten: false, filter: 'color', turns: 2, erasures: [] },
+    }],
+  ]);
+  const doc = {
+    id: 'doc-single-side-book',
+    pages: [
+      { id: 'p-right', sourceId: 'book-right', side: 1, width: 100, height: 100, image: new Blob(['old-r']), ocr: { text: '오른쪽만 남은 페이지' } },
+      { id: 'p-left', sourceId: 'book-left', side: 0, width: 100, height: 100, image: new Blob(['old-l']), ocr: { text: '왼쪽만 남은 페이지' } },
+    ],
+  };
+
+  const renderOptions = [];
+  const createdCanvases = [];
+  let activeDecoded = 0;
+
+  const result = await applyBulkFilterToDocument({
+    doc,
+    targetFilter: 'bw',
+    async loadSources() {
+      return sources;
+    },
+    async decode(blob) {
+      activeDecoded += 1;
+      const label = await blob.text();
+      return {
+        label,
+        close() {
+          activeDecoded -= 1;
+        },
+      };
+    },
+    render(raw, settings, maxSide, option) {
+      renderOptions.push({ label: raw.label, option });
+      const pages = new Array(2);
+      const side = option?.onlySide;
+      const canvas = fakeCanvas(`${raw.label}:side${side}:${settings.filter}`, 500, 700);
+      createdCanvases.push(canvas);
+      pages[side] = canvas;
+      return pages;
+    },
+    async toBlob(canvas) {
+      return new Blob([canvas.tag]);
+    },
+    async toThumbnail(canvas) {
+      return new Blob([`thumb:${canvas.tag}`]);
+    },
+    async yieldTurn() {},
+  });
+
+  assert.equal(activeDecoded, 0);
+  assert.equal(createdCanvases.every((canvas) => canvas.width === 0 && canvas.height === 0), true);
+  assert.deepEqual(renderOptions, [
+    { label: 'right-spread', option: { onlySide: 1 } },
+    { label: 'left-spread', option: { onlySide: 0 } },
+  ]);
+  assert.equal(result.updatedSourceCount, 2);
+  assert.equal(await result.nextDoc.pages[0].image.text(), 'right-spread:side1:bw');
+  assert.equal(await result.nextDoc.pages[0].thumbnail.text(), 'thumb:right-spread:side1:bw');
+  assert.deepEqual(result.nextDoc.pages[0].ocr, { text: '오른쪽만 남은 페이지' });
+  assert.equal(await result.nextDoc.pages[1].image.text(), 'left-spread:side0:bw');
+  assert.equal(await result.nextDoc.pages[1].thumbnail.text(), 'thumb:left-spread:side0:bw');
+  assert.deepEqual(result.nextDoc.pages[1].ocr, { text: '왼쪽만 남은 페이지' });
+});
+
+test('applyBulkFilterToDocument throws and releases decoded bitmap when single-side book render returns missing canvas', async () => {
+  const sources = new Map([
+    ['book-missing', {
+      id: 'book-missing',
+      blob: new Blob(['missing-spread']),
+      settings: { mode: 'book', corners: [], split: 0.5, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+    }],
+  ]);
+  const doc = {
+    id: 'doc-missing-canvas',
+    pages: [
+      { id: 'p-right', sourceId: 'book-missing', side: 1, width: 100, height: 100, image: new Blob(['old-r']) },
+    ],
+  };
+
+  let closed = false;
+  await assert.rejects(
+    () => applyBulkFilterToDocument({
+      doc,
+      targetFilter: 'gray',
+      async loadSources() {
+        return sources;
+      },
+      async decode() {
+        return {
+          close() {
+            closed = true;
+          },
+        };
+      },
+      render() {
+        return new Array(2);
+      },
+      async toBlob() {
+        return new Blob(['unused']);
+      },
+      async toThumbnail() {
+        return null;
+      },
+      async yieldTurn() {},
+    }),
+    /페이지를 다시 렌더링하지 못했어요/,
+  );
+  assert.equal(closed, true);
+});
