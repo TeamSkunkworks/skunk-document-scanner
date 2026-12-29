@@ -185,8 +185,9 @@ test('OCR preparation and recognition failures expose diagnostics without privat
   await ocrDialog.getByRole('button', { name: '문자 인식 시작' }).click();
   await ocrDialog.getByText(/파일을 불러올 수 없습니다/).waitFor();
   const ocrFailureDialog = await openDiagnostics(page, ocrDialog);
+  await ocrFailureDialog.getByText(/네트워크 연결을 확인한 뒤 다시 시도해 주세요\./).waitFor();
   assert.deepEqual(await previewPayload(ocrFailureDialog), [
-    { operation: 'ocr', step: 'recognize', code: 'unknown', revision },
+    { operation: 'ocr', step: 'recognize', code: 'connection', revision },
     { operation: 'offline', step: 'prepare', code: 'integrity', revision },
   ]);
   await closeDiagnostics(page);
