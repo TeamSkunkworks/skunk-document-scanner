@@ -35,6 +35,114 @@ export function loadPdfImporter() {
   return import('./pdf-import.js');
 }
 
+export async function importPdfPages(blob, {
+  mode,
+  pageOrder,
+  fileKey,
+  signal,
+  onProgress,
+  onPageSaved,
+  decodeImage,
+  renderPages,
+  canvasBlob,
+  fullCorners,
+  createId,
+  getReceiving,
+  persistPages,
+  settleAll,
+  thumbnailOrNull,
+}) {
+  let pdfImport;
+  try {
+    pdfImport = await loadPdfImporter();
+  } catch (error) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error(PDF_IMPORT_OFFLINE_MESSAGE, { cause: error });
+    }
+    throw error;
+  }
+  let savedPageCount = 0;
+  await pdfImport.rasterizePdf(blob, {
+    signal,
+    onProgress,
+    async onPage({ blob: pageBlob, thumbnail, width, height }) {
+      if (signal?.aborted) throw new DOMException('PDF 가져오기를 중단했어요.', 'AbortError');
+      const source = {
+        id: createId(),
+        blob: pageBlob,
+        settings: {
+          mode,
+          ...(mode === 'book' ? { pageOrder } : {}),
+          corners: fullCorners(),
+          split: null,
+          straighten: false,
+          filter: 'color',
+          brightness: 0,
+          contrast: 0,
+          turns: 0,
+          erasures: [],
+        },
+      };
+      let pages;
+      if (mode === 'book') {
+        const raw = await decodeImage(pageBlob);
+        try {
+          const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
+          const ordered = pageOrder === 'rtl' && rendered.length === 2
+            ? [rendered[1], rendered[0]]
+            : rendered;
+          pages = await settleAll(ordered.map(async ({ canvas, side }) => {
+            try {
+              const sideThumbnail = await thumbnailOrNull(canvas);
+              return {
+                id: createId(),
+                sourceId: source.id,
+                side,
+                width: canvas.width,
+                height: canvas.height,
+                image: await canvasBlob(canvas),
+                ocr: null,
+                ...(sideThumbnail ? { thumbnail: sideThumbnail } : {}),
+                ...(fileKey ? { importedFileKey: fileKey } : {}),
+              };
+            } finally {
+              if (canvas) {
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+            }
+          }));
+        } finally {
+          raw.close?.();
+        }
+      } else {
+        pages = [{
+          id: createId(),
+          sourceId: source.id,
+          side: 0,
+          width,
+          height,
+          image: pageBlob,
+          ocr: null,
+          ...(thumbnail ? { thumbnail } : {}),
+          ...(fileKey ? { importedFileKey: fileKey } : {}),
+        }];
+      }
+      await persistPages(getReceiving(), pages, source);
+      savedPageCount += pages.length;
+      onPageSaved?.({
+        count: pages.length,
+        sourceId: source.id,
+        pageIds: pages.map((page) => page.id),
+        thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
+        filter: source.settings.filter,
+        turns: source.settings.turns,
+      });
+    },
+  });
+  return savedPageCount;
+}
+
 export function classifyPdfError(error) {
   if (error?.name === 'AbortError') return error;
   const name = String(error?.name ?? '');

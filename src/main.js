@@ -1282,99 +1282,25 @@ async function scan(doc, importOnly, trigger) {
         newest = pages[0].id;
       }
       openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
-        const { isPdfFile, loadPdfImporter, PDF_IMPORT_OFFLINE_MESSAGE } = await import('./vision/pdf-import-helpers.js');
+        const { isPdfFile, importPdfPages } = await import('./vision/pdf-import-helpers.js');
         if (!pixels && isPdfFile(blob)) {
-          let pdfImport;
-          try {
-            pdfImport = await loadPdfImporter();
-          } catch (error) {
-            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-              throw new Error(PDF_IMPORT_OFFLINE_MESSAGE, { cause: error });
-            }
-            throw error;
-          }
-          const pageOrder = normalizePageOrder(bookOrder);
-          let savedPageCount = 0;
-          await pdfImport.rasterizePdf(blob, {
+          return importPdfPages(blob, {
+            mode,
+            pageOrder: normalizePageOrder(bookOrder),
+            fileKey,
             signal,
             onProgress,
-            async onPage({ blob: pageBlob, thumbnail, width, height }) {
-              if (signal?.aborted) throw new DOMException('PDF 가져오기를 중단했어요.', 'AbortError');
-              const source = {
-                id: id(),
-                blob: pageBlob,
-                settings: {
-                  mode,
-                  ...(mode === 'book' ? { pageOrder } : {}),
-                  corners: fullCorners(),
-                  split: null,
-                  straighten: false,
-                  filter: 'color',
-                  brightness: 0,
-                  contrast: 0,
-                  turns: 0,
-                  erasures: [],
-                },
-              };
-              let pages;
-              if (mode === 'book') {
-                const raw = await decodeImage(pageBlob);
-                try {
-                  const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
-                  const ordered = pageOrder === 'rtl' && rendered.length === 2
-                    ? [rendered[1], rendered[0]]
-                    : rendered;
-                  pages = await settleAll(ordered.map(async ({ canvas, side }) => {
-                    try {
-                      const sideThumbnail = await thumbnailOrNull(canvas);
-                      return {
-                        id: id(),
-                        sourceId: source.id,
-                        side,
-                        width: canvas.width,
-                        height: canvas.height,
-                        image: await canvasBlob(canvas),
-                        ocr: null,
-                        ...(sideThumbnail ? { thumbnail: sideThumbnail } : {}),
-                        ...(fileKey ? { importedFileKey: fileKey } : {}),
-                      };
-                    } finally {
-                      if (canvas) {
-                        canvas.width = 0;
-                        canvas.height = 0;
-                      }
-                    }
-                  }));
-                } finally {
-                  raw.close?.();
-                }
-              } else {
-                pages = [{
-                  id: id(),
-                  sourceId: source.id,
-                  side: 0,
-                  width,
-                  height,
-                  image: pageBlob,
-                  ocr: null,
-                  ...(thumbnail ? { thumbnail } : {}),
-                  ...(fileKey ? { importedFileKey: fileKey } : {}),
-                }];
-              }
-              const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-              await persistPages(receiving, pages, source);
-              savedPageCount += pages.length;
-              onPageSaved?.({
-                count: pages.length,
-                sourceId: source.id,
-                pageIds: pages.map((page) => page.id),
-                thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
-                filter: source.settings.filter,
-                turns: source.settings.turns,
-              });
-            },
+            onPageSaved,
+            decodeImage,
+            renderPages,
+            canvasBlob,
+            fullCorners,
+            createId: id,
+            getReceiving: () => target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] },
+            persistPages,
+            settleAll,
+            thumbnailOrNull,
           });
-          return savedPageCount;
         }
         const raw = pixels ?? await decodeImage(blob);
         try {
