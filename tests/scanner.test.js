@@ -811,6 +811,20 @@ test('book page-order toggle persists, orders RTL import and capture, and swaps 
   assert.deepEqual(swappedSides.map((item) => item.side), [0, 1]);
   assert.deepEqual(swappedSides.map((item) => item.text), ['왼쪽 둘째 페이지 교정문', '오른쪽 첫 페이지 교정문']);
 
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  assert.equal(await dialog.locator('[data-order-label]').textContent(), '페이지 순서: 좌→우');
+  assert.equal(await dialog.locator('[data-swap-order]').isDisabled(), false);
+  await dialog.locator('[data-swap-order]').click();
+  assert.equal(await dialog.locator('[data-order-label]').textContent(), '페이지 순서: 우→좌');
+  assert.equal(await dialog.locator('[data-reset]').isDisabled(), false);
+  await dialog.getByRole('button', { name: '보정 저장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
+
+  const swappedBackSides = await readDocumentSides('book');
+  assert.deepEqual(swappedBackSides.map((item) => item.side), [1, 0]);
+  assert.deepEqual(swappedBackSides.map((item) => item.text), ['오른쪽 첫 페이지 교정문', '왼쪽 둘째 페이지 교정문']);
+
   await page.getByRole('button', { name: /^1페이지/ }).click();
   await page.getByRole('button', { name: '페이지 삭제' }).click();
   await dialog.getByRole('button', { name: '삭제' }).click();
@@ -858,13 +872,43 @@ test('book page-order toggle persists, orders RTL import and capture, and swaps 
     return Boolean(btn && !btn.disabled);
   });
   await shutter.click();
-  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
+
+  await page.evaluate(() => {
+    window.__transientFail = true;
+    const originalPut = IDBObjectStore.prototype.put;
+    window.__restoreIdbPut = () => {
+      window.__transientFail = false;
+      IDBObjectStore.prototype.put = originalPut;
+    };
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.__transientFail && this.name === 'documents') {
+        throw new DOMException('Transaction inactive', 'TransactionInactiveError');
+      }
+      return originalPut.apply(this, args);
+    };
+  });
+  await shutter.click();
+  const retrySave = dialog.getByRole('button', { name: '실패한 사진 다시 저장 (1장)' });
+  await retrySave.waitFor({ state: 'visible' });
+
+  await dialog.getByText('좌→우', { exact: true }).click();
+  assert.equal(await dialog.locator('input[name="book-order"][value="ltr"]').isChecked(), true);
+
+  await page.evaluate(() => window.__restoreIdbPut());
+  await retrySave.click();
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-done]');
+    return button?.textContent === '완료 · 4장' && !button.disabled;
+  });
+  assert.equal(await dialog.locator('.retry-save-row').isHidden(), true);
+  await dialog.getByRole('button', { name: '완료 · 4장' }).click();
   await dialog.waitFor({ state: 'hidden' });
-  await page.getByText('1 / 2', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /^4페이지/ }).waitFor();
 
   const captureTitle = await page.locator('[data-document-title]').textContent();
   const rtlCaptureSides = await readDocumentSides(captureTitle);
-  assert.deepEqual(rtlCaptureSides.map((item) => item.side), [1, 0]);
+  assert.deepEqual(rtlCaptureSides.map((item) => item.side), [1, 0, 1, 0]);
 
   assert.deepEqual(errors, []);
   await context.close();
