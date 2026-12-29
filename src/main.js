@@ -1573,9 +1573,9 @@ async function editPage(doc, page, isCurrent) {
     }
   }
   await openEditor({ source: original, side: page.side, isCurrent,
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, getOriginalMode, reload, saveAsNew }) {
-  const modeChangePlan = (currentSettings) => getModeChangePlan?.(currentSettings) ?? null;
-  const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
+    getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
+    canSwapOrder: () => hasBothSpreadSides(editorBase),
+    getOriginalMode: () => originalMode,
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
