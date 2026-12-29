@@ -378,13 +378,19 @@ test('editor slider and side switching reuse cached pages and saving keeps both 
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
-  await page.locator('.page-view img').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.naturalWidth > 0);
+  });
   const savedLeft = await countImageColors(page, '.page-view img');
   assert.ok(savedLeft.red > 200);
   assert.equal(savedLeft.blue, 0);
 
   await page.getByRole('button', { name: /^2페이지/ }).click();
-  await page.locator('.page-view img').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.naturalWidth > 0 && img.alt.includes('2페이지'));
+  });
   const savedRight = await countImageColors(page, '.page-view img');
   assert.ok(savedRight.blue > 200);
   assert.equal(savedRight.red, 0);

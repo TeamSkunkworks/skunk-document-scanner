@@ -393,7 +393,10 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
-  await page.locator('.page-view img').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.naturalWidth > 0);
+  });
   const savedSingle = await countCanvasColors('.page-view img');
   assert.equal(savedSingle.red, 0);
   assert.ok(savedSingle.blue > 500);
@@ -449,13 +452,19 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
 
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
-  await page.locator('.page-view img').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.naturalWidth > 0);
+  });
   const savedBookLeft = await countCanvasColors('.page-view img');
   assert.equal(savedBookLeft.red, 0);
   assert.ok(savedBookLeft.green > 300);
 
   await page.getByRole('button', { name: /^2페이지/ }).click();
-  await page.locator('.page-view img').waitFor();
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img?.complete && img.naturalWidth > 0 && img.alt.includes('2페이지'));
+  });
   const savedBookRight = await countCanvasColors('.page-view img');
   assert.ok(savedBookRight.blue > 300);
 
