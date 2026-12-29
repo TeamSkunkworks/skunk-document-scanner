@@ -853,7 +853,7 @@ async function saveAsNewDocument(doc, options = {}) {
       copiedSources.push({
         id: copyId,
         blob: page.image,
-        settings: { mode: 'document', corners: fullCorners(), split: null, straighten: true, filter: 'color', turns: 0, erasures: [] },
+        settings: { mode: 'document', corners: fullCorners(), split: null, straighten: true, filter: 'color', brightness: 0, contrast: 0, turns: 0, erasures: [] },
       });
     }
   }
@@ -1277,6 +1277,8 @@ async function scan(doc, importOnly, trigger) {
               split: null,
               straighten: true,
               filter: 'auto',
+              brightness: 0,
+              contrast: 0,
               turns: 0,
               erasures: [],
             },
@@ -1442,17 +1444,18 @@ async function editPage(doc, page, isCurrent) {
         }
       }
     }
-    const { erasures: oldSpots, filter: oldFilter, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
-    const { erasures: newSpots, filter: newFilter, pageOrder: newPageOrder, ...newSpatial } = settings;
+    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
+    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, pageOrder: newPageOrder, ...newSpatial } = settings;
     const filterChanged = oldFilter !== newFilter;
     const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
+    const toneChanged = oldFilter !== newFilter || oldBrightness !== newBrightness || oldContrast !== newContrast;
     const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
     let nextPreservedCount = 0;
     const changed = await settleAll(baseDoc.pages.map(async (item) => {
       if (item.sourceId !== original.id) return item;
       const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
       const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
-      if (!filterChanged && !spatialChanged && !spotsChanged) return item;
+      if (!toneChanged && !spatialChanged && !spotsChanged) return item;
       const canvas = renderSide(item.side);
       try {
         const thumbnail = await thumbnailOrNull(canvas);
