@@ -126,7 +126,7 @@ test('import picker exposes button role, opens single file chooser on Enter/Spac
   await page.waitForTimeout(50);
   assert.equal(chooserCount, 1);
   assert.equal(multiChooser.isMultiple(), true);
-  await multiChooser.setFiles([fixtures.single, fixtures.single]);
+  await multiChooser.setFiles([fixtures.single, { ...fixtures.single, name: 'page-2.png' }]);
 
   const doneButton = dialog.locator('[data-done]');
   await doneButton.waitFor({ state: 'visible' });
