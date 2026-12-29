@@ -1262,7 +1262,66 @@ async function scan(doc, importOnly, trigger) {
       };
       document.addEventListener('click', noteExplicit, true);
       document.addEventListener('keydown', noteExplicit, true);
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
+      async function persistPages(receiving, pages, source) {
+        try {
+          target = await appendDoc(receiving, pages, { source });
+        } catch (error) {
+          if (!isLibraryConflict(error)) throw error;
+          if (error.code === 'changed') {
+            const latest = await library.get(receiving.id);
+            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
+            target = await appendDoc(latest, pages, { source });
+          } else {
+            target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+            preservedAsNew = true;
+          }
+        }
+        added.push(...pages);
+        if (!newest) newest = pages[0].id;
+        else newest = pages[0].id;
+      }
+      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
+        const { isPdfFile, loadPdfImporter, PDF_IMPORT_OFFLINE_MESSAGE } = await import('./vision/pdf-import-helpers.js');
+        if (!pixels && isPdfFile(blob)) {
+          let pdfImport;
+          try {
+            pdfImport = await loadPdfImporter();
+          } catch (error) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+              throw new Error(PDF_IMPORT_OFFLINE_MESSAGE, { cause: error });
+            }
+            throw error;
+          }
+          let savedPageCount = 0;
+          await pdfImport.rasterizePdf(blob, {
+            signal,
+            onProgress,
+            async onPage({ blob: pageBlob, thumbnail, width, height, pageNumber, totalPages }) {
+              if (signal?.aborted) throw new DOMException('PDF 가져오기를 중단했어요.', 'AbortError');
+              const source = {
+                id: id(),
+                blob: pageBlob,
+                settings: { mode: 'document', corners: fullCorners(), split: null, straighten: false, filter: 'color', turns: 0, erasures: [] },
+              };
+              const page = {
+                id: id(),
+                sourceId: source.id,
+                side: 0,
+                width,
+                height,
+                image: pageBlob,
+                ocr: null,
+                ...(thumbnail ? { thumbnail } : {}),
+                ...(fileKey && pageNumber === totalPages ? { importedFileKey: fileKey } : {}),
+              };
+              const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
+              await persistPages(receiving, [page], source);
+              savedPageCount += 1;
+              onPageSaved?.(1);
+            },
+          });
+          return savedPageCount;
+        }
         const raw = pixels ?? await decodeImage(blob);
         try {
           const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -1287,21 +1346,7 @@ async function scan(doc, importOnly, trigger) {
             }
           }));
           const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-          try {
-            target = await appendDoc(receiving, pages, { source });
-          } catch (error) {
-            if (!isLibraryConflict(error)) throw error;
-            if (error.code === 'changed') {
-              const latest = await library.get(receiving.id);
-              if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
-              target = await appendDoc(latest, pages, { source });
-            } else {
-              target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
-              preservedAsNew = true;
-            }
-          }
-          added.push(...pages);
-          newest = pages[0].id;
+          await persistPages(receiving, pages, source);
           return pages.length;
         } finally {
           if (!pixels) raw.close?.();

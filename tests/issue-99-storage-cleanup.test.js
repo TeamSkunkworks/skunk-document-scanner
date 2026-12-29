@@ -106,8 +106,8 @@ test('refreshes library usage and warnings after deleting pages and documents', 
   await checkUsage(96, true);
 
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const importer = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const importer = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await importer.locator('input[type=file]').setInputFiles(['first.png', 'second.png'].map((name) => ({ name, mimeType: 'image/png', buffer: photo })));
   await importer.getByRole('button', { name: '완료 · 2장' }).click();
   await page.locator('.back-link').click();
@@ -166,8 +166,8 @@ test('clears stale storageMessage after navigating and after scan refresh', { ti
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
 
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  let dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  let dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'first' }).waitFor();
@@ -186,8 +186,8 @@ test('clears stale storageMessage after navigating and after scan refresh', { ti
   await page.getByRole('button', { name: '저장 상태 다시 확인' }).click();
   await page.waitForFunction(() => document.querySelector('[data-storage-message]')?.textContent.includes('저장 상태를 다시 확인했어요.'));
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
   await page.evaluate(() => document.querySelector('dialog.scanner-dialog')?.close());

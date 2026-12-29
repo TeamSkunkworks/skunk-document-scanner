@@ -1,4 +1,5 @@
 import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
+import { isPdfFile } from './vision/pdf-import-helpers.js';
 
 const IMPORT_HEADER_BYTES = 256 * 1024;
 export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
@@ -223,7 +224,8 @@ export async function importFileHeaderOversized(file) {
   }
 }
 
-function isSupportedImageFile(file) {
+export function isSupportedImageFile(file) {
+  if (isPdfFile(file)) return true;
   return !(file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/'));
 }
 
@@ -343,6 +345,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const cancelledFileKeys = new Map();
   let importInProgress = false;
   let importCancelRequested = false;
+  let importAbortController = null;
   let confirmingDiscard = false;
   let discardConfirmed = false;
   let focusBeforeDiscard = null;
@@ -363,7 +366,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   }
 
   const dialog = openDialog('scanner-dialog', `
-    ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
+    ${dialogHeader(importOnly ? '사진·PDF 가져오기' : '새 스캔', importOnly ? '가져온 사진과 PDF는 이 브라우저 출처에 저장됩니다.' : '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
     <div class="scanner-body">
       <div class="scanner-options">
         <fieldset class="segmented" aria-label="스캔 유형">
@@ -375,8 +378,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
       ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
-        <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진을 선택하거나 여기에 놓기</strong>
-        <span id="drop-zone-hint">여러 장을 한 번에 가져올 수 있어요.</span>
+        <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진 또는 PDF를 선택하거나 여기에 놓기</strong>
+        <span id="drop-zone-hint">JPG, PNG, HEIC, PDF 파일을 한 번에 가져올 수 있어요.</span>
       </button>` : `<div class="camera-stage">
         <video playsinline muted hidden aria-label="카메라 미리보기"></video>
         <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
@@ -387,6 +390,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         </div>
       </div>`}
       <p class="scan-status" role="status" aria-busy="false">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
+      <progress class="import-progress" data-import-progress max="100" value="0" aria-label="가져오기 진행률" hidden></progress>
       <button type="button" class="button secondary" data-cancel-import hidden>남은 파일 중단</button>
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
@@ -399,7 +403,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <button type="button" class="button danger" data-discard-captures aria-describedby="scanner-discard-text">촬영분 버리기</button>
         </div>
       </div>
-      <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
+      <input id="scan-files" type="file" accept="image/*,.heic,.heif,.pdf,application/pdf" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
         ${importOnly ? '' : `<button type="button" class="button quiet" data-file>${icon('images')}<span>사진 선택</span></button>
@@ -408,6 +412,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    importAbortController?.abort();
     window.removeEventListener('beforeunload', warnBeforeUnload);
     window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
@@ -436,6 +441,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
   const status = dialog.querySelector('.scan-status');
+  const importProgress = dialog.querySelector('[data-import-progress]');
   const failuresBox = dialog.querySelector('[data-import-failures]');
   const cancelImport = dialog.querySelector('[data-cancel-import]');
   const retryFailed = dialog.querySelector('[data-retry-failed]');
@@ -506,9 +512,22 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (key) cancelledFileKeys.set(file, key);
     }
   }
+  function setImportProgress(current, total) {
+    if (!importProgress) return;
+    if (total > 0) {
+      importProgress.max = total;
+      importProgress.value = Math.min(total, Math.max(0, current));
+      importProgress.hidden = false;
+    } else {
+      importProgress.hidden = true;
+      importProgress.max = 100;
+      importProgress.value = 0;
+    }
+  }
   function requestImportCancel() {
     if (!importInProgress || importCancelRequested || ended) return;
     importCancelRequested = true;
+    importAbortController?.abort();
     cancelImport.disabled = true;
     cancelImport.textContent = '남은 파일 중단하는 중…';
     say('남은 파일 중단을 요청했어요. 현재 처리 중인 파일이 끝나면 멈춰요.');
@@ -886,6 +905,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     importInProgress = true;
     syncBeforeUnload();
     importCancelRequested = false;
+    importAbortController = new AbortController();
+    setImportProgress(0, 0);
     cancelImport.hidden = false;
     cancelImport.disabled = false;
     cancelImport.textContent = '남은 파일 중단';
@@ -895,6 +916,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
+    let partialCancelledPages = 0;
     let quotaFailed = false;
     let batchCancelledFiles = [];
     try {
@@ -910,12 +932,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         if (!isSupportedImageFile(file)) {
           failed.push({
             name: file.name,
-            reason: '이미지 파일만 가져올 수 있어요.',
+            reason: '이미지 또는 PDF 파일만 가져올 수 있어요.',
             file,
           });
           continue;
         }
-        if (await importFileHeaderOversized(file)) {
+        if (!isPdfFile(file) && await importFileHeaderOversized(file)) {
           failed.push({
             name: file.name,
             reason: IMPORT_HEADER_TOO_LARGE_MESSAGE,
@@ -955,17 +977,51 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             batchCancelledFiles = pending.slice(index);
             break;
           }
-          say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+          const pdf = isPdfFile(file);
+          let fileSavedPages = 0;
+          if (pdf) {
+            say(`${file.name} 페이지를 준비하는 중…`);
+            setImportProgress(0, 1);
+          } else {
+            say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+            setImportProgress(0, 0);
+          }
           try {
             const fileKey = fileKeys.get(file);
-            const count = await append(file, { mode, fileKey });
+            const count = await append(file, {
+              mode,
+              fileKey,
+              signal: importAbortController.signal,
+              onProgress({ pageNumber, totalPages }) {
+                if (ended || importCancelRequested) return;
+                say(`${file.name} 페이지를 변환하는 중… ${pageNumber} / ${totalPages}`);
+                setImportProgress(pageNumber, totalPages);
+              },
+              onPageSaved(savedCount) {
+                if (!(savedCount > 0)) return;
+                fileSavedPages += savedCount;
+                noteSaved(savedCount);
+                pageCount += savedCount;
+              },
+            });
+            if (fileSavedPages === 0 && count > 0) {
+              noteSaved(count);
+              pageCount += count;
+            }
             savedKeys.add(fileKey);
             resolvedIdentities.add(fileKey);
             resolvedIdentities.add(file);
-            noteSaved(count);
-            pageCount += count;
             savedFiles += 1;
           } catch (error) {
+            if (error?.name === 'AbortError' || importCancelRequested || ended) {
+              if (fileSavedPages > 0) {
+                partialCancelledPages += fileSavedPages;
+                batchCancelledFiles = pending.slice(index + 1);
+              } else {
+                batchCancelledFiles = pending.slice(index);
+              }
+              break;
+            }
             if (isQuotaError(error)) {
               failed.push(...pending.slice(index).map((pendingFile) => ({
                 name: pendingFile.name,
@@ -979,7 +1035,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             }
             failed.push({
               name: file.name,
-              reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+              reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
               file,
               key: fileKeys.get(file),
             });
@@ -991,21 +1047,31 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         const cancelledKeys = new Set(batchCancelledFiles.map((file) => fileKeys.get(file)).filter(Boolean));
         unresolvedFailures = unresolvedFailures.filter((item) => !batchCancelledFiles.includes(item.file) && !(item.key && cancelledKeys.has(item.key)));
       }
-      showImportResult({
-        attempted: chosen.length - skipped.length,
-        savedFiles,
-        failed,
-        pageCount,
-        skipped: skipped.filter((file) => savedKeys.has(fileKeys.get(file))),
-        quotaFailed,
-        resolvedIdentities,
-        cancelledCount: batchCancelledFiles.length,
-        outstandingCancelledCount: cancelledFiles.length,
-      });
+      if (partialCancelledPages > 0 && savedFiles === 0 && !failed.length && !batchCancelledFiles.length && !skipped.length) {
+        syncUnresolvedFailures(failed, resolvedIdentities);
+        say([`PDF 변환을 중단했어요. 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`, describeCancelledImport(cancelledFiles.length), describeRemainingImportFailures(unresolvedFailures.length)].filter(Boolean).join(' '));
+      } else {
+        showImportResult({
+          attempted: chosen.length - skipped.length,
+          savedFiles,
+          failed,
+          pageCount,
+          skipped: skipped.filter((file) => savedKeys.has(fileKeys.get(file))),
+          quotaFailed,
+          resolvedIdentities,
+          cancelledCount: batchCancelledFiles.length,
+          outstandingCancelledCount: cancelledFiles.length,
+        });
+        if (partialCancelledPages > 0) {
+          say(`${status.textContent} 이미 저장한 ${partialCancelledPages}장은 보관함에 유지돼요.`);
+        }
+      }
     } finally {
       const cancelWasFocused = document.activeElement === cancelImport;
       const cancelRequested = importCancelRequested;
+      importAbortController = null;
       importInProgress = false;
+      setImportProgress(0, 0);
       syncBeforeUnload();
       cancelImport.hidden = true;
       cancelImport.disabled = false;

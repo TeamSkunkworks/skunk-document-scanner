@@ -302,7 +302,7 @@ test('crop editor keeps both dual-stroke SVG polygons synchronized when moving a
       ctx.fillRect(40, 40, 320, 440);
       return canvas.toDataURL('image/png').split(',')[1];
     });
-    await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+    await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
     const importDialog = page.getByRole('dialog');
     await importDialog.locator('input[type=file]').setInputFiles([{
       name: 'contrast-crop.png',

@@ -414,6 +414,7 @@ function createPolicyBundle() {
     'assets/font.ttf': { type: 'asset', name: 'GowunDodum_400Regular.ttf', source: 'font' },
     'assets/model-1.gz': { type: 'asset', name: 'kor.traineddata.gz', source: gzipSync('model 1') },
     'assets/model-2.gz': { type: 'asset', name: 'eng.traineddata.gz', source: gzipSync('model 2') },
+    'assets/pdf.worker.min.mjs': { type: 'asset', name: 'pdf.worker.min.mjs', source: 'pdf-worker' },
   };
 }
 

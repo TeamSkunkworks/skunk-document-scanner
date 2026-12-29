@@ -97,7 +97,7 @@ async function setupTabs(browser, t) {
 }
 
 async function importFixtures(page, fixtures) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const scanDialog = page.getByRole('dialog');
   await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
   await scanDialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();
@@ -108,7 +108,7 @@ async function importFixtures(page, fixtures) {
 async function addPagesInTab(page, fixtures, expectedTotal) {
   await page.bringToFront();
   await page.getByRole('button', { name: '사진 추가' }).click();
-  const scanDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  const scanDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
   await scanDialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();
   await scanDialog.waitFor({ state: 'hidden' });

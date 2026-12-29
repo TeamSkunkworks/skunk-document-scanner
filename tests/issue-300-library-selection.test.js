@@ -87,7 +87,7 @@ async function startApp(t) {
 }
 
 async function importDocument(page, filename) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles({ name: filename, mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();

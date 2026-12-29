@@ -216,16 +216,16 @@ test('browser Back dismisses the HTTP trust warning before leaving the document 
   await card.click();
   await page.getByRole('heading', { name: '이전 스캔' }).waitFor();
   const documentUrl = page.url();
-  await page.getByRole('navigation', { name: '작업 공간' }).getByRole('button', { name: '사진 가져오기' }).click();
+  await page.getByRole('navigation', { name: '작업 공간' }).getByRole('button', { name: '사진·PDF 가져오기' }).click();
 
-  const scanner = page.getByRole('dialog', { name: '사진 가져오기' });
+  const scanner = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   const trust = page.getByRole('dialog', { name: '배포 확인' });
   let chooserCount = 0;
   page.on('filechooser', () => { chooserCount += 1; });
   await trust.waitFor();
   await page.goBack();
   await trust.waitFor({ state: 'detached' });
-  const pick = scanner.getByRole('button', { name: '사진을 선택하거나 여기에 놓기' });
+  const pick = scanner.getByRole('button', { name: '사진 또는 PDF를 선택하거나 여기에 놓기' });
   await pick.waitFor();
   assert.equal(page.url(), documentUrl);
 
@@ -248,8 +248,8 @@ test('insecure HTTP import warns before a drop and ignores files until accepted'
   await page.goto(origin);
   assert.equal(await page.evaluate(() => window.isSecureContext), false);
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   const trust = page.getByRole('dialog', { name: '배포 확인' });
   await trust.getByRole('button', { name: '계속 선택' }).waitFor();
   assert.match(await trust.locator('.action-body p').textContent(), /배포 신뢰/);
@@ -302,7 +302,7 @@ test('generic image imports and cross-tab document conflicts', { timeout: 30_000
   const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
   await first.bringToFront();
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const firstDialog = first.getByRole('dialog');
   const photo = {
     name: 'shared.png',
@@ -414,7 +414,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
   await screenshot(page, 'scanner-home');
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   let dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles(documentPhoto);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
@@ -648,7 +648,7 @@ test('installed build: zero external network requests during online scan, OCR an
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.onLine), true);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   let dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles(documentPhoto);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
