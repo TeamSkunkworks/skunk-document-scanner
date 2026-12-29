@@ -1438,7 +1438,7 @@ async function scan(doc, importOnly, trigger) {
 }
 
 async function editPage(doc, page, isCurrent) {
-  const original = await library.source(page.sourceId);
+  let original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const [{ canonicalSettingsKey, openEditor }, { buildModeChangePages, describeModeChange, restructurePagesForModeChange }] = await Promise.all([
@@ -1446,8 +1446,8 @@ async function editPage(doc, page, isCurrent) {
     import('./mode-change.js'),
   ]);
   if (!isCurrent()) return;
-  const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-  const targetMode = originalMode === 'book' ? 'document' : 'book';
+  let originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+  let targetMode = originalMode === 'book' ? 'document' : 'book';
   let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
   let preservedCount = 0;
   let modeChangeSaved = false;
@@ -1575,13 +1575,25 @@ async function editPage(doc, page, isCurrent) {
   await openEditor({ source: original, side: page.side, isCurrent,
     getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
     canSwapOrder: () => hasBothSpreadSides(editorBase),
+    getOriginalMode: () => originalMode,
     async save(settings, renderSide) {
       const built = await buildEdited(editorBase, settings, renderSide);
       editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
       noteBuilt(built);
     },
     async reload() {
-      editorBase = await reloadDocument(doc.id);
+      const latestDoc = await reloadDocument(doc.id);
+      editorBase = latestDoc;
+      const pageStillPresent = latestDoc.pages.some((item) => item.sourceId === original.id);
+      if (!pageStillPresent) {
+        refreshModeChangePlan(editorBase);
+        return editorBase;
+      }
+      const latestSource = await library.source(original.id);
+      if (!latestSource) throw new Error('원본 사진을 찾지 못했어요.');
+      original = latestSource;
+      originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+      targetMode = originalMode === 'book' ? 'document' : 'book';
       refreshModeChangePlan(editorBase);
       return editorBase;
     },
