@@ -6,6 +6,7 @@ import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { downloadBytes, launchChromium } from './launch-chromium.js';
 import { extractImages, extractText, extractTextItems, getDocumentProxy } from 'unpdf';
+import { loadBookOrder, normalizeBookOrder, saveBookOrder } from '../src/scanner.js';
 import { build, preview } from './test-vite.js';
 
 async function videoFixture(path) {
@@ -668,6 +669,199 @@ test('installed build: zero external network requests during online scan, OCR an
   await dialog.getByRole('button', { name: '닫기' }).click();
 
   assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test('book page-order storage helpers persist rtl and safely fall back to ltr', () => {
+  const backing = new Map();
+  const storage = {
+    getItem: (key) => (backing.has(key) ? backing.get(key) : null),
+    setItem: (key, value) => backing.set(key, String(value)),
+  };
+  assert.equal(normalizeBookOrder('rtl'), 'rtl');
+  assert.equal(normalizeBookOrder('ltr'), 'ltr');
+  assert.equal(normalizeBookOrder('unknown'), 'ltr');
+  assert.equal(loadBookOrder(storage), 'ltr');
+  assert.equal(saveBookOrder('rtl', storage), 'rtl');
+  assert.equal(loadBookOrder(storage), 'rtl');
+  backing.set('skunk.book-page-order', 'invalid');
+  assert.equal(loadBookOrder(storage), 'ltr');
+  const throwingStorage = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); },
+  };
+  assert.equal(loadBookOrder(throwingStorage), 'ltr');
+  assert.equal(saveBookOrder('rtl', throwingStorage), 'rtl');
+});
+
+test('book page-order toggle persists, orders RTL import and capture, and swaps spread without OCR loss', { timeout: 60_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, true);
+  const [, bookPhoto] = await photoFixtures(browser);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  async function readDocumentSides(title) {
+    return page.evaluate(async (docTitle) => {
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('skunk-scan');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        const records = await new Promise((resolve, reject) => {
+          const tx = db.transaction('documents', 'readonly');
+          const req = tx.objectStore('documents').getAll();
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const byId = new Map(records.map((item) => [item.id, item]));
+        const match = records.find((item) => item.title === docTitle && Array.isArray(item.pages));
+        if (!match) return null;
+        const tail = byId.get(`${match.id}\0tail`);
+        const extra = [];
+        for (const pageId of tail?.pageIds ?? []) {
+          const rec = byId.get(`${match.id}\0page\0${pageId}`);
+          if (rec?.page) extra.push(rec.page);
+        }
+        for (let seq = 0; seq < (tail?.count ?? 0); seq += 1) {
+          const rec = byId.get(`${match.id}\0ord\0${String(seq).padStart(8, '0')}`);
+          if (rec?.page) extra.push(rec.page);
+        }
+        return [...match.pages, ...extra].map((item) => ({ id: item.id, side: item.side, text: item.ocr?.text ?? null }));
+      } finally {
+        db.close();
+      }
+    }, title);
+  }
+
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const dialog = page.getByRole('dialog');
+  const orderGroup = dialog.locator('[data-book-order]');
+  assert.equal(await orderGroup.isHidden(), true);
+
+  await dialog.getByText('책 · 두 장', { exact: true }).click();
+  assert.equal(await orderGroup.isVisible(), true);
+  assert.equal(await dialog.locator('input[name="book-order"][value="ltr"]').isChecked(), true);
+  assert.match(await dialog.locator('.scan-status').textContent(), /왼쪽, 오른쪽 순으로/);
+
+  await dialog.getByText('우→좌', { exact: true }).click();
+  assert.equal(await dialog.locator('input[name="book-order"][value="rtl"]').isChecked(), true);
+  assert.match(await dialog.locator('.scan-status').textContent(), /오른쪽, 왼쪽 순으로/);
+
+  await dialog.getByText('문서', { exact: true }).click();
+  assert.equal(await orderGroup.isHidden(), true);
+  await dialog.locator('[data-done]').click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.reload();
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  assert.equal(await orderGroup.isHidden(), true);
+  await dialog.getByText('책 · 두 장', { exact: true }).click();
+  assert.equal(await orderGroup.isVisible(), true);
+  assert.equal(await dialog.locator('input[name="book-order"][value="rtl"]').isChecked(), true);
+  assert.match(await dialog.locator('.scan-status').textContent(), /오른쪽, 왼쪽 순으로/);
+
+  await dialog.locator('input[type=file]').setInputFiles(bookPhoto);
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('heading', { name: 'book' }).waitFor();
+  await page.getByRole('button', { name: /^2페이지/ }).waitFor();
+
+  const rtlImportSides = await readDocumentSides('book');
+  assert.deepEqual(rtlImportSides.map((item) => item.side), [1, 0]);
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await dialog.getByLabel('현재 페이지 텍스트').fill('오른쪽 첫 페이지 교정문');
+  await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await dialog.getByText('텍스트를 저장했어요.').waitFor();
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: /^2페이지/ }).click();
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await dialog.getByLabel('현재 페이지 텍스트').fill('왼쪽 둘째 페이지 교정문');
+  await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await dialog.getByText('텍스트를 저장했어요.').waitFor();
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  assert.equal(await dialog.locator('[data-order-label]').textContent(), '페이지 순서: 우→좌');
+  assert.equal(await dialog.locator('[data-swap-order]').isDisabled(), false);
+  await dialog.locator('[data-swap-order]').click();
+  assert.equal(await dialog.locator('[data-order-label]').textContent(), '페이지 순서: 좌→우');
+  assert.equal(await dialog.locator('[data-reset]').isDisabled(), false);
+  await dialog.getByRole('button', { name: '보정 저장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
+
+  const swappedSides = await readDocumentSides('book');
+  assert.deepEqual(swappedSides.map((item) => item.side), [0, 1]);
+  assert.deepEqual(swappedSides.map((item) => item.text), ['왼쪽 둘째 페이지 교정문', '오른쪽 첫 페이지 교정문']);
+
+  await page.getByRole('button', { name: /^1페이지/ }).click();
+  await page.getByRole('button', { name: '페이지 삭제' }).click();
+  await dialog.getByRole('button', { name: '삭제' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('1 / 1', { exact: true }).waitFor();
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  assert.equal(await dialog.locator('[data-swap-order]').isDisabled(), true);
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.locator('.back-link').click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 420;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#243e34';
+    ctx.fillRect(0, 0, 640, 420);
+    ctx.fillStyle = '#f8f5eb';
+    ctx.fillRect(40, 30, 560, 360);
+    ctx.fillStyle = '#226a54';
+    ctx.fillRect(70, 60, 180, 40);
+    ctx.fillStyle = '#973443';
+    ctx.fillRect(390, 60, 180, 40);
+    const stream = canvas.captureStream(10);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async () => stream,
+        enumerateDevices: async () => [],
+      },
+    });
+  });
+
+  await page.getByRole('button', { name: '새 스캔' }).click();
+  await dialog.getByText('책 · 두 장', { exact: true }).click();
+  assert.equal(await dialog.locator('input[name="book-order"][value="rtl"]').isChecked(), true);
+  await dialog.getByRole('button', { name: '카메라 켜기' }).click();
+  const shutter = dialog.getByRole('button', { name: '촬영' });
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('[data-shutter]');
+    return Boolean(btn && !btn.disabled);
+  });
+  await shutter.click();
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('1 / 2', { exact: true }).waitFor();
+
+  const captureTitle = await page.locator('[data-document-title]').textContent();
+  const rtlCaptureSides = await readDocumentSides(captureTitle);
+  assert.deepEqual(rtlCaptureSides.map((item) => item.side), [1, 0]);
+
   assert.deepEqual(errors, []);
   await context.close();
 });

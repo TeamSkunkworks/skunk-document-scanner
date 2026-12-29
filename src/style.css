@@ -376,6 +376,7 @@ dialog::backdrop { background: var(--backdrop); }
 .scanner-dialog { width: 670px; }
 .scanner-body { padding: 14px 17px 17px; }
 .scanner-options { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 11px; }
+.scanner-mode-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .segmented { display: inline-flex; gap: 3px; min-width: 0; margin: 0; padding: 3px; border: 1px solid var(--control-border); border-radius: 10px; background: var(--segmented-bg); }
 .segmented label { position: relative; cursor: pointer; }
 .segmented input { position: absolute; opacity: 0; }

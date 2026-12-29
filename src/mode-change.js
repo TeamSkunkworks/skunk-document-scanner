@@ -75,8 +75,9 @@ function splitPreserved(sourcePage, savedAt) {
   return mergePreservedEntries(entries, savedAt);
 }
 
-export function describeModeChange(pages, sourceId, toMode) {
+export function describeModeChange(pages, sourceId, toMode, pageOrder = 'ltr') {
   const to = toMode === 'book' ? 'book' : 'document';
+  const order = pageOrder === 'rtl' ? 'rtl' : 'ltr';
   const entries = pages
     .map((page, index) => ({ page, number: index + 1 }))
     .filter(({ page }) => page.sourceId === sourceId);
@@ -87,10 +88,11 @@ export function describeModeChange(pages, sourceId, toMode) {
   const firstPageNumber = pageNumbers[0] ?? pages.length + 1;
   const lastPageNumber = pageNumbers[pageNumbers.length - 1] ?? firstPageNumber;
   const hasFollowing = lastPageNumber < pages.length;
+  const sideOrderText = order === 'rtl' ? '오른쪽·왼쪽' : '왼쪽·오른쪽';
   const orderText = to === 'book'
-    ? `${firstPageNumber}페이지가 왼쪽·오른쪽 두 장으로 나뉘어 ${firstPageNumber}페이지와 ${firstPageNumber + 1}페이지 자리에 순서대로 들어가요.${hasFollowing ? ' 뒤의 페이지는 한 장씩 뒤로 밀려요.' : ''}`
+    ? `${firstPageNumber}페이지가 ${sideOrderText} 두 장으로 나뉘어 ${firstPageNumber}페이지와 ${firstPageNumber + 1}페이지 자리에 순서대로 들어가요.${hasFollowing ? ' 뒤의 페이지는 한 장씩 뒤로 밀려요.' : ''}`
     : `${pageList(pageNumbers)}가 ${firstPageNumber}페이지 자리에 한 장으로 합쳐져요.${hasFollowing ? ' 뒤의 페이지는 앞으로 당겨져요.' : ''}`;
-  const targetPlace = to === 'book' ? '왼쪽 페이지' : '합쳐진 페이지';
+  const targetPlace = to === 'book' ? (order === 'rtl' ? '오른쪽 페이지' : '왼쪽 페이지') : '합쳐진 페이지';
   const preservedText = editedPageNumbers.length && hasPreserved
     ? `${pageList(editedPageNumbers)}에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 ${targetPlace}의 보관본으로 합쳐져 남아 문자 인식 창에서 복구할 수 있어요.`
     : editedPageNumbers.length
@@ -104,6 +106,7 @@ export function describeModeChange(pages, sourceId, toMode) {
   const summaryText = [orderText, preservedText, automaticText].filter(Boolean).join(' ');
   return {
     toMode: to,
+    pageOrder: order,
     fromCount: entries.length,
     toCount: to === 'book' ? 2 : 1,
     firstPageNumber,
@@ -117,14 +120,32 @@ export function describeModeChange(pages, sourceId, toMode) {
   };
 }
 
-export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, savedAt }) {
+export function buildModeChangePages({ pages, sourceId, mode, pageOrder = 'ltr', renders, makeId, savedAt }) {
   const bySide = pages
     .filter((page) => page.sourceId === sourceId)
     .sort((a, b) => (a.side ?? 0) - (b.side ?? 0));
   const importedFileKey = bySide.find((page) => page.importedFileKey)?.importedFileKey;
-  const preservedList = mode === 'book'
-    ? [splitPreserved(bySide[0], savedAt), null]
-    : [combinedPreserved(bySide, savedAt)];
+  if (mode === 'book') {
+    const order = pageOrder === 'rtl' ? 'rtl' : 'ltr';
+    const sides = order === 'rtl' && renders.length === 2 ? [1, 0] : renders.map((_, side) => side);
+    const preserved = splitPreserved(bySide[0], savedAt);
+    return sides.map((side, index) => {
+      const render = renders[side];
+      return {
+        id: makeId(),
+        sourceId,
+        side,
+        width: render.width,
+        height: render.height,
+        image: render.image,
+        ...(render.thumbnail ? { thumbnail: render.thumbnail } : {}),
+        ocr: null,
+        preservedOcr: index === 0 ? preserved : null,
+        ...(importedFileKey ? { importedFileKey } : {}),
+      };
+    });
+  }
+  const preservedList = [combinedPreserved(bySide, savedAt)];
   return renders.map((render, side) => ({
     id: makeId(),
     sourceId,

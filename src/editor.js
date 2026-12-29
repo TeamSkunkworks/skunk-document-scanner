@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
-import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
+import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizePageOrder, normalizeSide, pageOrderLabel, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
 import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
@@ -22,9 +22,11 @@ export function normalizeSettingsForCompare(settings) {
   const mode = settings.mode === 'book' ? 'book' : 'document';
   const turns = ((settings.turns ?? 0) % 4 + 4) % 4;
   const spreadTurns = ((settings.spreadTurns ?? 0) % 4 + 4) % 4;
+  const pageOrder = normalizePageOrder(settings.pageOrder);
   return canonicalValue({
     ...settings,
     mode,
+    pageOrder,
     split: settings.split ?? null,
     turns,
     spreadTurns,
@@ -35,8 +37,9 @@ export function canonicalSettingsKey(settings) {
   return JSON.stringify(normalizeSettingsForCompare(settings));
 }
 
-export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, reload, saveAsNew }) {
-  const modeChangePlan = () => getModeChangePlan?.() ?? null;
+export async function openEditor({ source, side, isCurrent, save, onSaved, getModeChangePlan, canSwapOrder, reload, saveAsNew }) {
+  const modeChangePlan = () => getModeChangePlan?.(settings) ?? null;
+  const isOrderSwappable = () => (typeof canSwapOrder === 'function' ? canSwapOrder(settings) : canSwapOrder !== false);
   const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
     pixels.close?.();
@@ -87,7 +90,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   let confirmingDiscard = false;
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
-  const bookKeys = ['split', 'spreadTurns', 'straighten'];
+  const bookKeys = ['split', 'spreadTurns', 'straighten', 'pageOrder'];
   let bookDraft;
   const renderCache = createRenderCache();
   let previewGeneration = 0;
@@ -116,7 +119,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     }, autoSplitDebounceMs);
   }
 
-  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide }), () => {
+  const dialog = openDialog('editor-dialog', editorMarkup({ book, settings, side: initialSide, canSwapOrder: isOrderSwappable() }), () => {
     window.removeEventListener('beforeunload', warnBeforeUnload);
     cancelPendingAutoSplit();
     cancelAnimationFrame(frame);
@@ -218,7 +221,17 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   }
 
   function syncMode() {
-    syncModeUi({ dialog, settings, originalMode, modeChangePlan: modeChangePlan(), bookControls, modeNote, modeConfirm, saveButton });
+    syncModeUi({
+      dialog,
+      settings,
+      originalMode,
+      modeChangePlan: modeChangePlan(),
+      bookControls,
+      modeNote,
+      modeConfirm,
+      saveButton,
+      canSwapOrder: isOrderSwappable(),
+    });
     sourceCanvas.setAttribute('aria-label', sourceCanvasLabel(isBook()));
   }
 
@@ -303,6 +316,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
           settings.split ??= null;
           settings.spreadTurns ??= 0;
           settings.straighten ??= true;
+          settings.pageOrder = normalizePageOrder(settings.pageOrder);
         }
         if (settings.erasures.length) {
           settings.erasures = rebindSpreadErasures(pixels, effectiveSettings());
@@ -592,6 +606,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
       refresh();
       announce('보정 설정을 처음 상태로 되돌렸어요.');
       dialog.querySelector(`[data-tab="${tab}"]`).focus({ preventScroll: true });
+    } else if (button.hasAttribute('data-swap-order')) {
+      if (!isBook() || !isOrderSwappable()) return;
+      settings.pageOrder = normalizePageOrder(settings.pageOrder) === 'rtl' ? 'ltr' : 'rtl';
+      syncMode();
+      refresh();
+      announce(`책 페이지 순서를 ${pageOrderLabel(settings.pageOrder)}로 바꿨어요.`);
     } else if (button.hasAttribute('data-spread-rotate')) {
       if (!cornersAreValid()) {
         guideToFixCorners();

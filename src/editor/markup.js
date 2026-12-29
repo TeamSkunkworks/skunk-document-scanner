@@ -6,6 +6,8 @@ export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 
 export const fraction = (value) => Math.max(0, Math.min(1, value));
 
 export const normalizeSide = (side) => (side === 1 ? 1 : 0);
+export const normalizePageOrder = (order) => (order === 'rtl' ? 'rtl' : 'ltr');
+export const pageOrderLabel = (order) => (normalizePageOrder(order) === 'rtl' ? '우→좌' : '좌→우');
 
 export function sourceCanvasLabel(book) {
   return book ? '자르기용 원본 사진 (책 펼친 면)' : '자르기용 원본 사진';
@@ -16,7 +18,7 @@ export function resultCanvasLabel({ book, side } = {}) {
   return `보정 결과 미리보기 (${normalizeSide(side) === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
 }
 
-export function editorMarkup({ book, settings, side }) {
+export function editorMarkup({ book, settings, side, canSwapOrder = true }) {
   const normalizedSide = normalizeSide(side);
   return `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -77,6 +79,8 @@ export function editorMarkup({ book, settings, side }) {
         </div>
         <div class="book-controls" data-book-controls${book ? '' : ' hidden'}>
           <label class="field">미리 볼 페이지<select data-side><option value="0"${normalizedSide === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${normalizedSide === 1 ? ' selected' : ''}>오른쪽</option></select></label>
+          <p class="field-hint" data-order-label>페이지 순서: ${pageOrderLabel(settings.pageOrder)}</p>
+          <button type="button" class="button quiet" data-swap-order${canSwapOrder ? '' : ' disabled'}>좌우 순서 바꾸기</button>
           <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
           <button type="button" class="button quiet" data-spread-rotate>펼친 면 회전</button>
@@ -137,9 +141,13 @@ export function showModeConfirm({ modeConfirm, modeConfirmText, saveButton, mode
   modeCancelButton.focus();
 }
 
-export function syncModeUi({ dialog, settings, originalMode, modeChangePlan, bookControls, modeNote, modeConfirm, saveButton }) {
+export function syncModeUi({ dialog, settings, originalMode, modeChangePlan, bookControls, modeNote, modeConfirm, saveButton, canSwapOrder = true }) {
   const isBook = settings.mode === 'book';
   bookControls.hidden = !isBook;
+  const orderLabel = bookControls.querySelector('[data-order-label]');
+  if (orderLabel) orderLabel.textContent = `페이지 순서: ${pageOrderLabel(settings.pageOrder)}`;
+  const swapOrderButton = bookControls.querySelector('[data-swap-order]');
+  if (swapOrderButton) swapOrderButton.disabled = !canSwapOrder;
   const plan = planForMode(modeChangePlan, settings);
   modeNote.hidden = !plan;
   if (plan) modeNote.textContent = plan.summaryText;
