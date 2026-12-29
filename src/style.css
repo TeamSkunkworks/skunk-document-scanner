@@ -431,7 +431,8 @@ dialog::backdrop { background: var(--backdrop); }
 .editor-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 237px); gap: 16px; min-height: 0; padding: 13px 17px; overflow: auto; }
 .editor-display { position: sticky; top: 0; align-self: start; z-index: 1; min-width: 0; background: var(--white); }
 .edit-tabs { margin-bottom: 9px; }
-.crop-stage, .result-stage { position: relative; display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; overflow: hidden; border-radius: 11px; background: var(--stage-bg); touch-action: none; }
+.crop-stage, .result-stage { display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; overflow: hidden; border-radius: 11px; background: var(--stage-bg); touch-action: none; }
+.crop-stage { position: relative; }
 .crop-stage.zoomed, .result-stage.zoomed { cursor: grab; }
 .crop-stage.dragging, .result-stage.dragging { cursor: grabbing; }
 .editor-zoom-tools { margin-bottom: 9px; }

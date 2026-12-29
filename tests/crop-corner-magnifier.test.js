@@ -226,7 +226,35 @@ test('drawMagnifier returns false on invalid source or missing context and omits
     sheetRect: { width: 320, height: 240 },
   }), true);
   assert.equal(validCorners.getStrokeCalls(), 4);
+  const expectedSpan = (104 / 3) * (800 / 320);
+  assert.ok(Math.abs(validCorners.drawCalls[0].sw - expectedSpan) < 0.01);
+  assert.ok(Math.abs(validCorners.drawCalls[0].sh - expectedSpan) < 0.01);
+
+  const fallbackSheet = createMockCanvas();
+  assert.equal(drawMagnifier({
+    canvas: fallbackSheet.canvas,
+    source: { width: 640, height: 480 },
+    point: { x: 0.5, y: 0.5 },
+    corners: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+    cornerIndex: 0,
+  }), true);
+  const expectedFallbackSpan = (104 / 3) * (640 / 320);
+  assert.ok(Math.abs(fallbackSheet.drawCalls[0].sw - expectedFallbackSpan) < 0.01);
+  assert.ok(Math.abs(fallbackSheet.drawCalls[0].sh - expectedFallbackSpan) < 0.01);
+
+  const zeroSheet = createMockCanvas();
+  assert.equal(drawMagnifier({
+    canvas: zeroSheet.canvas,
+    source: { width: 640, height: 480 },
+    point: { x: 0.5, y: 0.5 },
+    sheetRect: { width: 0, height: 0 },
+  }), true);
+  assert.ok(Math.abs(zeroSheet.drawCalls[0].sw - expectedFallbackSpan) < 0.01);
 });
+
+async function nextAnimationFrame(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
 
 test('crop corner magnifier shows during touch drag, clamps inside stage, hides on release or pinch, and stays hidden on keyboard or nudge moves', async (t) => {
   const { page, cdp, errors } = await startTouchApp(t);
@@ -267,6 +295,7 @@ test('crop corner magnifier shows during touch drag, clamps inside stage, hides 
   assert.equal(await magnifier.isVisible(), true);
 
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [p1Moved] });
+  await nextAnimationFrame(page);
   const magBox = await magnifier.boundingBox();
   const activeHandle0Box = await handle0.boundingBox();
   assert.ok(magBox);
@@ -283,21 +312,50 @@ test('crop corner magnifier shows during touch drag, clamps inside stage, hides 
   );
   assert.equal(overlapsHandle0, false);
 
-  const hasNonUniformPixels = await magnifier.locator('canvas').evaluate((canvas) => {
+  const canvasCheck = await magnifier.locator('canvas').evaluate((canvas) => {
     const ctx = canvas.getContext('2d');
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     const first = [data[0], data[1], data[2]];
-    for (let i = 4; i < data.length; i += 16) {
-      if (data[i] !== first[0] || data[i + 1] !== first[1] || data[i + 2] !== first[2]) return true;
+    let nonUniform = false;
+    let hasLightGreenGuide = false;
+    for (let i = 4; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (!nonUniform && (r !== first[0] || g !== first[1] || b !== first[2])) nonUniform = true;
+      if (!hasLightGreenGuide && g > 200 && g - r > 40 && g - b > 40) hasLightGreenGuide = true;
     }
-    return false;
+    const mid = Math.floor(canvas.width / 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const armOffset = Math.round(10 * dpr);
+    const pixelAt = (x, y) => {
+      const idx = (y * canvas.width + x) * 4;
+      return [data[idx], data[idx + 1], data[idx + 2]];
+    };
+    const hasDarkGreenAround = (cx, cy) => {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const [r, g, b] = pixelAt(cx + dx, cy + dy);
+          if (r < 95 && g < 130 && g > r && g > b) return true;
+        }
+      }
+      return false;
+    };
+    return {
+      nonUniform,
+      hasLightGreenGuide,
+      hasDarkCrosshairArms: hasDarkGreenAround(mid - armOffset, mid) && hasDarkGreenAround(mid, mid - armOffset),
+    };
   });
-  assert.equal(hasNonUniformPixels, true);
+  assert.equal(canvasCheck.nonUniform, true);
+  assert.equal(canvasCheck.hasLightGreenGuide, true);
+  assert.equal(canvasCheck.hasDarkCrosshairArms, true);
 
   await cdp.send('Input.dispatchTouchEvent', {
     type: 'touchMove',
     touchPoints: [{ x: Math.round(stageBox.x - 20), y: Math.round(stageBox.y - 20), id: 1 }],
   });
+  await nextAnimationFrame(page);
   const clampedEdgeBox = await magnifier.boundingBox();
   assert.ok(clampedEdgeBox);
   assert.ok(clampedEdgeBox.x >= stageBox.x - 1);
@@ -305,6 +363,24 @@ test('crop corner magnifier shows during touch drag, clamps inside stage, hides 
   assert.ok(clampedEdgeBox.x + clampedEdgeBox.width <= stageBox.x + stageBox.width + 1);
   assert.ok(clampedEdgeBox.y + clampedEdgeBox.height <= stageBox.y + stageBox.height + 1);
 
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.equal(await magnifier.isVisible(), false);
+
+  const trackHandle2Box = await handle2.boundingBox();
+  assert.ok(trackHandle2Box);
+  const trackStart = { x: Math.round(trackHandle2Box.x + trackHandle2Box.width / 2), y: Math.round(trackHandle2Box.y + trackHandle2Box.height / 2), id: 1 };
+  const trackStep1 = { x: Math.round(stageBox.x + stageBox.width * 0.65), y: Math.round(stageBox.y + stageBox.height * 0.8), id: 1 };
+  const trackStep2 = { x: Math.round(stageBox.x + stageBox.width * 0.35), y: Math.round(stageBox.y + stageBox.height * 0.72), id: 1 };
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [trackStart] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [trackStep1] });
+  await nextAnimationFrame(page);
+  const step1MagBox = await magnifier.boundingBox();
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [trackStep2] });
+  await nextAnimationFrame(page);
+  const step2MagBox = await magnifier.boundingBox();
+  assert.ok(step1MagBox && step2MagBox);
+  assert.ok(step2MagBox.x < step1MagBox.x - 10);
+  assert.ok(step2MagBox.y < step1MagBox.y - 2);
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   assert.equal(await magnifier.isVisible(), false);
 
