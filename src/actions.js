@@ -39,4 +39,5 @@ export {
   prepareShareFile,
   openConfirm,
   openRename,
+  openTagEditor,
 } from './actions/dialogs.js';

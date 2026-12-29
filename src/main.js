@@ -1,8 +1,8 @@
 import './style.css';
-import { openConfirm, openRename } from './actions/dialogs.js';
+import { openConfirm, openRename, openTagEditor } from './actions/dialogs.js';
 import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalizeTags, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
 import { openHelpDialog } from './main/help-dialog.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
@@ -11,7 +11,7 @@ import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-nav
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
+import { documentPageState, documentView, frame, libraryResults, libraryTagBarMarkup, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
 setDiagnosticRevision(document.querySelector('meta[name="skunk-release"]')?.content);
@@ -49,6 +49,7 @@ let pageBackfillDoc = null;
 let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
+const selectedTags = new Set();
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
@@ -159,6 +160,7 @@ function libraryCardStaticKey(doc) {
   const cover = summaryThumbnail(doc);
   return JSON.stringify([
     doc.title,
+    normalizeTags(doc.tags),
     doc.updatedAt ?? 0,
     doc.pageCount ?? 0,
     (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0,
@@ -350,11 +352,66 @@ function syncSelectionUI() {
   }
 }
 
+function collectTagStats() {
+  const counts = new Map();
+  for (const doc of summaries?.values() ?? []) {
+    for (const tag of normalizeTags(doc.tags)) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || titles.compare(a.tag, b.tag));
+}
+
+function pruneSelectedTags(tagStats) {
+  const live = new Set(tagStats.map((item) => item.tag));
+  for (const tag of [...selectedTags]) {
+    if (!live.has(tag)) selectedTags.delete(tag);
+  }
+}
+
+function syncTagBar(tagStats) {
+  const bar = app.querySelector('[data-tag-bar]');
+  if (!bar) return;
+  const active = document.activeElement;
+  const focusedAll = active?.matches?.('[data-action="clear-tag-filters"]') && bar.contains(active);
+  const focusedTag = active?.matches?.('[data-action="toggle-tag-filter"]') && bar.contains(active) ? active.dataset.tag : null;
+  const markup = libraryTagBarMarkup(tagStats, selectedTags, summaries?.size ?? 0);
+  bar.hidden = !markup;
+  if (bar.innerHTML !== markup) bar.innerHTML = markup;
+  if (focusedAll) {
+    bar.querySelector('[data-action="clear-tag-filters"]')?.focus({ preventScroll: true });
+  } else if (focusedTag !== null) {
+    const nextButton = bar.querySelector(`[data-action="toggle-tag-filter"][data-tag="${CSS.escape(focusedTag)}"]`)
+      ?? bar.querySelector('[data-action="clear-tag-filters"]');
+    nextButton?.focus({ preventScroll: true });
+  }
+}
+
+function matchesSelectedTags(doc) {
+  if (!selectedTags.size) return true;
+  const docTags = normalizeTags(doc.tags);
+  if (!docTags.length) return false;
+  const tagSet = new Set(docTags);
+  for (const tag of selectedTags) {
+    if (!tagSet.has(tag)) return false;
+  }
+  return true;
+}
+
 function refreshResults() {
   cancelSearchDebounce(true);
+  const tagStats = collectTagStats();
+  pruneSelectedTags(tagStats);
+  syncTagBar(tagStats);
   const needle = normalize(query.trim());
   const visible = [];
   for (const doc of summaries.values()) {
+    if (!matchesSelectedTags(doc)) {
+      delete doc.matches;
+      continue;
+    }
     if (!needle) {
       delete doc.matches;
       visible.push(doc);
@@ -398,9 +455,10 @@ function refreshResults() {
     return;
   }
   if (!visible.length) {
-    const emptyKey = needle ? 'search' : 'empty';
+    const hasTagFilters = selectedTags.size > 0;
+    const emptyKey = hasTagFilters ? 'tag-filter' : needle ? 'search' : 'empty';
     if (libraryEmptyKey !== emptyKey || container.querySelector('.document-grid') || !container.querySelector('.empty-state')) {
-      container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs);
+      container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs, {}, hasTagFilters);
       libraryEmptyKey = emptyKey;
     }
     syncSelectionUI();
@@ -655,7 +713,17 @@ function render(focusTarget) {
   } else {
     documentMediaUrls.release();
     pruneLibraryUrls();
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
+    const tagStats = collectTagStats();
+    pruneSelectedTags(tagStats);
+    app.innerHTML = frame(libraryView(
+      query,
+      sort,
+      storageUI.getStatus(),
+      storageUI.getMessage(),
+      summaries.size > 0,
+      { mode: selectionMode, selectedCount: selectedDocIds.size },
+      { tagStats, selectedTags, totalCount: summaries.size },
+    ), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
     scheduleCoverThumbnailBackfill();
@@ -767,6 +835,22 @@ async function renameDoc(doc, title) {
     throw error;
   }
   const { doc: next, summary } = renameResult;
+  summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
+  if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
+  return next;
+}
+
+async function updateDocTags(doc, tags) {
+  let tagResult;
+  try {
+    tagResult = await library.updateDocumentTags(doc, tags, Date.now());
+  } catch (error) {
+    recordStorageWriteFailure('update-tags', error);
+    throw error;
+  }
+  const { doc: next, summary } = tagResult;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -938,7 +1022,12 @@ async function syncLibrary(change) {
       const changedList = previous.size !== summaries.size
         || [...summaries].some(([docId, summary]) => {
           const before = previous.get(docId);
-          return !before || before.revision !== summary.revision || before.title !== summary.title || before.updatedAt !== summary.updatedAt || before.pageCount !== summary.pageCount;
+          return !before
+            || before.revision !== summary.revision
+            || before.title !== summary.title
+            || before.updatedAt !== summary.updatedAt
+            || before.pageCount !== summary.pageCount
+            || JSON.stringify(normalizeTags(before.tags)) !== JSON.stringify(normalizeTags(summary.tags));
         });
       if (!changedList) return;
       const search = app.querySelector('#document-search');
@@ -1248,6 +1337,7 @@ async function scan(doc, importOnly, trigger) {
     ]);
     return () => {
       const currentDoc = doc ? activeDoc : null;
+      const initialTags = currentDoc ? [] : [...selectedTags];
       let target = currentDoc;
       let newest;
       let preservedAsNew = false;
@@ -1286,7 +1376,7 @@ async function scan(doc, importOnly, trigger) {
               }
             }
           }));
-          const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
+          const receiving = target ?? { id: id(), title: newTitle(blob), tags: initialTags, createdAt: Date.now(), pages: [] };
           try {
             target = await appendDoc(receiving, pages, { source });
           } catch (error) {
@@ -1296,7 +1386,7 @@ async function scan(doc, importOnly, trigger) {
               if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
               target = await appendDoc(latest, pages, { source });
             } else {
-              target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+              target = await appendDoc({ id: id(), title: receiving.title, tags: receiving.tags ?? initialTags, createdAt: Date.now(), pages: [] }, pages, { source });
               preservedAsNew = true;
             }
           }
@@ -1586,6 +1676,33 @@ app.addEventListener('click', async (event) => {
         input.focus();
         break;
       }
+      case 'toggle-tag-filter': {
+        const tag = button.dataset.tag;
+        if (!tag) break;
+        cancelSearchDebounce(false);
+        if (selectedTags.has(tag)) selectedTags.delete(tag);
+        else selectedTags.add(tag);
+        refreshResults();
+        break;
+      }
+      case 'clear-tag-filters': {
+        cancelSearchDebounce(false);
+        selectedTags.clear();
+        refreshResults();
+        break;
+      }
+      case 'clear-filters': {
+        cancelSearchDebounce();
+        selectedTags.clear();
+        query = '';
+        expandedSearchDocs.clear();
+        const input = app.querySelector('#document-search');
+        if (input) input.value = '';
+        refreshResults();
+        const focusTarget = app.querySelector('[data-action="clear-tag-filters"]') ?? input;
+        focusTarget?.focus();
+        break;
+      }
       case 'toggle-search-hits': {
         const docId = button.dataset.id;
         if (!docId) break;
@@ -1692,6 +1809,33 @@ app.addEventListener('click', async (event) => {
           },
           async saveAsNew(title) {
             const next = await saveAsNewDocument({ ...base, title });
+            base = next;
+            if (activeDoc?.id === doc.id) {
+              activeDoc = next;
+              setRoute(next.id, true);
+            }
+            return next;
+          },
+        });
+        break;
+      }
+      case 'edit-tags': {
+        let base = doc;
+        const existingTags = collectTagStats().map((item) => item.tag);
+        openTagEditor(doc, {
+          existingTags,
+          async save(tags) {
+            base = await updateDocTags(base, tags);
+          },
+          onSaved(path) {
+            saved(path === 'preserved' ? '태그 변경 내용을 새 문서로 따로 보관했어요.' : '문서 태그를 저장했어요.', '[data-action="edit-tags"]');
+          },
+          async reload() {
+            base = await reloadDocument(doc.id);
+            return base;
+          },
+          async saveAsNew(tags) {
+            const next = await saveAsNewDocument({ ...base, tags });
             base = next;
             if (activeDoc?.id === doc.id) {
               activeDoc = next;

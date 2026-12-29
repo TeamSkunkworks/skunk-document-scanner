@@ -1,5 +1,6 @@
 import { safeName } from './filename.js';
 import { isSafeId } from './ids.js';
+import { normalizeTags } from './store.js';
 import { ZIP_STREAM_CHUNK_BYTES, createZipPassThroughWriter } from './zip-stream.js';
 
 export const BACKUP_FORMAT = 'skunk-scan-backup';
@@ -157,6 +158,15 @@ function normalizePreservedOcr(value, makeError) {
   return value;
 }
 
+function validateBackupTags(value, makeError) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw makeError();
+  for (const tag of value) {
+    if (typeof tag !== 'string') throw makeError();
+  }
+  return normalizeTags(value);
+}
+
 function normalizeBlobType(blob) {
   return String(blob?.type ?? '').split(';')[0].trim().toLowerCase();
 }
@@ -199,6 +209,7 @@ function prepareCreationDocument(entry, docIndex, documentIds, signal) {
   documentIds.add(doc.id);
   if (doc.createdAt !== undefined && !isValidTimestamp(doc.createdAt)) throw creationError();
   if (doc.updatedAt !== undefined && !isValidTimestamp(doc.updatedAt)) throw creationError();
+  const tags = validateBackupTags(doc.tags, creationError);
   if (!Array.isArray(doc.pages)) throw creationError();
   const sourceById = new Map();
   const preparedSources = [];
@@ -261,6 +272,7 @@ function prepareCreationDocument(entry, docIndex, documentIds, signal) {
     meta: {
       id: doc.id,
       title: doc.title,
+      ...(tags.length ? { tags } : {}),
       createdAt: doc.createdAt ?? 0,
       updatedAt: doc.updatedAt ?? 0,
       revision: Number.isInteger(doc.revision) && doc.revision >= 0 ? doc.revision : 0,
@@ -600,6 +612,7 @@ function normalizeBackupManifest(manifest) {
     if (!isValidTimestamp(doc.createdAt)) throw corruptError();
     if (!isValidTimestamp(doc.updatedAt)) throw corruptError();
     if (doc.revision !== undefined && !(Number.isInteger(doc.revision) && doc.revision >= 0)) throw corruptError();
+    const tags = validateBackupTags(doc.tags, corruptError);
     if (!Array.isArray(doc.sources) || !Array.isArray(doc.pages)) throw corruptError();
     const sourceIds = new Set();
     const sources = [];
@@ -645,6 +658,7 @@ function normalizeBackupManifest(manifest) {
     documents.push({
       id: doc.id,
       title: doc.title,
+      tags,
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
       revision: doc.revision ?? 0,
@@ -687,6 +701,7 @@ export async function parseBackupBlob(blob) {
     doc: {
       id: doc.id,
       title: doc.title,
+      tags: doc.tags,
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
       revision: doc.revision,
