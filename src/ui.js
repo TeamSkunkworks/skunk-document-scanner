@@ -38,6 +38,7 @@ const icons = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off': '<path d="M10.6 6.2A10.6 10.6 0 0 1 12 6c6.5 0 10 6 10 6a18.2 18.2 0 0 1-3.2 4M6.6 6.6A18.3 18.3 0 0 0 2 12s3.5 6 10 6a10.4 10.4 0 0 0 5.4-1.5M9.9 9.9a3 3 0 1 0 4.2 4.2M3 3l18 18"/>',
+  sparkle: '<path d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16 2.2 6.6L21 12l-5.8 2.4L13 21l-2.2-6.6L5 12l5.8-2.4L13 3Z"/>',
 };
 
 export const icon = (name) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
