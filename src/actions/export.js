@@ -147,6 +147,7 @@ export function describeExportFormats(doc, selectedIndices, options = {}) {
       : total === 1
         ? ' · 텍스트 검색 가능'
         : ` · 전체 ${total}장 텍스트 검색 가능`;
+  const pdfPasswordSuffix = options?.passwordProtected === true ? ' · 비밀번호 보호' : '';
   const txtDescription = !recognized
     ? '먼저 문자 인식을 실행해 주세요'
     : total === 1
@@ -159,11 +160,27 @@ export function describeExportFormats(doc, selectedIndices, options = {}) {
     total,
     recognized,
     pageNumbers,
-    pdfA4: !total ? '내보낼 페이지를 선택해 주세요' : `${allSelected ? '모든' : '선택한'} 페이지를 A4 세로 크기로${pdfSuffix}`,
-    pdfOriginal: !total ? '내보낼 페이지를 선택해 주세요' : `페이지마다 이미지 크기 사용${pdfSuffix}`,
+    pdfA4: !total ? '내보낼 페이지를 선택해 주세요' : `${allSelected ? '모든' : '선택한'} 페이지를 A4 세로 크기로${pdfSuffix}${pdfPasswordSuffix}`,
+    pdfOriginal: !total ? '내보낼 페이지를 선택해 주세요' : `페이지마다 이미지 크기 사용${pdfSuffix}${pdfPasswordSuffix}`,
     jpg: !total ? '내보낼 페이지를 선택해 주세요' : total === 1 ? '한 장의 이미지' : allSelected ? '페이지 순서대로 담은 ZIP' : '선택한 순서대로 담은 ZIP',
     txt: txtDescription,
   };
+}
+
+export function validateExportPassword(enabled, password, confirm) {
+  if (!enabled) return { valid: true, password: '', field: null, error: '' };
+  const rawPassword = String(password ?? '');
+  const rawConfirm = String(confirm ?? '');
+  if (!rawPassword) {
+    return { valid: false, password: '', field: 'password', error: 'PDF 비밀번호를 입력해 주세요.' };
+  }
+  if (!rawConfirm) {
+    return { valid: false, password: '', field: 'confirm', error: '비밀번호를 한 번 더 입력해 주세요.' };
+  }
+  if (rawPassword !== rawConfirm) {
+    return { valid: false, password: '', field: 'confirm', error: '비밀번호가 일치하지 않아요. 다시 확인해 주세요.' };
+  }
+  return { valid: true, password: rawPassword, field: null, error: '' };
 }
 
 export function formatPdfFontWarning(textReport, totalPages = 1) {
@@ -248,6 +265,25 @@ export function openExport(doc, currentPage = null) {
         <input type="text" data-export-filename value="" placeholder="${escape(defaultBaseName)}" aria-describedby="export-filename-hint" autocomplete="off">
       </label>
       <p id="export-filename-hint" class="confirmation">비워 두면 문서 제목 기반 기본 파일명으로 저장해요. 금지 문자와 길이 제한은 자동으로 정리해요. 파일명을 바꾼 뒤에는 내보낼 형식을 다시 선택해 주세요.</p>
+      <section class="export-password-panel" aria-label="PDF 비밀번호 보호">
+        <label class="export-password-toggle">
+          <input type="checkbox" data-pdf-password-toggle>
+          ${icon('lock')}
+          <span>PDF에 비밀번호 설정</span>
+        </label>
+        <div class="export-password-fields" data-pdf-password-fields hidden>
+          <div class="export-password-input-wrap">
+            <input type="password" data-pdf-password aria-label="비밀번호" placeholder="비밀번호" autocomplete="new-password" spellcheck="false">
+            <button type="button" class="export-password-visibility" data-toggle-password aria-label="비밀번호 표시" aria-pressed="false">${icon('eye-off')}</button>
+          </div>
+          <div class="export-password-input-wrap">
+            <input type="password" data-pdf-password-confirm aria-label="비밀번호 확인" placeholder="비밀번호 확인" autocomplete="new-password" spellcheck="false">
+            <button type="button" class="export-password-visibility" data-toggle-password-confirm aria-label="비밀번호 확인 표시" aria-pressed="false">${icon('eye-off')}</button>
+          </div>
+          <p id="export-password-error" class="field-error" role="alert"></p>
+          <p class="export-password-hint">PDF 형식에만 적용되며, 비밀번호는 이 기기에 저장되지 않아요.</p>
+        </div>
+      </section>
       <div class="export-formats">
         <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>${summary.pdfA4}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>${summary.pdfOriginal}</small></span>${icon('chevron')}</button>
@@ -268,12 +304,22 @@ export function openExport(doc, currentPage = null) {
       <div class="export-ready" hidden><p class="filename"></p><p class="confirmation" data-file-size></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
       <p class="share-status" role="status" aria-busy="false"></p>
-    </div>`, () => { if (url) URL.revokeObjectURL(url); });
+    </div>`, () => {
+    clearPasswordInputs({ uncheck: true });
+    if (url) URL.revokeObjectURL(url);
+  });
   const ready = dialog.querySelector('.export-ready');
   const fileSize = ready.querySelector('[data-file-size]');
   const anchor = ready.querySelector('a');
   const share = ready.querySelector('[data-share]');
   const filenameInput = dialog.querySelector('[data-export-filename]');
+  const passwordToggleInput = dialog.querySelector('[data-pdf-password-toggle]');
+  const passwordFields = dialog.querySelector('[data-pdf-password-fields]');
+  const passwordInput = dialog.querySelector('[data-pdf-password]');
+  const passwordConfirmInput = dialog.querySelector('[data-pdf-password-confirm]');
+  const togglePasswordButton = dialog.querySelector('[data-toggle-password]');
+  const togglePasswordConfirmButton = dialog.querySelector('[data-toggle-password-confirm]');
+  const passwordError = dialog.querySelector('#export-password-error');
   const status = dialog.querySelector('.inline-message');
   const diagnosticsButton = dialog.querySelector('[data-export-diagnostics]');
   diagnosticsButton.addEventListener('click', openDiagnostics);
@@ -301,6 +347,31 @@ export function openExport(doc, currentPage = null) {
   let pdfResourceState = 'checking';
   let pdfEngineState = 'checking';
   let pdfResourceRequest = 0;
+  let lastExportFormat = '';
+
+  function setPasswordVisibility(input, toggleButton, visible, labelBase) {
+    input.type = visible ? 'text' : 'password';
+    toggleButton.setAttribute('aria-pressed', String(visible));
+    toggleButton.setAttribute('aria-label', visible ? `${labelBase} 숨기기` : `${labelBase} 표시`);
+    toggleButton.innerHTML = icon(visible ? 'eye' : 'eye-off');
+  }
+
+  function clearPasswordErrors() {
+    setFieldError(passwordInput, passwordError, '');
+    setFieldError(passwordConfirmInput, passwordError, '');
+  }
+
+  function clearPasswordInputs({ uncheck = false } = {}) {
+    if (passwordInput) passwordInput.value = '';
+    if (passwordConfirmInput) passwordConfirmInput.value = '';
+    if (passwordInput && togglePasswordButton) setPasswordVisibility(passwordInput, togglePasswordButton, false, '비밀번호');
+    if (passwordConfirmInput && togglePasswordConfirmButton) setPasswordVisibility(passwordConfirmInput, togglePasswordConfirmButton, false, '비밀번호 확인');
+    clearPasswordErrors();
+    if (uncheck && passwordToggleInput) {
+      passwordToggleInput.checked = false;
+      if (passwordFields) passwordFields.hidden = true;
+    }
+  }
 
   function syncExportCancelButton() {
     const running = Boolean(activeExportController);
@@ -340,7 +411,10 @@ export function openExport(doc, currentPage = null) {
   }
 
   function syncSelectionUi(errorMessage = '') {
-    const nextFormats = describeExportFormats(doc, selectedIndices, { imageOnly: Boolean(pdfImageOnlyInput?.checked) });
+    const nextFormats = describeExportFormats(doc, selectedIndices, {
+      imageOnly: Boolean(pdfImageOnlyInput?.checked),
+      passwordProtected: Boolean(passwordToggleInput?.checked),
+    });
     const nextSummary = summarizeExportSelection(doc, selectedIndices);
     hasSearchableText = nextFormats.recognized > 0;
     summaryOrder.textContent = nextSummary.orderLabel;
@@ -359,6 +433,11 @@ export function openExport(doc, currentPage = null) {
     }
     if (rangeInput) rangeInput.disabled = busy;
     filenameInput.disabled = busy;
+    if (passwordToggleInput) passwordToggleInput.disabled = busy;
+    if (passwordInput) passwordInput.disabled = busy;
+    if (passwordConfirmInput) passwordConfirmInput.disabled = busy;
+    if (togglePasswordButton) togglePasswordButton.disabled = busy;
+    if (togglePasswordConfirmButton) togglePasswordConfirmButton.disabled = busy;
     for (const button of quickSelectButtons) button.disabled = busy;
     for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
@@ -454,6 +533,33 @@ export function openExport(doc, currentPage = null) {
   pdfImageOnlyInput?.addEventListener('change', () => {
     clearReady();
     syncSelectionUi();
+  });
+
+  passwordToggleInput?.addEventListener('change', () => {
+    clearReady();
+    const enabled = passwordToggleInput.checked;
+    passwordFields.hidden = !enabled;
+    if (!enabled) clearPasswordInputs();
+    syncSelectionUi();
+    if (enabled) passwordInput.focus({ preventScroll: true });
+  });
+
+  passwordInput?.addEventListener('input', () => {
+    clearPasswordErrors();
+    if (!ready.hidden) clearReady();
+  });
+
+  passwordConfirmInput?.addEventListener('input', () => {
+    clearPasswordErrors();
+    if (!ready.hidden) clearReady();
+  });
+
+  togglePasswordButton?.addEventListener('click', () => {
+    setPasswordVisibility(passwordInput, togglePasswordButton, passwordInput.type === 'password', '비밀번호');
+  });
+
+  togglePasswordConfirmButton?.addEventListener('click', () => {
+    setPasswordVisibility(passwordConfirmInput, togglePasswordConfirmButton, passwordConfirmInput.type === 'password', '비밀번호 확인');
   });
 
   function applyPdfResourceState(progressData) {
@@ -577,6 +683,29 @@ export function openExport(doc, currentPage = null) {
   });
   void refreshPdfResourceStatus();
   for (const button of formats) button.addEventListener('click', async () => {
+    const format = button.dataset.format;
+    const isPdfFormat = format.startsWith('pdf');
+    const passwordEnabled = Boolean(passwordToggleInput?.checked);
+    const formatChanged = Boolean(lastExportFormat && lastExportFormat !== format);
+    let exportPassword = '';
+    if (isPdfFormat && passwordEnabled) {
+      const validation = validateExportPassword(true, passwordInput.value, passwordConfirmInput.value);
+      if (!validation.valid) {
+        clearPasswordErrors();
+        const invalidInput = validation.field === 'password' ? passwordInput : passwordConfirmInput;
+        setFieldError(invalidInput, passwordError, validation.error);
+        invalidInput.focus({ preventScroll: true });
+        return;
+      }
+      clearPasswordErrors();
+      exportPassword = validation.password;
+    } else {
+      clearPasswordErrors();
+    }
+    if (formatChanged || (!isPdfFormat && passwordEnabled)) {
+      clearPasswordInputs();
+    }
+    lastExportFormat = format;
     const finishFocus = handoffDialogFocus(dialog, button);
     let focusTarget = button;
     let lastProgressBucket = -1;
@@ -595,12 +724,12 @@ export function openExport(doc, currentPage = null) {
     cancelButtonFocused = document.activeElement === cancelExportButton;
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
-    const imageOnlyPdf = button.dataset.format.startsWith('pdf') && Boolean(pdfImageOnlyInput?.checked);
+    const imageOnlyPdf = isPdfFormat && Boolean(pdfImageOnlyInput?.checked);
     try {
       const { exportDocument } = await import('../output.js');
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
-      const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
+      const { blob, filename, textReport } = await exportDocument(doc, format, ({ completed, total }) => {
         if (!dialog.open) return;
         progress.textContent = `${completed}/${total}장`;
         const bucket = total ? Math.floor(((completed / total) * 100) / 25) : 4;
@@ -608,7 +737,13 @@ export function openExport(doc, currentPage = null) {
           lastProgressBucket = bucket;
           status.textContent = `파일을 만드는 중… ${completed}/${total}장`;
         }
-      }, { pageIndices: selectedIndices, signal: controller.signal, imageOnly: imageOnlyPdf, customFilename: filenameInput.value });
+      }, {
+        pageIndices: selectedIndices,
+        signal: controller.signal,
+        imageOnly: imageOnlyPdf,
+        customFilename: filenameInput.value,
+        password: exportPassword,
+      });
       if (!dialog.open) return;
       if (controller.signal.aborted) throw new DOMException('파일 만들기를 중단했어요.', 'AbortError');
       url = URL.createObjectURL(blob);
@@ -622,12 +757,18 @@ export function openExport(doc, currentPage = null) {
       ready.hidden = false;
       const fontWarning = formatPdfFontWarning(textReport, selectedIndices.length);
       const imageOnlyNotice = formatPdfImageOnlyNotice(textReport);
-      const successDetail = imageOnlyNotice || fontWarning;
+      const passwordNotice = !isPdfFormat && passwordEnabled
+        ? '비밀번호 보호는 PDF 형식에만 적용돼요.'
+        : '';
+      const successDetail = [imageOnlyNotice, fontWarning, passwordNotice].filter(Boolean).join(' ');
+      const readyPrefix = textReport?.passwordProtected
+        ? '비밀번호로 보호된 PDF 파일을 준비했어요.'
+        : '파일을 준비했어요.';
       status.textContent = successDetail
-        ? `파일을 준비했어요. ${successDetail}`
+        ? `${readyPrefix} ${successDetail}`
         : canShare
-          ? '파일을 준비했어요.'
-          : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
+          ? readyPrefix
+          : `${readyPrefix} 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.`;
       focusTarget = anchor;
     } catch (error) {
       if (!dialog.open) return;
@@ -652,6 +793,7 @@ export function openExport(doc, currentPage = null) {
         diagnosticsButton.hidden = false;
       }
     } finally {
+      exportPassword = '';
       dialog.removeEventListener('focusin', handleCancelFocusIn);
       const focusWasCancelButton = cancelButtonFocused
         && (document.activeElement === cancelExportButton || document.activeElement === document.body);

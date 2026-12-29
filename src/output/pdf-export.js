@@ -273,10 +273,12 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
     if (pageIndex + 1 < total) await yieldToPaint();
   }
   throwIfAborted(signal);
+  const password = typeof options?.password === 'string' && options.password.length > 0 ? options.password : '';
   const blob = await savePdfToBlob(pdf, pdfLib, {
     signal,
     onAbortCheck: () => throwIfAborted(signal),
     yieldStep: yieldToPaint,
+    password,
   });
   throwIfAborted(signal);
   return {
@@ -288,6 +290,7 @@ export async function makePdf(doc, fitA4, onProgress, pageNumbers, options = {})
       hasSearchableText,
       imageOnly,
       omittedSearchText,
+      passwordProtected: Boolean(password),
     },
   };
 }

@@ -36,6 +36,8 @@ const icons = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',
   share: '<path d="M12 15V3m-4 4 4-4 4 4M8 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M10.6 6.2A10.6 10.6 0 0 1 12 6c6.5 0 10 6 10 6a18.2 18.2 0 0 1-3.2 4M6.6 6.6A18.3 18.3 0 0 0 2 12s3.5 6 10 6a10.4 10.4 0 0 0 5.4-1.5M9.9 9.9a3 3 0 1 0 4.2 4.2M3 3l18 18"/>',
 };
 
 export const icon = (name) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
