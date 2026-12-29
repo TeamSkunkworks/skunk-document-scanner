@@ -72,8 +72,8 @@ test('retry planning keeps only the failed file after a success key is recorded'
   const savedKeys = new Set([importFileKey(saved)]);
   const original = [saved, failed];
   const { pending, skipped } = partitionImport([...original, failed], savedKeys);
-  assert.deepEqual(pending, [failed, failed]);
-  assert.deepEqual(skipped, [saved]);
+  assert.deepEqual(pending, [failed]);
+  assert.deepEqual(skipped, [saved, failed]);
   assert.deepEqual(partitionImport(original, savedKeys).pending, [failed]);
 });
 
@@ -98,11 +98,11 @@ test('skipped summary names the skipped files', () => {
   assert.match(describeSkippedImport([{ name: 'a.png' }, { name: 'b.png' }]), /2개\(a\.png, b\.png\)/);
 });
 
-test('duplicate keys inside one batch are both pending', () => {
+test('duplicate keys inside one batch keep only the first pending', () => {
   const picked = file('same.png', 7, 70);
   const { pending, skipped } = partitionImport([picked, picked], new Set());
-  assert.deepEqual(pending, [picked, picked]);
-  assert.deepEqual(skipped, []);
+  assert.deepEqual(pending, [picked]);
+  assert.deepEqual(skipped, [picked]);
 });
 
 test('a later failure does not drop an earlier success key', () => {

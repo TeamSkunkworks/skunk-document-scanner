@@ -232,11 +232,16 @@ export function importFileKey(file) {
 }
 
 export function partitionImport(files, savedKeys, keyOf = importFileKey) {
+  const seen = new Set(savedKeys);
   const pending = [];
   const skipped = [];
   for (const file of files) {
-    if (savedKeys.has(keyOf(file))) skipped.push(file);
-    else pending.push(file);
+    const key = keyOf(file);
+    if (seen.has(key)) skipped.push(file);
+    else {
+      seen.add(key);
+      pending.push(file);
+    }
   }
   return { pending, skipped };
 }
@@ -931,8 +936,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       }
       const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
       for (const file of skipped) {
-        resolvedIdentities.add(fileKeys.get(file));
-        resolvedIdentities.add(file);
+        const key = fileKeys.get(file);
+        if (savedKeys.has(key)) {
+          resolvedIdentities.add(key);
+          resolvedIdentities.add(file);
+        }
       }
       if (importCancelRequested || ended) batchCancelledFiles = [...pending, ...unexaminedFiles];
       if (!pending.length && !failed.length && !batchCancelledFiles.length) {
@@ -988,7 +996,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         savedFiles,
         failed,
         pageCount,
-        skipped,
+        skipped: skipped.filter((file) => savedKeys.has(fileKeys.get(file))),
         quotaFailed,
         resolvedIdentities,
         cancelledCount: batchCancelledFiles.length,
