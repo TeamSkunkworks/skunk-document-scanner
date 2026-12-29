@@ -26,6 +26,7 @@ async function startHarness(t) {
   const virtualId = 'virtual:book-gutter-reuse-harness';
   const resolvedVirtualId = `\0${virtualId}`;
   const visionPath = fileURLToPath(new URL('../src/vision.js', import.meta.url));
+  const editorPath = fileURLToPath(new URL('../src/editor.js', import.meta.url));
   await build({
     logLevel: 'error',
     plugins: [{
@@ -35,7 +36,7 @@ async function startHarness(t) {
       },
       load(id) {
         if (id === resolvedVirtualId) {
-          return `import * as vision from ${JSON.stringify(visionPath)}; window.__gutterTest = vision;`;
+          return `import * as vision from ${JSON.stringify(visionPath)}; import { openEditor } from ${JSON.stringify(editorPath)}; window.__gutterTest = vision; window.__openEditor = openEditor;`;
         }
       },
     }],
@@ -415,4 +416,51 @@ test('editor open, mode switch, and spread rotation with erasures detect gutter 
 
   assert.deepEqual(errors, []);
   await context.close();
+});
+
+test('editor upgrades legacy erasures using the original spread orientation', { timeout: 60_000 }, async (t) => {
+  const { browser, origin, harnessFile } = await startHarness(t);
+  const page = await browser.newPage();
+  await page.goto(origin);
+  await page.evaluate((path) => import(path), `./assets/${harnessFile}`);
+
+  for (const turns of [0, 1, 2, 3]) {
+    const expected = await page.evaluate(async (spreadTurns) => {
+      const { detectSpreadGutter, erasureToSource, fullCorners } = window.__gutterTest;
+      const canvas = document.createElement('canvas');
+      canvas.width = 800;
+      canvas.height = 1200;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#eee';
+      ctx.fillRect(0, 0, 800, 1200);
+      ctx.fillStyle = '#222';
+      ctx.fillRect(0, 700, 800, 35);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+      const corners = fullCorners();
+      const legacy = { side: 0, x: 0.9, y: 0.5, radius: 0.06 };
+      const modern = { side: 1, sx: 0.2, sy: 0.3, sr: 0.04 };
+      const settings = { mode: 'book', corners, spreadTurns, split: null, erasures: [legacy, modern] };
+      const split = detectSpreadGutter(canvas, corners, spreadTurns);
+      const upgraded = erasureToSource(canvas, { ...settings, split }, legacy.side, legacy);
+      window.__savedEditorSettings = null;
+      await window.__openEditor({
+        source: { blob, settings }, side: 0, isCurrent: () => true,
+        save: async (value) => { window.__savedEditorSettings = structuredClone(value); },
+        onSaved: () => {},
+      });
+      return { upgraded, modern };
+    }, turns);
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('[data-split]').evaluate((input) => {
+      input.value = '45';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await dialog.getByRole('button', { name: '보정 저장' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const saved = await page.evaluate(() => window.__savedEditorSettings);
+    for (const key of ['sx', 'sy', 'sr']) {
+      assert.equal(saved.erasures[0][key], expected.upgraded[key], `legacy ${key} with spreadTurns ${turns}`);
+      assert.equal(saved.erasures[1][key], expected.modern[key], `source ${key} with spreadTurns ${turns}`);
+    }
+  }
 });
