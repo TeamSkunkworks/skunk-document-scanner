@@ -346,7 +346,7 @@ test('E2E: export dialog validates passwords, exports encrypted PDFs, clarifies 
     return canvas.toDataURL('image/png').split(',')[1];
   });
 
-  await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+  await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
   const scanDialog = page.locator('dialog[open]');
   await scanDialog.locator('input[type="file"]').setInputFiles([
     { name: '건강검진.png', mimeType: 'image/png', buffer: Buffer.from(pngBase64, 'base64') },

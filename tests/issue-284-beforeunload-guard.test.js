@@ -141,8 +141,8 @@ test('scanner import in progress warns on beforeunload until finished', { timeou
   await page.goto(origin);
   assert.equal(await checkBeforeUnload(page), false);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   assert.equal(await checkBeforeUnload(page), false);
 
   await page.evaluate(() => {
@@ -230,8 +230,8 @@ test('recognition warns on beforeunload during active OCR and unapplied results 
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
   await page.goto(origin);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const scannerDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const scannerDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await scannerDialog.locator('#scan-files').setInputFiles(fixtures);
   await scannerDialog.getByRole('button', { name: '완료 · 2장' }).waitFor();
   await scannerDialog.getByRole('button', { name: '완료 · 2장' }).click();

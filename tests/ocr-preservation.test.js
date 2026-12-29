@@ -172,7 +172,7 @@ async function openScenarioPage(browser, origin, t) {
 }
 
 async function importPhotos(page, files, book = false) {
-  const heroImport = page.locator('.hero').getByRole('button', { name: '사진 가져오기' });
+  const heroImport = page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' });
   const stackImport = page.getByRole('button', { name: '사진 추가' });
   if (await heroImport.isVisible()) await heroImport.click();
   else await stackImport.click();

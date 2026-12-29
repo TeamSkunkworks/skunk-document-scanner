@@ -813,7 +813,7 @@ test('document backup restores offline into a new library and stays editable and
   assert.equal(await first.page.getByRole('button', { name: '전체 백업 만들기' }).isDisabled(), true);
   assert.equal(await first.page.getByRole('button', { name: '백업 복원하기' }).isEnabled(), true);
 
-  await first.page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   let dialog = first.page.getByRole('dialog');
   await dialog.getByText('책 · 두 장', { exact: true }).click();
   await dialog.locator('input[type=file]').setInputFiles(bookPhoto);

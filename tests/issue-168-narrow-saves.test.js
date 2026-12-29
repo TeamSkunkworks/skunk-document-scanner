@@ -698,7 +698,7 @@ test('app rename, one-page text save, and reorder rewrite only touched records',
     && (entry.id.includes('\0ord\0') || entry.id.includes('\0page\0')));
   const docDeletes = (log) => log.filter((entry) => entry.op === 'delete' && entry.store === 'documents');
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles([photo('p1.png'), photo('p2.png'), photo('p3.png'), photo('p4.png')]);
   await dialog.getByRole('button', { name: '완료 · 4장' }).click();
