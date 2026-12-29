@@ -524,7 +524,7 @@ function clonePagesSources(pages, sourceIdsToClone, loadedSources, makeId) {
       clonedSources.push({
         id: copyId,
         blob: page.image,
-        settings: { mode: 'document', corners: DEFAULT_CORNERS, split: null, straighten: true, filter: 'color', turns: 0, erasures: [] },
+        settings: { mode: 'document', corners: DEFAULT_CORNERS.map((corner) => ({ ...corner })), split: null, straighten: true, filter: 'color', turns: 0, erasures: [] },
       });
     }
   }
@@ -648,39 +648,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
   }
 
   function write(stores, doc, enqueue) {
-    return new Promise((resolve, reject) => {
-      ensureOpen();
-      const tx = db.transaction(stores, 'readwrite');
-      let failure;
-      let failed = false;
-      const fail = (error) => {
-        if (failed) return;
-        failed = true;
-        failure = error;
-        try {
-          tx.abort();
-        } catch {}
-      };
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
-      // The summary holds the same revision without reading the stored page images.
-      const check = tx.objectStore('summaries').get(doc.id);
-      check.onsuccess = () => {
-        try {
-          const current = check.result;
-          const revision = current ? current.revision ?? 0 : undefined;
-          if (revision !== doc.revision) {
-            throw new LibraryConflictError(current ? LIBRARY_CONFLICT_CHANGED_MESSAGE : LIBRARY_CONFLICT_DELETED_MESSAGE, {
-              docId: doc.id,
-              code: current ? 'changed' : 'deleted',
-            });
-          }
-          enqueue(tx, current, fail);
-        } catch (error) {
-          fail(error);
-        }
-      };
-    });
+    return writeManyInDb(db, ensureOpen, stores, [doc], (tx, currents, fail) => enqueue(tx, currents.get(doc.id), fail));
   }
 
   return {

@@ -272,6 +272,7 @@ export async function prepareMergeSelectedWorkflow(ctx, selectedDocIds, isCurren
 }
 
 export async function runMergeSelectedWorkflow(ctx, loaded) {
+  if (!Array.isArray(loaded) || loaded.length < 2) return;
   if (loaded.some((doc) => !doc)) {
     await ctx.refreshSummaries();
     ctx.refreshResults();

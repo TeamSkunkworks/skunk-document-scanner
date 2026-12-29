@@ -193,7 +193,7 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
 export function libraryResults(docs, query, imageURL, expandedIds = new Set(), selection = {}) {
   const selectionMode = Boolean(selection?.mode);
   const selectedIds = selection?.selectedIds ?? new Set();
-  const orderMap = selection?.orderMap ?? selectionOrderMap(selectedIds);
+  const orderMap = selection?.orderMap ?? selectionOrderMap(selectedIds, docs.map((doc) => doc.id));
   if (!docs.length) return `<div class="empty-state">
     <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
     <h3>${query ? '검색 결과가 없어요' : '아직 스캔한 문서가 없어요'}</h3>

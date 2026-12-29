@@ -225,10 +225,20 @@ test('merges selected documents in selection order, preserves OCR/thumbnails, an
   const afterRemove = await readDbSnapshot(page);
   assert.equal(afterRemove.documents.some((d) => d.id === 'doc-a'), false);
   assert.equal(afterRemove.documents.some((d) => d.id === 'doc-c'), false);
+  assert.equal(afterRemove.sourceIds.length, afterKeep.sourceIds.length);
   const mergedRemoved = afterRemove.documents.find((d) => d.title === '본문과 메모');
   assert.deepEqual(mergedRemoved.pages.map((p) => p.sourceId), ['src-a1', 'src-c1']);
   assert.ok(afterRemove.sourceIds.includes('src-a1'));
   assert.ok(afterRemove.sourceIds.includes('src-c1'));
+
+  await page.getByRole('button', { name: '문서 삭제' }).click();
+  const deleteMergedDialog = page.getByRole('dialog', { name: '문서를 삭제할까요?' });
+  await deleteMergedDialog.getByRole('button', { name: '삭제', exact: true }).click();
+  await page.getByRole('heading', { name: '내 보관함' }).waitFor();
+
+  const afterDeleteMerged = await readDbSnapshot(page);
+  assert.equal(afterDeleteMerged.sourceIds.includes('src-a1'), false);
+  assert.equal(afterDeleteMerged.sourceIds.includes('src-c1'), false);
   assert.deepEqual(errors, []);
 });
 
@@ -320,6 +330,7 @@ test('splits book-spread sibling with cloned sourceId, moves pages between docs,
   await moveDialog.getByRole('combobox', { name: '이동할 문서' }).selectOption('report-doc');
   await moveDialog.getByRole('button', { name: '페이지 이동' }).click();
   await moveDialog.waitFor({ state: 'hidden' });
+  await page.locator('.page-row').nth(1).waitFor({ state: 'hidden' });
 
   assert.equal(await page.locator('.page-row').count(), 1);
   const afterPartialMove = await readDbSnapshot(page);
@@ -449,4 +460,30 @@ test('aborts concurrent cross-tab merge and split with LibraryConflictError and 
   const afterSplitConflict = await readDbSnapshot(tab1);
   assert.equal(afterSplitConflict.documents.length, 2);
   assert.equal(afterSplitConflict.documents.find((d) => d.id === 'c-doc-1').pages.length, 2);
+
+  await splitDialog.getByRole('button', { name: '최신 목록 불러오기' }).click();
+  await splitDialog.waitFor({ state: 'hidden' });
+  await tab1.getByRole('button', { name: '페이지 선택' }).click();
+  await tab1.getByRole('checkbox', { name: '2페이지 선택' }).check();
+  await tab1.getByRole('button', { name: '다른 문서로 이동' }).click();
+  const moveDialog = tab1.getByRole('dialog', { name: '다른 문서로 이동' });
+  await moveDialog.waitFor();
+  await moveDialog.getByRole('combobox', { name: '이동할 문서' }).selectOption('c-doc-2');
+
+  await tab2.bringToFront();
+  await tab2.locator('.back-link').click();
+  await tab2.locator('.document-card[data-doc-id="c-doc-2"] .document-card-open').click();
+  await tab2.getByRole('button', { name: '문서 이름 변경' }).click();
+  const renameDialog3 = tab2.getByRole('dialog', { name: '문서 이름 변경' });
+  await renameDialog3.getByRole('textbox', { name: '문서 이름' }).fill('문서 둘 또 수정됨');
+  await renameDialog3.getByRole('button', { name: '이름 저장' }).click();
+  await renameDialog3.waitFor({ state: 'hidden' });
+
+  await tab1.bringToFront();
+  await moveDialog.getByRole('button', { name: '페이지 이동' }).click();
+  await moveDialog.locator('[data-org-conflict]').waitFor({ state: 'visible' });
+  assert.match(await moveDialog.locator('[data-org-conflict-message]').textContent(), /다른 탭에서 문서가 변경됐어요/);
+  const afterMoveConflict = await readDbSnapshot(tab1);
+  assert.equal(afterMoveConflict.documents.find((d) => d.id === 'c-doc-1').pages.length, 2);
+  assert.equal(afterMoveConflict.documents.find((d) => d.id === 'c-doc-2').pages.length, 1);
 });
