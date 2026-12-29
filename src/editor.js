@@ -1,7 +1,7 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, fraction, hideModeConfirm, normalizeSide, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
-import { bindHandleEvents, drawOutline, eraseCoordsValid, erasePercent, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
+import { bindHandleEvents, computeMagnifierPosition, drawMagnifier, drawOutline, eraseCoordsValid, erasePercent, MAGNIFIER_DEFAULT_SIZE, pointerToNormalized, syncEraserTarget } from './editor/overlay.js';
 import { createZoomPanController } from './editor/zoom-pan.js';
 import { isLibraryConflict } from './store.js';
 import { defaultPanStep } from './zoom.js';
@@ -150,6 +150,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
   const applyEraseButton = dialog.querySelector('[data-apply-erase]');
   const editorStatus = dialog.querySelector('[data-editor-status]');
   const crop = dialog.querySelector('.crop-stage');
+  const magnifier = dialog.querySelector('[data-crop-magnifier]');
+  const magnifierCanvas = magnifier?.querySelector('canvas') ?? null;
   const warning = dialog.querySelector('.inline-message');
   const discardConfirm = dialog.querySelector('[data-discard-confirm]');
   const keepEditingButton = dialog.querySelector('[data-keep-editing]');
@@ -498,6 +500,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     cancelPendingAutoSplit();
     zoomPan.resetPinches();
     handleDragController?.clearActiveDrag();
+    hideMagnifier();
     tab = next;
     crop.hidden = next !== 'crop';
     cropControls.hidden = next !== 'crop';
@@ -508,6 +511,127 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     zoomPan.updateZoomToolbar();
     refresh();
     if (next === 'result') result.scrollIntoView({ block: 'start', inline: 'nearest' });
+  }
+
+  let magnifierFrame = 0;
+  let magnifierDragState = null;
+
+  function hideMagnifier() {
+    if (magnifierFrame) {
+      cancelAnimationFrame(magnifierFrame);
+      magnifierFrame = 0;
+    }
+    magnifierDragState = null;
+    if (magnifier) magnifier.hidden = true;
+  }
+
+  function renderMagnifier(index) {
+    if (!magnifier || !magnifierCanvas || !dialog.open || tab !== 'crop' || working || zoomPan.pinchActive('crop')) {
+      hideMagnifier();
+      return;
+    }
+    const point = settings.corners[index];
+    if (!point) {
+      hideMagnifier();
+      return;
+    }
+    const stageRect = crop.getBoundingClientRect();
+    const sheetRect = sourceSheet.getBoundingClientRect();
+    if (!(stageRect.width > 0 && stageRect.height > 0) || !(sheetRect.width > 0 && sheetRect.height > 0)) {
+      hideMagnifier();
+      return;
+    }
+    const background = magnifierDragState?.hasBackground
+      ? magnifierDragState.background
+      : (getComputedStyle(crop).getPropertyValue('--stage-bg').trim() || undefined);
+    magnifier.hidden = false;
+    const size = magnifier.offsetWidth || MAGNIFIER_DEFAULT_SIZE;
+    const last = magnifierDragState?.last;
+    if (
+      last &&
+      last.index === index &&
+      last.x === point.x &&
+      last.y === point.y &&
+      last.stageLeft === stageRect.left &&
+      last.stageTop === stageRect.top &&
+      last.stageWidth === stageRect.width &&
+      last.stageHeight === stageRect.height &&
+      last.sheetLeft === sheetRect.left &&
+      last.sheetTop === sheetRect.top &&
+      last.sheetWidth === sheetRect.width &&
+      last.sheetHeight === sheetRect.height &&
+      last.size === size
+    ) {
+      return;
+    }
+    const handlePoint = {
+      x: sheetRect.left + point.x * sheetRect.width,
+      y: sheetRect.top + point.y * sheetRect.height,
+    };
+    const { left, top } = computeMagnifierPosition({ stageRect, handlePoint, size });
+    magnifier.style.left = `${left}px`;
+    magnifier.style.top = `${top}px`;
+    const drawn = drawMagnifier({
+      canvas: magnifierCanvas,
+      source: pixels,
+      point,
+      corners: settings.corners,
+      cornerIndex: index,
+      sheetRect,
+      background,
+    }) || drawMagnifier({
+      canvas: magnifierCanvas,
+      source: sourceCanvas,
+      point,
+      corners: settings.corners,
+      cornerIndex: index,
+      sheetRect,
+      background,
+    });
+    if (!drawn) {
+      hideMagnifier();
+      return;
+    }
+    magnifierDragState = {
+      index,
+      hasBackground: true,
+      background,
+      last: {
+        index,
+        x: point.x,
+        y: point.y,
+        stageLeft: stageRect.left,
+        stageTop: stageRect.top,
+        stageWidth: stageRect.width,
+        stageHeight: stageRect.height,
+        sheetLeft: sheetRect.left,
+        sheetTop: sheetRect.top,
+        sheetWidth: sheetRect.width,
+        sheetHeight: sheetRect.height,
+        size,
+      },
+    };
+  }
+
+  function scheduleMagnifier(index) {
+    if (!magnifierDragState) {
+      renderMagnifier(index);
+      return;
+    }
+    magnifierDragState.index = index;
+    if (magnifierFrame) return;
+    magnifierFrame = requestAnimationFrame(() => {
+      magnifierFrame = 0;
+      if (!magnifierDragState) return;
+      renderMagnifier(magnifierDragState.index);
+    });
+  }
+
+  function handleMagnifierResize() {
+    if (!magnifierDragState) return;
+    const activeIndex = magnifierDragState.index;
+    magnifierDragState = { index: activeIndex, hasBackground: false, background: undefined, last: null };
+    scheduleMagnifier(activeIndex);
   }
 
   function setPoint(event, index) {
@@ -523,7 +647,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     selectCorner,
     setPoint,
     moveCorner,
-    onDragEnd: () => refresh(),
+    onDragStart: (index) => renderMagnifier(index),
+    onDragMove: (index) => scheduleMagnifier(index),
+    onDragEnd: (_index, { moved } = {}) => {
+      hideMagnifier();
+      if (moved) refresh();
+    },
     isPinchActive: () => zoomPan.pinchActive('crop'),
     snapshotPoint: (index) => ({ ...settings.corners[index] }),
     restorePoint: (index, snapshot) => {
@@ -538,7 +667,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     handleDragController?.cancelActiveDrag();
   }
   crop.addEventListener('pointerdown', cancelActiveCornerDragOnPointerDown, { capture: true });
-  dialog.addEventListener('close', () => handleDragController?.clearActiveDrag(), { once: true });
+  window.addEventListener('resize', handleMagnifierResize);
+  dialog.addEventListener('close', () => {
+    window.removeEventListener('resize', handleMagnifierResize);
+    handleDragController?.clearActiveDrag();
+    hideMagnifier();
+  }, { once: true });
 
   eraseTarget.addEventListener('keydown', (event) => {
     const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
@@ -723,6 +857,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     const active = dialog.contains(document.activeElement) ? document.activeElement : null;
     const finishFocus = existingFocus ?? handoffDialogFocus(dialog, active);
     working = true;
+    handleDragController?.clearActiveDrag();
+    hideMagnifier();
     setBusy(dialog, true);
     controls.inert = true;
     saveButton.disabled = true;
@@ -774,6 +910,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     cancelPendingAutoSplit();
     const finishFocus = handoffDialogFocus(dialog, conflict.reapplyButton);
     working = true;
+    handleDragController?.clearActiveDrag();
+    hideMagnifier();
     setBusy(dialog, true);
     controls.inert = true;
     warning.textContent = '최신 버전을 불러오는 중…';
