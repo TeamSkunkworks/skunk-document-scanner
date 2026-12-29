@@ -251,9 +251,16 @@ export function syncPageOcrChip(container, pageState) {
   }
 }
 
-export function documentView(doc, selected, imageURL) {
+export function documentView(doc, selected, imageURL, pageSelection = {}) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
+  const selecting = Boolean(pageSelection?.mode) && count > 0;
+  const selectedIds = pageSelection?.selectedIds ?? new Set();
+  const working = Boolean(pageSelection?.working);
+  const statusText = String(pageSelection?.statusText ?? '');
+  const selectedCount = selecting ? doc.pages.filter((page) => selectedIds.has(page.id)).length : 0;
+  const allSelected = count > 0 && selectedCount === count;
+  const batchDisabled = working || selectedCount === 0;
   const pageState = selected ? documentPageState(index, count, selected) : null;
   const pageCounter = pageState?.hasMultiplePages
     ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
@@ -295,14 +302,38 @@ export function documentView(doc, selected, imageURL) {
             <p id="page-move-error" class="field-error" data-page-move-error role="alert"></p>
           </form>` : ''}` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
       </section>
-      <aside class="page-stack" aria-label="페이지 목록">
-        <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>
-        <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${escape(page.id)}"${selected === page ? ' aria-current="true"' : ''}>
+      <aside class="page-stack${selecting ? ' selecting' : ''}" aria-label="페이지 목록">
+        <header class="stack-title">
+          <div class="stack-title-info"><h2>페이지</h2><span class="count">${count}</span></div>
+          ${count > 0 ? `<button type="button" class="button secondary stack-select-toggle" data-action="toggle-page-selection" aria-pressed="${selecting ? 'true' : 'false'}"${working ? ' disabled' : ''}>${selecting ? '완료' : '선택'}</button>` : ''}
+        </header>
+        ${selecting ? `<div class="page-selection-strip" data-page-selection-strip>
+          <span class="page-selection-count" role="status" aria-live="polite" data-page-selection-count>${selectedCount}장 선택됨</span>
+          <div class="page-selection-actions">
+            <button type="button" class="text-button" data-action="select-all-pages"${working || allSelected ? ' disabled' : ''}>전체 선택</button>
+            <button type="button" class="text-button page-selection-clear" data-action="clear-page-selection"${batchDisabled ? ' disabled' : ''}>선택 해제</button>
+          </div>
+        </div>` : ''}
+        <div class="page-list">${doc.pages.map((page, i) => {
+          const isChecked = selecting && selectedIds.has(page.id);
+          const rowAttrs = selecting
+            ? `class="page-row${isChecked ? ' selected' : ''}" role="checkbox" aria-checked="${isChecked ? 'true' : 'false'}"${selected === page ? ' aria-current="true"' : ''}${working ? ' disabled' : ''}`
+            : `class="page-row"${selected === page ? ' aria-current="true"' : ''}`;
+          return `<button type="button" ${rowAttrs} data-action="page" data-id="${escape(page.id)}">
+          ${selecting ? `<span class="page-check" aria-hidden="true">${isChecked ? icon('check') : ''}</span>` : ''}
           <span class="page-thumb"><img src="${imageURL(pageThumbnail(page))}" alt="" loading="lazy" decoding="async"></span>
-          <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${icon('chevron')}
-        </button>`).join('')}</div>
-        <div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>
-          <button type="button" class="button quiet" data-action="import">${icon('images')}사진 추가</button></div>
+          <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${selecting ? '' : icon('chevron')}
+        </button>`;
+        }).join('')}</div>
+        ${selecting ? `<div class="stack-batch-bar" role="group" aria-label="선택한 페이지 작업" data-page-batch-bar>
+          <p class="batch-status" role="status" aria-live="polite" data-batch-status>${escape(statusText)}</p>
+          <div class="stack-batch-rotate">
+            <button type="button" class="button secondary" data-action="batch-rotate-left"${batchDisabled ? ' disabled' : ''}>${icon('rotate-left')}<span>왼쪽 회전</span></button>
+            <button type="button" class="button secondary" data-action="batch-rotate-right"${batchDisabled ? ' disabled' : ''}>${icon('rotate')}<span>오른쪽 회전</span></button>
+          </div>
+          <button type="button" class="button batch-delete-button" data-action="batch-delete-pages"${batchDisabled ? ' disabled' : ''}>${icon('trash')}<span>${selectedCount > 0 ? `선택 삭제 (${selectedCount})` : '선택 삭제'}</span></button>
+        </div>` : `<div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>
+          <button type="button" class="button quiet" data-action="import">${icon('images')}사진 추가</button></div>`}
       </aside>
     </div>`;
 }

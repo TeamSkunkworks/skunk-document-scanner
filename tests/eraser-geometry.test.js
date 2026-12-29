@@ -628,7 +628,7 @@ test('editor keeps erasure on the opposite page after the gutter crosses its cen
   await page.getByRole('button', { name: /^2페이지/ }).click();
   await page.waitForFunction(() => {
     const img = document.querySelector('.page-view img');
-    return Boolean(img?.complete && img.alt.includes('2페이지'));
+    return Boolean(img?.complete && img.naturalWidth > 0 && img.alt.includes('2페이지'));
   });
   const savedRight = await countCanvasColors('.page-view img');
   assert.equal(savedRight.green, 0);

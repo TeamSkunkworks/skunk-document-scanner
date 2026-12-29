@@ -11,7 +11,7 @@ import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
-import { createStorageUI } from './main/storage-ui.js';
+import { summarizeStorage } from './storage.js';
 import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
 import { normalizePageOrder } from './page-order.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
@@ -54,6 +54,7 @@ let sort = 'newest';
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
+let pageBatch = null;
 const SEARCH_DEBOUNCE_MS = 150;
 let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
@@ -74,8 +75,26 @@ let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
 let toastTimer;
 let toastSerial = 0;
-const storageUI = createStorageUI({ app, getNavigation: () => navigation });
 const pageZoom = createPageZoomController({ app, getCurrentPage: () => current().page });
+let storageUI = null;
+let storageUIPromise = null;
+function ensureStorageUI() {
+  if (storageUI) return Promise.resolve(storageUI);
+  if (!storageUIPromise) {
+    storageUIPromise = import('./main/storage-ui.js').then(({ createStorageUI }) => {
+      storageUI = createStorageUI({ app, getNavigation: () => navigation });
+      return storageUI;
+    });
+  }
+  return storageUIPromise;
+}
+async function refreshStorageStatus(...args) {
+  const ui = await ensureStorageUI();
+  return ui.refreshStatus(...args);
+}
+function initialStorageStatus() {
+  return summarizeStorage({ offlineReady: null, swState: 'unknown' });
+}
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -635,9 +654,11 @@ function showAdjacentPage(offset, navigationAction) {
 function render(focusTarget) {
   pageZoom.resetPinch();
   const active = document.activeElement;
+  const hadLiveFocus = Boolean(active && active !== document.body && app.contains(active));
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
   const { doc, page } = current();
   if (doc) {
+    pageBatch?.prune(doc);
     pageId = page?.id;
     if (!readingPositionPersistSuppressed) {
       if (page) {
@@ -651,21 +672,27 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    documentMediaUrls.reconcile(doc, page, (imageURL) => {
+      app.innerHTML = frame(documentView(doc, page, imageURL, pageBatch?.viewState()), false);
+    });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
     documentMediaUrls.release();
     pruneLibraryUrls();
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
+    app.innerHTML = frame(libraryView(query, sort, storageUI?.getStatus() ?? initialStorageStatus(), storageUI?.getMessage() ?? '', summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
     refreshResults();
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
-  if (focusTarget === undefined || !applyFocusTarget(focusTarget)) {
+  if (focusTarget === undefined) {
     // A same-tab reload can replace the page list after keyboard focus landed.
     // If that target is gone, keep the selected page row focused.
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  } else if (typeof focusTarget === 'string' && hadLiveFocus && active.matches('[data-action="page"]')) {
+    if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
+  } else if (!applyFocusTarget(focusTarget)) {
     if (!restoreFocusDescriptor(captured) && doc && !hasOpenDialog()) focusPageRow();
   }
 }
@@ -692,7 +719,10 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
   pageId = doc
     ? resolveReadingPageId({ explicitPageId: selected, storedPageId: loadReadingPageId(readingStorage(), doc.id), pages: doc.pages })
     : undefined;
-  if (moved) storageUI.clearMessage();
+  if (moved) {
+    pageBatch?.reset();
+    storageUI?.clearMessage();
+  }
   setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
   else if (moved && userInitiated) {
@@ -891,7 +921,7 @@ function hasOpenDialog() {
 
 async function syncLibrary(change) {
   if (!library || !summaries) return;
-  if (hasOpenDialog()) {
+  if (hasOpenDialog() || pageBatch?.isWorking()) {
     syncDeferred = true;
     if (change?.docId && change.docId === activeDoc?.id) toast('다른 탭에서 문서가 변경됐어요. 편집이 끝나면 최신 내용을 불러옵니다.');
     return;
@@ -1182,7 +1212,7 @@ async function deleteSelectedDocuments(docIds) {
     pruneLibraryUrls();
     if (changed) applyLibraryAfterBulkDelete();
     try {
-      await storageUI.refreshStatus();
+      await refreshStorageStatus();
     } catch {}
   }
   return { deleted, alreadyDeleted, failed };
@@ -1234,7 +1264,7 @@ async function openBackupRestore(trigger) {
         onRestored() {
           go(null, undefined, true);
           toast(restoredCount === 1 ? '백업을 복원했어요. 1개 문서를 보관함에 추가했어요.' : `백업을 복원했어요. ${restoredCount}개 문서를 보관함에 추가했어요.`);
-          void storageUI.refreshStatus();
+          void refreshStorageStatus();
         },
       });
     };
@@ -1281,7 +1311,7 @@ async function scan(doc, importOnly, trigger) {
         added.push(...pages);
         newest = pages[0].id;
       }
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
+      openScanner({ importOnly, storageStatus: storageUI?.getStatus() ?? initialStorageStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
         const { isPdfFile, importPdfPages } = await import('./vision/pdf-import-helpers.js');
         if (!pixels && isPdfFile(blob)) {
           return importPdfPages(blob, {
@@ -1441,7 +1471,7 @@ async function scan(doc, importOnly, trigger) {
           });
         }
         if (count && target) {
-          storageUI.clearMessage();
+          storageUI?.clearMessage();
           const next = target;
           if (activeDoc?.id === next.id) activeDoc = next;
           if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
@@ -1454,7 +1484,7 @@ async function scan(doc, importOnly, trigger) {
           if (!historyPop && !routeId()) render();
           toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
         }
-        if (count) void storageUI.refreshStatus();
+        if (count) void refreshStorageStatus();
       } });
     };
   }, trigger);
@@ -1648,6 +1678,35 @@ async function editPage(doc, page, isCurrent) {
   });
 }
 
+async function ensurePageBatch() {
+  if (!pageBatch) {
+    const { createPageBatchController } = await import('./main/page-batch.js');
+    pageBatch = createPageBatchController({
+      app,
+      current,
+      getActiveDoc: () => activeDoc,
+      setActiveDoc: (nextDoc) => { activeDoc = nextDoc; },
+      getPageId: () => pageId,
+      setPageId: (nextId) => { pageId = nextId; },
+      getNavigation: () => navigation,
+      library,
+      decodeImage,
+      canvasBlob,
+      thumbnailOrNull,
+      saveDoc,
+      refreshSummaries,
+      refreshStorageStatus,
+      render,
+      saved,
+      toast,
+      focusPageRow,
+      clearReadingPositionSuppress: () => { readingPositionPersistSuppressed = false; },
+      onBatchFinish: () => { if (syncDeferred && !hasOpenDialog()) void syncLibrary(); },
+    });
+  }
+  return pageBatch;
+}
+
 function saved(text, focusTarget) { render(focusTarget); toast(text); }
 
 function help() {
@@ -1670,7 +1729,7 @@ app.addEventListener('click', async (event) => {
     openDiagnostics();
     return;
   }
-  if (!summaries || !button || reordering) return;
+  if (!summaries || !button || reordering || pageBatch?.isWorking()) return;
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
   if (action !== 'edit') pendingEditor = undefined;
@@ -1682,6 +1741,7 @@ app.addEventListener('click', async (event) => {
       case 'home': go(null); break;
       case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
+        if (pageBatch?.handlePageClick(doc, selected, event.shiftKey, button)) break;
         readingPositionPersistSuppressed = false;
         pageId = selected;
         const nextPage = selectedPage(doc);
@@ -1698,30 +1758,44 @@ app.addEventListener('click', async (event) => {
         ensurePageRowVisible(app.querySelector('[data-action="page"][aria-current="true"]'));
         break;
       }
+      case 'toggle-page-selection': {
+        if (!doc?.pages.length) break;
+        await runLazyWorkflow('toggle-page-selection', () => activeDoc?.id === doc.id && Boolean(activeDoc.pages.length), async () => {
+          const controller = await ensurePageBatch();
+          return () => controller.toggle(activeDoc);
+        }, button);
+        break;
+      }
+      case 'select-all-pages': pageBatch?.selectAll(doc); break;
+      case 'clear-page-selection': pageBatch?.clearSelection(doc); break;
+      case 'batch-rotate-left': await pageBatch?.rotate(doc, -1, button); break;
+      case 'batch-rotate-right': await pageBatch?.rotate(doc, 1, button); break;
+      case 'batch-delete-pages': pageBatch?.openDelete(doc); break;
       case 'prev-page': showAdjacentPage(-1, action); break;
       case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': await scan(doc, false, button); break;
       case 'import': await scan(doc, true, button); break;
       case 'help': help(); break;
       case 'refresh-storage': {
-        await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
-        await storageUI.syncServiceWorker();
+        const ui = await ensureStorageUI();
+        await ui.refreshStatus('저장 상태를 다시 확인했어요.', button);
+        await ui.syncServiceWorker();
         break;
       }
       case 'request-persist': {
-        await storageUI.requestPersist(button);
+        await (await ensureStorageUI()).requestPersist(button);
         break;
       }
       case 'retry-sw': {
-        await storageUI.retryServiceWorker(button);
+        await (await ensureStorageUI()).retryServiceWorker(button);
         break;
       }
       case 'retry-sw-update': {
-        await storageUI.retryServiceWorkerUpdate(button);
+        await (await ensureStorageUI()).retryServiceWorkerUpdate(button);
         break;
       }
       case 'apply-sw-update': {
-        await storageUI.applyServiceWorkerUpdate(button);
+        await (await ensureStorageUI()).applyServiceWorkerUpdate(button);
         break;
       }
       case 'clear-search': {
@@ -1875,7 +1949,7 @@ app.addEventListener('click', async (event) => {
           libraryCards.delete(doc.id);
           dropLegacyOcrPages(doc.id);
           pruneLibraryUrls();
-          await storageUI.refreshStatus();
+          await refreshStorageStatus();
         },
         onSaved() { go(null, undefined, true, '[data-library-title]'); toast('문서를 삭제했어요.'); },
       }); break;
@@ -1905,7 +1979,7 @@ app.addEventListener('click', async (event) => {
               pageId = built.nextDoc.pages[Math.min(built.index, built.nextDoc.pages.length - 1)]?.id;
             }
           }
-          await storageUI.refreshStatus();
+          await refreshStorageStatus();
         }, onSaved() { readingPositionPersistSuppressed = false; saved('페이지를 삭제했어요.', focusPageRow); },
       }); break;
       case 'move-before':
@@ -1959,7 +2033,7 @@ app.addEventListener('submit', async (event) => {
   const form = event.target;
   if (!form.matches('[data-page-move]')) return;
   event.preventDefault();
-  if (reordering) return;
+  if (reordering || pageBatch?.isWorking()) return;
   const { doc, page } = current();
   if (!page) return;
   const input = form.elements.position;
@@ -2022,9 +2096,14 @@ app.addEventListener('change', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
-  if (!summaries || libraryClosed || reordering) return;
+  if (!summaries || libraryClosed || reordering || pageBatch?.isWorking()) return;
   const { doc, page } = current();
-  if (!doc || !page) return;
+  if (!doc) return;
+  if (event.key === 'Escape' && !hasOpenDialog() && pageBatch?.handleEscape()) {
+    event.preventDefault();
+    return;
+  }
+  if (!page) return;
   const offset = pageNavigationOffsetForKeyEvent(event, { dialogOpen: hasOpenDialog(), zoomScale: pageZoom.getZoomScale() });
   if (!offset) return;
   if (doc.pages.length > 1) event.preventDefault();
@@ -2149,10 +2228,11 @@ async function boot() {
       throw error;
     });
     await refreshSummaries();
-    storageUI.getStatus().loading = true;
-    void storageUI.initStatus()
-      .catch(() => { storageUI.getStatus().loading = false; })
-      .then(() => storageUI.updatePanel());
+    const ui = await ensureStorageUI();
+    ui.getStatus().loading = true;
+    void ui.initStatus()
+      .catch(() => { ui.getStatus().loading = false; })
+      .then(() => ui.updatePanel());
     await openDocument(routeId(), true);
     scheduleCoverThumbnailBackfill();
     scheduleSearchWarmup();
@@ -2163,4 +2243,4 @@ async function boot() {
 
 await boot();
 
-storageUI.startServiceWorkerLifecycle();
+void ensureStorageUI().then((ui) => ui.startServiceWorkerLifecycle());
