@@ -25,7 +25,7 @@ async function createImageFixture(page, name = 'spread.png') {
 }
 
 async function importSinglePage(page, fixture) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const scanDialog = page.getByRole('dialog');
   await scanDialog.locator('input[type="file"]').setInputFiles(fixture);
   await scanDialog.getByRole('button', { name: '완료 · 1장' }).click();

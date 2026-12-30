@@ -61,7 +61,7 @@ async function setupPage(browser, origin, t) {
 }
 
 async function importFixtures(page, fixtures) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles(fixtures);
   await dialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();

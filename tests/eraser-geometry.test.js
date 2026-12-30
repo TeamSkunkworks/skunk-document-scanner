@@ -160,8 +160,15 @@ async function waitForPreviewRender(page, action) {
   return page.locator('.result-stage canvas');
 }
 
+async function waitForDecodedPageImage(page) {
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.page-view img');
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  });
+}
+
 async function importDocument(page, fixture, { book = false } = {}) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   if (book) await dialog.getByText('책 · 두 장', { exact: true }).click();
   await dialog.locator('input[type=file]').setInputFiles(fixture);
@@ -399,7 +406,7 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
-  await page.locator('.page-view img').waitFor();
+  await waitForDecodedPageImage(page);
   const savedSingle = await countCanvasColors('.page-view img');
   assert.equal(savedSingle.red, 0);
   assert.ok(savedSingle.blue > 500);
@@ -455,13 +462,13 @@ test('editor preserves erasure target across crop, rotation, book split, and dew
 
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
-  await page.locator('.page-view img').waitFor();
+  await waitForDecodedPageImage(page);
   const savedBookLeft = await countCanvasColors('.page-view img');
   assert.equal(savedBookLeft.red, 0);
   assert.ok(savedBookLeft.green > 300);
 
   await page.getByRole('button', { name: /^2페이지/ }).click();
-  await page.locator('.page-view img').waitFor();
+  await waitForDecodedPageImage(page);
   const savedBookRight = await countCanvasColors('.page-view img');
   assert.ok(savedBookRight.blue > 300);
 

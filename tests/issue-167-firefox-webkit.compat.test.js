@@ -107,7 +107,7 @@ async function runCompat(t, engineName, engine) {
     mimeType: 'image/png',
     buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
   };
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await page.evaluate(() => {
     const originalArrayBuffer = File.prototype.arrayBuffer;

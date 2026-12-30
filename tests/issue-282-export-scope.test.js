@@ -45,8 +45,8 @@ async function makePngBuffer(page, color) {
 async function importTwoPages(page) {
   const first = await makePngBuffer(page, '#245638');
   const second = await makePngBuffer(page, '#384d86');
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const importer = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const importer = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await importer.locator('input[type=file]').setInputFiles([
     { name: 'export-scope-1.png', mimeType: 'image/png', buffer: first },
     { name: 'export-scope-2.png', mimeType: 'image/png', buffer: second },

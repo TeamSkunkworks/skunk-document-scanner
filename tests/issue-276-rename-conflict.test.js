@@ -60,7 +60,7 @@ async function loadPhoto() {
 }
 
 async function importDocument(page, photo, name) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importInto(page.getByRole('dialog'), photo, name);
   await page.getByRole('heading', { name: 'p1' }).waitFor();
 }

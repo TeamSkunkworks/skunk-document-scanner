@@ -414,6 +414,7 @@ function createPolicyBundle() {
     'assets/font.ttf': { type: 'asset', name: 'GowunDodum_400Regular.ttf', source: 'font' },
     'assets/model-1.gz': { type: 'asset', name: 'kor.traineddata.gz', source: gzipSync('model 1') },
     'assets/model-2.gz': { type: 'asset', name: 'eng.traineddata.gz', source: gzipSync('model 2') },
+    'assets/pdf.worker.min.mjs': { type: 'asset', name: 'pdf.worker.min.mjs', source: 'pdf-worker' },
   };
 }
 
@@ -458,6 +459,7 @@ test('sw revision tracks group membership without changing required or optional 
   assert.deepEqual(b.constant('OPTIONAL_FILES'), a.constant('OPTIONAL_FILES'));
   assert.deepEqual(a.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-1.gz']);
   assert.deepEqual(b.constant('OPTIONAL_GROUPS')['ocr-kor'], ['assets/model-2.gz']);
+  assert.deepEqual(a.constant('OPTIONAL_GROUPS')['pdf-import'], ['assets/pdf.worker.min.mjs']);
   assert.notEqual(b.constant('REVISION'), a.constant('REVISION'));
 });
 

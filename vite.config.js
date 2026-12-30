@@ -347,6 +347,7 @@ export default defineConfig({
         const isPdfLibChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/pdf-lib/') && !path.includes('/@pdf-lib/'));
         const isFontkitChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/@pdf-lib/fontkit/'));
         const isPakoChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/pako/'));
+        const isPdfImportChunk = (entry) => entry?.type === 'chunk' && chunkModulePaths(entry).some((path) => path.includes('/pdfjs-dist/') || path.endsWith('/src/vision/pdf-import.js'));
         const optionalGroupsFor = (file) => {
           const entry = bundle[file];
           const name = bundleEntryName(file);
@@ -357,11 +358,12 @@ export default defineConfig({
           const groups = [];
           if (name === 'GowunDodum_400Regular.ttf' || isFontkitChunk(entry)) groups.push('pdf-font', 'pdf-searchable');
           if (isPdfLibChunk(entry) || isPakoChunk(entry)) groups.push('pdf', 'pdf-searchable');
+          if (name === 'pdf.worker.min.mjs' || isPdfImportChunk(entry)) groups.push('pdf-import');
           return [...new Set(groups)];
         };
         const optionalFiles = allFiles.filter((file) => optionalGroupsFor(file).length > 0);
         const files = allFiles.filter((file) => !optionalFiles.includes(file));
-        const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], pdf: [], 'pdf-font': [], 'pdf-searchable': [] };
+        const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], pdf: [], 'pdf-font': [], 'pdf-searchable': [], 'pdf-import': [] };
         for (const file of optionalFiles) for (const group of optionalGroupsFor(file)) optionalGroups[group].push(file);
         for (const group of Object.keys(optionalGroups)) {
           if (!optionalGroups[group].length) throw new Error(`Optional resource group "${group}" is empty`);

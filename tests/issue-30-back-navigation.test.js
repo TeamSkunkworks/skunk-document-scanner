@@ -59,8 +59,8 @@ test('browser Back from a saved import does not reopen the document', { timeout:
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   await page.evaluate(() => history.pushState(null, '', location.href));
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const importDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const importDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await importDialog.locator('input[type=file]').setInputFiles(kept);
   await importDialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
   await page.goBack();
@@ -70,8 +70,8 @@ test('browser Back from a saved import does not reopen the document', { timeout:
   await page.locator('.document-card', { hasText: 'kept' }).waitFor();
   await page.locator('.document-card .page-chip', { hasText: '1장' }).waitFor();
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const finishDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const finishDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await finishDialog.locator('input[type=file]').setInputFiles(finished);
   await finishDialog.getByRole('button', { name: '완료 · 1장' }).click();
   await finishDialog.waitFor({ state: 'hidden' });
@@ -88,7 +88,7 @@ test('browser Back from a saved import does not reopen the document', { timeout:
     });
   });
   await page.getByRole('button', { name: '사진 추가' }).click();
-  const busyDialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  const busyDialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await busyDialog.locator('input[type=file]').setInputFiles(held);
   await page.waitForFunction(() => document.querySelector('dialog[open]')?.getAttribute('data-busy') === 'true');
   await page.goBack();

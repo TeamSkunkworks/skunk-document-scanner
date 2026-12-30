@@ -64,8 +64,8 @@ async function importPhoto(page) {
     ctx.fillRect(16, 16, 96, 64);
     return canvas.toDataURL('image/png').split(',')[1];
   });
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const importer = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const importer = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await importer.locator('input[type=file]').setInputFiles({
     name: `${privateData}.png`, mimeType: 'image/png', buffer: Buffer.from(buffer, 'base64'),
   });
