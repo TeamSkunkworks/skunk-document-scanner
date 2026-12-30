@@ -103,7 +103,7 @@ async function installGutterMetrics(page) {
 async function importBook(page, origin, fixture) {
   await page.goto(origin);
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.getByText('책 · 두 장', { exact: true }).click();
   await importDialog.locator('input[type=file]').setInputFiles(fixture);

@@ -71,7 +71,7 @@ async function createMarkerFixture(page, name) {
 
 async function importFixtures(page, fixtures) {
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const importDialog = page.getByRole('dialog');
   await importDialog.locator('input[type=file]').setInputFiles(fixtures);
   await importDialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();

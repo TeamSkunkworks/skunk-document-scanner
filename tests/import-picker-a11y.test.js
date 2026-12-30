@@ -76,11 +76,11 @@ test('import picker exposes button role, opens single file chooser on Enter/Spac
 
   const fixtures = await createPhotoFixtures(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
 
-  const picker = dialog.getByRole('button', { name: '사진을 선택하거나 여기에 놓기' });
+  const picker = dialog.getByRole('button', { name: '사진 또는 PDF를 선택하거나 여기에 놓기' });
   await picker.waitFor({ state: 'visible' });
 
   const meta = await picker.evaluate((el) => {
@@ -97,7 +97,7 @@ test('import picker exposes button role, opens single file chooser on Enter/Spac
   });
   assert.equal(meta.tagName, 'BUTTON');
   assert.equal(meta.type, 'button');
-  assert.equal(meta.description, '여러 장을 한 번에 가져올 수 있어요.');
+  assert.equal(meta.description, 'JPG, PNG, HEIC, PDF 파일을 한 번에 가져올 수 있어요.');
   assert.ok(meta.width > 300, `expected full-width button, got ${meta.width}`);
   assert.ok(meta.height >= 200, `expected drop-zone height, got ${meta.height}`);
 

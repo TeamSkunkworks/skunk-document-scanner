@@ -81,7 +81,7 @@ async function startApp(t) {
 }
 
 async function importDocument(page, fixture, { book = false } = {}) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   if (book) await dialog.getByText('책 · 두 장', { exact: true }).click();
   await dialog.locator('input[type=file]').setInputFiles(fixture);

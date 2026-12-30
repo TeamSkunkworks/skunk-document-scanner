@@ -137,7 +137,7 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
 
     try {
       await page.goto(baseUrl);
-      await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+      await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
       const scanDialog = page.getByRole('dialog');
       await scanDialog.waitFor();
 
@@ -182,7 +182,7 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
 
     try {
       await page.goto(baseUrl);
-      await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+      await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
       const scanDialog = page.getByRole('dialog');
       await scanDialog.waitFor();
 
@@ -274,7 +274,7 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
 
     try {
       await tabA.goto(baseUrl);
-      await tabA.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+      await tabA.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
       const scanDialog = tabA.getByRole('dialog');
       await scanDialog.waitFor();
       const f1 = await createColoredFixture(tabA, 'c1.png', '#3a6ea5', 'C1');
@@ -402,7 +402,7 @@ test('default filter persistence and bulk filter apply workflows', { timeout: 12
 
     try {
       await page.goto(baseUrl);
-      await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+      await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
       const scanDialog = page.getByRole('dialog');
       await scanDialog.waitFor();
 

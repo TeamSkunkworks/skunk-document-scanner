@@ -312,7 +312,7 @@ test('import skips an oversized header without a full read and saves the next va
       };
     });
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([oversizePath, validPath]);
     await page.getByText(/파일 2개 중 1개를 저장했어요/).waitFor();
     const failureText = await page.locator('.import-failure-list').textContent();
