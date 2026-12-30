@@ -36,6 +36,7 @@ const icons = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',
   share: '<path d="M12 15V3m-4 4 4-4 4 4M8 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  grip: '<circle cx="9" cy="6" r="1.25" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.25" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.25" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.25" fill="currentColor" stroke="none"/>',
   sparkle: '<path d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16 2.2 6.6L21 12l-5.8 2.4L13 21l-2.2-6.6L5 12l5.8-2.4L13 3Z"/>',
 };
 
