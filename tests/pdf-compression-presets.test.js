@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import test from 'node:test';
 import {
-  estimatePdfExportSize,
   formatPdfPresetMeta,
   formatPdfSizeEstimate,
+} from '../src/actions/export.js';
+import {
+  estimatePdfExportSize,
   listPdfQualityPresets,
   PDF_COMPRESSED_PAGE_TOO_LARGE,
   PDF_COMPRESSED_TOTAL_TOO_LARGE,

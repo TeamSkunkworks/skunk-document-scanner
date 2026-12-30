@@ -2,8 +2,6 @@ import { openDiagnostics, recordExportFailure } from '../diagnostics.js';
 import { safeName } from '../filename.js';
 import {
   estimatePdfExportSize,
-  formatPdfPresetMeta,
-  formatPdfSizeEstimate,
   listPdfQualityPresets,
   selectPdfEstimatePreset,
 } from '../output/pdf-presets.js';
@@ -56,6 +54,36 @@ export function updatePageSelectionOrder(selectedIndices, pageIndex, checked) {
     return selectedIndices.includes(pageIndex) ? [...selectedIndices] : [...selectedIndices, pageIndex];
   }
   return selectedIndices.filter((index) => index !== pageIndex);
+}
+
+export function formatPdfSizeEstimate(estimate, pageCount) {
+  if (!pageCount) return '선택한 페이지 없음';
+  const sizeLabel = `약 ${formatStorageBytes(estimate.estimatedBytes)}`;
+  if (estimate.preset.id === 'original') {
+    if (estimate.exceedsPageLimit && estimate.exceedsTotalLimit) {
+      return `${sizeLabel} (페이지당 40MB·전체 64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
+    }
+    if (estimate.exceedsPageLimit) {
+      return `${sizeLabel} (페이지당 40MB 한도 초과 · 표준 또는 작은 용량 권장)`;
+    }
+    if (estimate.exceedsTotalLimit) {
+      return `${sizeLabel} (64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
+    }
+    return `${sizeLabel} (원본 화질 유지)`;
+  }
+  if (estimate.exceedsLimit) {
+    return `${sizeLabel} (예상 크기가 한도를 넘을 수 있어요)`;
+  }
+  if (estimate.savedPercent > 0) {
+    return `${sizeLabel} (원본 ${formatStorageBytes(estimate.originalBytes)} 대비 약 ${estimate.savedPercent}% 절감 예상)`;
+  }
+  return sizeLabel;
+}
+
+export function formatPdfPresetMeta(preset, bytes, pageCount) {
+  if (!pageCount) return preset.recommended ? '권장' : '페이지 없음';
+  const sizeLabel = `약 ${formatStorageBytes(bytes)}`;
+  return preset.recommended ? `${sizeLabel} · 권장` : sizeLabel;
 }
 
 export function parsePageSelectionInput(input, totalPages) {

@@ -1,5 +1,3 @@
-import { formatStorageBytes } from '../storage.js';
-
 export const PDF_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024;
 export const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
 export const PDF_PAGE_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
@@ -109,34 +107,4 @@ export function estimatePdfExportSize(pages, presetId = 'original') {
 
 export function selectPdfEstimatePreset(estimate, presetId = 'original') {
   return buildPdfExportEstimate(estimate.byPreset, estimate.exceedsPageLimitByPreset, presetId);
-}
-
-export function formatPdfSizeEstimate(estimate, pageCount) {
-  if (!pageCount) return '선택한 페이지 없음';
-  const sizeLabel = `약 ${formatStorageBytes(estimate.estimatedBytes)}`;
-  if (estimate.preset.id === 'original') {
-    if (estimate.exceedsPageLimit && estimate.exceedsTotalLimit) {
-      return `${sizeLabel} (페이지당 40MB·전체 64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
-    }
-    if (estimate.exceedsPageLimit) {
-      return `${sizeLabel} (페이지당 40MB 한도 초과 · 표준 또는 작은 용량 권장)`;
-    }
-    if (estimate.exceedsTotalLimit) {
-      return `${sizeLabel} (64MB 한도 초과 · 표준 또는 작은 용량 권장)`;
-    }
-    return `${sizeLabel} (원본 화질 유지)`;
-  }
-  if (estimate.exceedsLimit) {
-    return `${sizeLabel} (예상 크기가 한도를 넘을 수 있어요)`;
-  }
-  if (estimate.savedPercent > 0) {
-    return `${sizeLabel} (원본 ${formatStorageBytes(estimate.originalBytes)} 대비 약 ${estimate.savedPercent}% 절감 예상)`;
-  }
-  return sizeLabel;
-}
-
-export function formatPdfPresetMeta(preset, bytes, pageCount) {
-  if (!pageCount) return preset.recommended ? '권장' : '페이지 없음';
-  const sizeLabel = `약 ${formatStorageBytes(bytes)}`;
-  return preset.recommended ? `${sizeLabel} · 권장` : sizeLabel;
 }
