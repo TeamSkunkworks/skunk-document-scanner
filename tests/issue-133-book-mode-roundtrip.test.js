@@ -54,7 +54,7 @@ test('book preview round trips preserve OCR and unsaved book adjustments', { tim
     await previewAfter(page, () => dialog.getByText('책 · 두 장', { exact: true }).click());
   };
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await dialog.getByText('책 · 두 장', { exact: true }).click();
   await dialog.locator('input[type=file]').setInputFiles({ name: 'book.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
   await dialog.getByRole('button', { name: '완료 · 2장' }).click();

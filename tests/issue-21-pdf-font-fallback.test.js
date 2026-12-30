@@ -84,7 +84,7 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
     const page = await context.newPage();
     await page.goto(origin, { waitUntil: 'networkidle' });
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
     await scanDialog.getByText('완료 · 1장').waitFor();

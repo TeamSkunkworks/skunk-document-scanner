@@ -44,8 +44,8 @@ test('closing the import scanner reports failed originals separately from saved 
       page.setDefaultTimeout(7000);
       try {
         await page.goto(origin);
-        await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-        const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+        await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+        const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
         if (scenario.saved) await dialog.getByText('책 · 두 장').click();
         if (scenario.quota) {
           await page.evaluate(() => {

@@ -45,7 +45,7 @@ export function frame(content, atHome) {
     <div class="rail-section"><p>작업 공간</p>
       <nav aria-label="작업 공간"><button type="button" data-action="home" class="rail-button${atHome ? ' active' : ''}"${atHome ? ' aria-current="page"' : ''}>${icon('library')}내 보관함</button>
       <button type="button" data-action="scan" class="rail-button">${icon('scan')}카메라 스캔</button>
-      <button type="button" data-action="import" class="rail-button">${icon('images')}사진 가져오기</button></nav>
+      <button type="button" data-action="import" class="rail-button">${icon('images')}사진·PDF 가져오기</button></nav>
     </div>
     <div class="rail-bottom"><div class="rail-local">${icon('shield')}<div><strong>이 출처에 보관</strong><p>${escape(originNote)}</p></div></div>
       <button type="button" data-action="help" class="rail-button">${icon('info')}사용 방법</button></div>
@@ -55,7 +55,7 @@ export function frame(content, atHome) {
   <nav class="mobile-nav" aria-label="빠른 스캔">
     <button type="button" data-action="home"${atHome ? ' aria-current="page"' : ''}>${icon('library')}보관함</button>
     <button type="button" data-action="scan" class="mobile-scan" aria-label="카메라 스캔">${icon('scan')}<span>스캔</span></button>
-    <button type="button" data-action="import" aria-label="사진 가져오기">${icon('images')}사진</button>
+    <button type="button" data-action="import" aria-label="사진·PDF 가져오기">${icon('images')}사진·PDF</button>
   </nav>`;
 }
 
@@ -99,7 +99,7 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
         <p class="hero-detail">촬영부터 곡면 보정, 문자 인식까지.</p>
         <div class="hero-actions">
           <button type="button" class="button primary" data-action="scan">${icon('camera')}새 스캔</button>
-          <button type="button" class="button secondary" data-action="import">${icon('upload')}사진 가져오기</button>
+          <button type="button" class="button secondary" data-action="import">${icon('upload')}사진·PDF 가져오기</button>
         </div>
       </div>
     </section>`;
