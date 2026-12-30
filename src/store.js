@@ -428,6 +428,51 @@ function refreshedSummary(current, { title, updatedAt, revision, pages, rebuildC
   return storedSummary(summary);
 }
 
+function writeManyInDb(db, ensureOpen, stores, checks, enqueue) {
+  return new Promise((resolve, reject) => {
+    ensureOpen();
+    if (!checks.length) throw new RangeError('checks must not be empty');
+    const tx = db.transaction(stores, 'readwrite');
+    let failure;
+    let failed = false;
+    const fail = (error) => {
+      if (failed) return;
+      failed = true;
+      failure = error;
+      try {
+        tx.abort();
+      } catch {}
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
+    const summariesStore = tx.objectStore('summaries');
+    const currents = new Map();
+    let remaining = checks.length;
+    for (const check of checks) {
+      const req = summariesStore.get(check.id);
+      req.onerror = () => fail(req.error);
+      req.onsuccess = () => {
+        if (failed) return;
+        try {
+          const current = req.result;
+          const revision = current ? current.revision ?? 0 : undefined;
+          if (revision !== check.revision) {
+            throw new LibraryConflictError(current ? LIBRARY_CONFLICT_CHANGED_MESSAGE : LIBRARY_CONFLICT_DELETED_MESSAGE, {
+              docId: check.id,
+              code: current ? 'changed' : 'deleted',
+            });
+          }
+          currents.set(check.id, current);
+          remaining -= 1;
+          if (remaining === 0) enqueue(tx, currents, fail);
+        } catch (error) {
+          fail(error);
+        }
+      };
+    }
+  });
+}
+
 export async function openLibrary({ onBlocked, onChange, onVersionChange } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
@@ -489,39 +534,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
   }
 
   function write(stores, doc, enqueue) {
-    return new Promise((resolve, reject) => {
-      ensureOpen();
-      const tx = db.transaction(stores, 'readwrite');
-      let failure;
-      let failed = false;
-      const fail = (error) => {
-        if (failed) return;
-        failed = true;
-        failure = error;
-        try {
-          tx.abort();
-        } catch {}
-      };
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
-      // The summary holds the same revision without reading the stored page images.
-      const check = tx.objectStore('summaries').get(doc.id);
-      check.onsuccess = () => {
-        try {
-          const current = check.result;
-          const revision = current ? current.revision ?? 0 : undefined;
-          if (revision !== doc.revision) {
-            throw new LibraryConflictError(current ? LIBRARY_CONFLICT_CHANGED_MESSAGE : LIBRARY_CONFLICT_DELETED_MESSAGE, {
-              docId: doc.id,
-              code: current ? 'changed' : 'deleted',
-            });
-          }
-          enqueue(tx, current, fail);
-        } catch (error) {
-          fail(error);
-        }
-      };
-    });
+    return writeManyInDb(db, ensureOpen, stores, [doc], (tx, currents, fail) => enqueue(tx, currents.get(doc.id), fail));
   }
 
   return {
@@ -993,6 +1006,42 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
           }
         }, fail);
       }).then(() => changed);
+    },
+    async mergeDocuments(sourceDocs, options) {
+      const { mergeDocumentsInLibrary } = await import('./store/organize.js');
+      return mergeDocumentsInLibrary({
+        writeMany: (stores, checks, enqueue) => writeManyInDb(db, ensureOpen, stores, checks, enqueue),
+        notifyChange,
+        summarize,
+        storedSummary,
+        deleteIncremental,
+        tailKey,
+        pageKey,
+      }, sourceDocs, options);
+    },
+    async movePagesBetweenDocuments(sourceDoc, targetDoc, pageIds, options) {
+      const { movePagesBetweenDocumentsInLibrary } = await import('./store/organize.js');
+      return movePagesBetweenDocumentsInLibrary({
+        writeMany: (stores, checks, enqueue) => writeManyInDb(db, ensureOpen, stores, checks, enqueue),
+        notifyChange,
+        summarize,
+        storedSummary,
+        deleteIncremental,
+        tailKey,
+        pageKey,
+      }, sourceDoc, targetDoc, pageIds, options);
+    },
+    async splitDocument(sourceDoc, pageIds, options) {
+      const { splitDocumentInLibrary } = await import('./store/organize.js');
+      return splitDocumentInLibrary({
+        writeMany: (stores, checks, enqueue) => writeManyInDb(db, ensureOpen, stores, checks, enqueue),
+        notifyChange,
+        summarize,
+        storedSummary,
+        deleteIncremental,
+        tailKey,
+        pageKey,
+      }, sourceDoc, pageIds, options);
     },
     async remove(doc) {
       await write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {

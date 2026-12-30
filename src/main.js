@@ -4,9 +4,7 @@ import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
 import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
-import { openHelpDialog } from './main/help-dialog.js';
-import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
-import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
+import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments, pruneSelectedPages, selectionOrderMap } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
@@ -54,6 +52,8 @@ let sort = 'newest';
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
+let pageSelectionMode = false;
+const selectedPageIds = new Set();
 const SEARCH_DEBOUNCE_MS = 150;
 let searchDebounceTimer = null;
 const legacyOcrPages = new Map();
@@ -183,7 +183,11 @@ function libraryCardHitsKey(doc) {
 
 function createLibraryCard(doc, needle) {
   const template = document.createElement('template');
-  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs, { mode: selectionMode, selectedIds: selectedDocIds });
+  template.innerHTML = libraryResults([doc], needle, libraryImageURL, expandedSearchDocs, {
+    mode: selectionMode,
+    selectedIds: selectedDocIds,
+    orderMap: selectionOrderMap(selectedDocIds, summaries?.keys()),
+  });
   return template.content.querySelector('.document-card');
 }
 
@@ -341,14 +345,68 @@ function syncSelectionUI() {
     selectAllButton.disabled = !selectionMode || !visibleDocIds.length
       || visibleDocIds.every((docId) => selectedDocIds.has(docId));
   }
+  const mergeButton = bar.querySelector('[data-action="merge-selected"]');
+  if (mergeButton) mergeButton.disabled = !selectionMode || selectedDocIds.size < 2;
   for (const action of ['clear-selection', 'backup-selected', 'delete-selected']) {
     const button = bar.querySelector(`[data-action="${action}"]`);
     if (button) button.disabled = !selectionMode || !selectedDocIds.size;
   }
+  const orderMap = selectionOrderMap(selectedDocIds, summaries?.keys());
   for (const input of app.querySelectorAll('[data-select-doc]')) {
-    const isSelected = selectedDocIds.has(input.dataset.selectDoc);
+    const docId = input.dataset.selectDoc;
+    const isSelected = selectedDocIds.has(docId);
+    const order = isSelected ? orderMap.get(docId) : undefined;
     input.checked = isSelected;
-    input.closest('.document-card')?.classList.toggle('selected', isSelected);
+    const card = input.closest('.document-card');
+    card?.classList.toggle('selected', isSelected);
+    const badge = card?.querySelector('[data-selection-order]');
+    if (badge) {
+      badge.hidden = !order;
+      badge.textContent = order ? String(order) : '';
+    }
+    const orderSr = card?.querySelector('[data-selection-order-sr]');
+    if (orderSr) orderSr.textContent = order ? `합치기 순서 ${order}번` : '';
+  }
+}
+
+function prunePageSelection(doc = activeDoc) {
+  if (!doc?.pages?.length) {
+    pageSelectionMode = false;
+    selectedPageIds.clear();
+    return;
+  }
+  pruneSelectedPages(selectedPageIds, doc.pages);
+}
+
+function syncPageSelectionUI() {
+  prunePageSelection(activeDoc);
+  const count = activeDoc?.pages?.length ?? 0;
+  const selectedCount = selectedPageIds.size;
+  const noSelection = !pageSelectionMode || !selectedCount;
+  const toggle = app.querySelector('[data-action="toggle-page-selection"]');
+  if (toggle) {
+    toggle.setAttribute('aria-pressed', String(pageSelectionMode));
+    toggle.disabled = !count;
+  }
+  const bar = app.querySelector('[data-page-selection-bar]');
+  if (bar) {
+    bar.hidden = !pageSelectionMode;
+    const countNode = bar.querySelector('[data-page-selection-count]');
+    if (countNode) countNode.textContent = `${selectedCount}장 선택됨`;
+    for (const [action, disabled] of [
+      ['select-all-pages', !pageSelectionMode || !count || selectedCount >= count],
+      ['clear-page-selection', noSelection],
+      ['move-pages', noSelection || (summaries?.size ?? 0) <= 1],
+      ['split-pages', noSelection],
+    ]) {
+      const btn = bar.querySelector(`[data-action="${action}"]`);
+      if (btn) btn.disabled = disabled;
+    }
+  }
+  for (const input of app.querySelectorAll('[data-select-page]')) {
+    const isSelected = selectedPageIds.has(input.dataset.selectPage);
+    input.checked = isSelected;
+    input.closest('.page-row-item')?.classList.toggle('selected', isSelected);
   }
 }
 
@@ -651,7 +709,14 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
-    documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    prunePageSelection(doc);
+    documentMediaUrls.reconcile(doc, page, (imageURL) => {
+      app.innerHTML = frame(documentView(doc, page, imageURL, {
+        mode: pageSelectionMode,
+        selectedIds: selectedPageIds,
+        hasOtherDocuments: (summaries?.size ?? 0) > 1,
+      }), false);
+    });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
   } else {
@@ -692,7 +757,11 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
   pageId = doc
     ? resolveReadingPageId({ explicitPageId: selected, storedPageId: loadReadingPageId(readingStorage(), doc.id), pages: doc.pages })
     : undefined;
-  if (moved) storageUI.clearMessage();
+  if (moved) {
+    pageSelectionMode = false;
+    selectedPageIds.clear();
+    storageUI.clearMessage();
+  }
   setRoute(doc?.id, replace, persistReadingPosition ? pageId : null);
   if (focusTarget !== undefined) render(focusTarget);
   else if (moved && userInitiated) {
@@ -1211,6 +1280,58 @@ function openSelectedDelete() {
   });
 }
 
+function runOrganize(action, check, run, trigger) {
+  return runLazyWorkflow(action, check, async (isCurrent) => {
+    const mod = await import('./actions/organize.js');
+    return run(mod, {
+      library,
+      summaries,
+      libraryCards,
+      storageUI,
+      makeId: id,
+      recordStorageWriteFailure,
+      refreshSummaries,
+      refreshResults,
+      dropLegacyOcrPages,
+      clearDeletedDocumentState,
+      pruneSelection,
+      pruneLibraryUrls,
+      clearLibrarySelection() { selectionMode = false; selectedDocIds.clear(); },
+      clearPageSelection() { pageSelectionMode = false; selectedPageIds.clear(); },
+      setActiveDoc(doc) { activeDoc = doc; },
+      getPageId: () => pageId,
+      setPageId(nextId) { pageId = nextId; },
+      render,
+      go,
+      toast,
+      announce,
+    }, isCurrent);
+  }, trigger);
+}
+
+async function openMergeSelected(trigger) {
+  if (selectedDocIds.size < 2) return;
+  await runOrganize('merge-selected', () => activeDoc === null && selectionMode, (mod, ctx, isCurrent) => (
+    mod.prepareMergeSelectedWorkflow(ctx, selectedDocIds, isCurrent)
+  ), trigger);
+}
+
+async function openMovePages(trigger) {
+  const { doc } = current();
+  if (!doc || !selectedPageIds.size) return;
+  await runOrganize('move-pages', () => activeDoc?.id === doc.id && pageSelectionMode, (mod, ctx) => (
+    () => mod.runMovePagesWorkflow(ctx, activeDoc, selectedPageIds)
+  ), trigger);
+}
+
+async function openSplitPages(trigger) {
+  const { doc } = current();
+  if (!doc || !selectedPageIds.size) return;
+  await runOrganize('split-pages', () => activeDoc?.id === doc.id && pageSelectionMode, (mod, ctx) => (
+    () => mod.runSplitPagesWorkflow(ctx, activeDoc, selectedPageIds)
+  ), trigger);
+}
+
 async function openBackupRestore(trigger) {
   await runLazyWorkflow('restore-backup', () => activeDoc === null, async () => {
     const { openRestoreDialog } = await import('./actions/backup.js');
@@ -1243,220 +1364,47 @@ async function openBackupRestore(trigger) {
 
 async function scan(doc, importOnly, trigger) {
   await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
-    const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
+    const [{ openScanner }, { detectDocument }, { renderPages }, { startScanWorkflow }] = await Promise.all([
       import('./scanner.js'),
       import('./vision/detect.js'),
       import('./vision/render.js'),
+      import('./main/capture-session.js'),
     ]);
-    return () => {
-      const currentDoc = doc ? activeDoc : null;
-      let target = currentDoc;
-      let newest;
-      let preservedAsNew = false;
-      const added = [];
-      const noteExplicit = (event) => {
-        const scanner = document.querySelector('dialog.scanner-dialog[open]');
-        if (!scanner) return;
-        const explicit = event.type === 'keydown'
-          ? event.key === 'Escape'
-          : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close], [data-discard-captures]'));
-        if (explicit) explicitClose = true;
-      };
-      document.addEventListener('click', noteExplicit, true);
-      document.addEventListener('keydown', noteExplicit, true);
-      async function persistPages(receiving, pages, source) {
-        try {
-          target = await appendDoc(receiving, pages, { source });
-        } catch (error) {
-          if (!isLibraryConflict(error)) throw error;
-          if (error.code === 'changed') {
-            const latest = await library.get(receiving.id);
-            if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
-            target = await appendDoc(latest, pages, { source });
-          } else {
-            target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
-            preservedAsNew = true;
-          }
-        }
-        added.push(...pages);
-        newest = pages[0].id;
-      }
-      openScanner({ importOnly, storageStatus: storageUI.getStatus(), initialSavedKeys: (currentDoc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, bookOrder, pixels, corners, fileKey, signal, onProgress, onPageSaved }) {
-        const { isPdfFile, importPdfPages } = await import('./vision/pdf-import-helpers.js');
-        if (!pixels && isPdfFile(blob)) {
-          return importPdfPages(blob, {
-            mode,
-            pageOrder: normalizePageOrder(bookOrder),
-            fileKey,
-            signal,
-            onProgress,
-            onPageSaved,
-            decodeImage,
-            renderPages,
-            canvasBlob,
-            fullCorners,
-            createId: id,
-            getReceiving: () => target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] },
-            persistPages,
-            settleAll,
-            thumbnailOrNull,
-          });
-        }
-        const raw = pixels ?? await decodeImage(blob);
-        try {
-          const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
-          const pageOrder = normalizePageOrder(bookOrder);
-          const source = {
-            id: id(), blob,
-            settings: {
-              mode,
-              ...(mode === 'book' ? { pageOrder } : {}),
-              corners: detected ?? fullCorners(),
-              split: null,
-              straighten: true,
-              filter: 'auto',
-              brightness: 0,
-              contrast: 0,
-              turns: 0,
-              erasures: [],
-            },
-          };
-          const importedFileKey = pixels ? undefined : fileKey;
-          const rendered = renderPages(raw, source.settings).map((canvas, side) => ({ canvas, side }));
-          const ordered = mode === 'book' && pageOrder === 'rtl' && rendered.length === 2
-            ? [rendered[1], rendered[0]]
-            : rendered;
-          const pages = await settleAll(ordered.map(async ({ canvas, side }) => {
-            try {
-              const thumbnail = await thumbnailOrNull(canvas);
-              return {
-                id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
-                ...(thumbnail ? { thumbnail } : {}),
-                ...(importedFileKey ? { importedFileKey } : {}),
-              };
-            } finally {
-              if (canvas) {
-                canvas.width = 0;
-                canvas.height = 0;
-              }
-            }
-          }));
-          const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-          await persistPages(receiving, pages, source);
-          return {
-            count: pages.length,
-            sourceId: source.id,
-            pageIds: pages.map((page) => page.id),
-            thumbnail: pages[0]?.thumbnail ?? pages[0]?.image ?? null,
-            filter: source.settings.filter,
-            turns: source.settings.turns,
-          };
-        } finally {
-          if (!pixels) raw.close?.();
-        }
-      }, async onRemoveCapture({ sourceId, pageIds }) {
-        if (!target || (!sourceId && !(Array.isArray(pageIds) && pageIds.length))) return { removedCount: 0 };
-        const { remainingPages, removedCount, removeSource } = removeCapturePages(target.pages, { sourceId, pageIds });
-        if (!removedCount) return { removedCount: 0 };
-        const saveOptions = removeSource ? { removedSources: [sourceId] } : undefined;
-        target = await saveDoc({ ...target, pages: remainingPages }, saveOptions);
-        const matchesRemoved = capturePageMatcher({ sourceId, pageIds });
-        for (let index = added.length - 1; index >= 0; index -= 1) {
-          if (matchesRemoved(added[index])) added.splice(index, 1);
-        }
-        newest = added.length ? added[added.length - 1].id : remainingPages[remainingPages.length - 1]?.id;
-        return { removedCount };
-      }, async onUpdateCapture({ sourceId, pageIds }, { filter, turns } = {}) {
-        if (!target || !sourceId) throw new Error('보정할 촬영본을 찾지 못했어요.');
-        const original = await library.source(sourceId);
-        if (!original) throw new Error('원본 사진을 찾지 못했어요.');
-        const nextTurns = (((turns ?? original.settings.turns ?? 0) % 4) + 4) % 4;
-        const nextSettings = {
-          ...original.settings,
-          filter: filter ?? original.settings.filter ?? 'auto',
-          turns: nextTurns,
-        };
-        const raw = await decodeImage(original.blob);
-        try {
-          const rendered = await settleAll(renderPages(raw, nextSettings).map(async (canvas) => {
-            try {
-              const thumbnail = await thumbnailOrNull(canvas);
-              return {
-                image: await canvasBlob(canvas),
-                thumbnail: thumbnail ?? null,
-                width: canvas.width,
-                height: canvas.height,
-              };
-            } finally {
-              if (canvas) {
-                canvas.width = 0;
-                canvas.height = 0;
-              }
-            }
-          }));
-          const updatedPages = applyCaptureUpdate(target.pages, { sourceId, pageIds }, rendered);
-          target = await saveDoc({ ...target, pages: updatedPages }, { source: { ...original, settings: nextSettings } });
-          return {
-            thumbnail: rendered[0]?.thumbnail ?? rendered[0]?.image ?? null,
-            filter: nextSettings.filter,
-            turns: nextSettings.turns,
-          };
-        } finally {
-          raw.close?.();
-        }
-      }, onFinish(count, pending = 0, failureSummary) {
-        document.removeEventListener('click', noteExplicit, true);
-        document.removeEventListener('keydown', noteExplicit, true);
-        const closedExplicitly = explicitClose;
-        explicitClose = false;
-        const { quota, other, cancelled = 0 } = failureSummary;
-        const failurePending = quota + other;
-        const failureReason = quota > 0 && other > 0
-          ? ` 저장 공간 부족 ${quota}장, 그 외 원인 ${other}장이에요.`
-          : '';
-        const failed = !failurePending ? '' : count
-          ? quota && !other
-            ? `실패한 사진 ${failurePending}장은 저장 공간이 부족해 보관함에 없어요.`
-            : `실패한 사진 ${failurePending}장은 보관함에 저장되지 않았어요.${failureReason}`
-          : quota && !other
-            ? `실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.`
-            : `실패한 사진은 보관함에 저장되지 않았어요. 총 ${failurePending}장이에요.${failureReason}`;
-        const cancelledText = !cancelled ? '' : count
-          ? `중단해 가져오지 않은 사진 ${cancelled}장은 보관함에 없어요.`
-          : `중단해 가져오지 않은 사진은 보관함에 없어요. 총 ${cancelled}장이에요.`;
-        const notSaved = [failed, cancelledText].filter(Boolean).join(' ');
-        if (shouldCleanupEmptyScanDoc({ currentDoc, preservedAsNew, target })) {
-          const emptyDoc = target;
-          const fromHistoryPop = historyPop;
-          target = null;
-          void library.remove(emptyDoc).then(() => {
-            clearDeletedDocumentState(emptyDoc.id);
-            if (!fromHistoryPop && !routeId()) render();
-          }).catch(async (error) => {
-            recordStorageWriteFailure('remove', error);
-            try {
-              await refreshSummaries();
-            } catch {}
-            if (!fromHistoryPop && !routeId()) render();
-          });
-        }
-        if (count && target) {
-          storageUI.clearMessage();
-          const next = target;
-          if (activeDoc?.id === next.id) activeDoc = next;
-          if (!historyPop && (preservedAsNew || closedExplicitly)) go(next, newest, false, doc ? focusPageRow : '[data-document-title]', false);
-          else if (!historyPop && !routeId()) render();
-          const success = preservedAsNew
-            ? `${count}장을 새 문서로 따로 저장했어요. 원래 문서는 다른 탭에서 삭제됐어요.`
-            : `${count}장을 보관함에 저장했어요.`;
-          toast(notSaved ? `${success} ${notSaved}${preservedAsNew ? '' : ' 이미 저장된 문서는 그대로 있어요.'}` : success);
-        } else if (pending) {
-          if (!historyPop && !routeId()) render();
-          toast(`${notSaved} 이미 저장된 문서는 그대로 있어요.`);
-        }
-        if (count) void storageUI.refreshStatus();
-      } });
-    };
+    return () => startScanWorkflow({
+      doc,
+      importOnly,
+      openScanner,
+      detectDocument,
+      renderPages,
+      decodeImage,
+      fullCorners,
+      normalizePageOrder,
+      settleAll,
+      thumbnailOrNull,
+      canvasBlob,
+      makeId: id,
+      newTitle,
+      appendDoc,
+      saveDoc,
+      isLibraryConflict,
+      LibraryConflictError,
+      LIBRARY_CONFLICT_DELETED_MESSAGE,
+      library,
+      storageUI,
+      recordStorageWriteFailure,
+      clearDeletedDocumentState,
+      refreshSummaries,
+      routeId,
+      render,
+      go,
+      toast,
+      focusPageRow,
+      getActiveDoc: () => activeDoc,
+      setActiveDoc(next) { activeDoc = next; },
+      getExplicitClose: () => explicitClose,
+      setExplicitClose(value) { explicitClose = value; },
+      isHistoryPop: () => historyPop,
+    });
   }, trigger);
 }
 
@@ -1650,8 +1598,11 @@ async function editPage(doc, page, isCurrent) {
 
 function saved(text, focusTarget) { render(focusTarget); toast(text); }
 
-function help() {
-  openHelpDialog('문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요');
+async function help(trigger) {
+  await runLazyWorkflow('help', () => true, async () => {
+    const { openHelpDialog } = await import('./main/help-dialog.js');
+    return () => openHelpDialog('문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요');
+  }, trigger);
 }
 
 app.addEventListener('click', async (event) => {
@@ -1702,7 +1653,7 @@ app.addEventListener('click', async (event) => {
       case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': await scan(doc, false, button); break;
       case 'import': await scan(doc, true, button); break;
-      case 'help': help(); break;
+      case 'help': await help(button); break;
       case 'refresh-storage': {
         await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
         await storageUI.syncServiceWorker();
@@ -1768,6 +1719,7 @@ app.addEventListener('click', async (event) => {
         selectionMode = !selectionMode;
         if (!selectionMode) selectedDocIds.clear();
         refreshResults();
+        announce(selectionMode ? '문서 선택 모드를 켰어요.' : '문서 선택 모드를 껐어요.');
         break;
       }
       case 'select-all-visible': {
@@ -1780,8 +1732,32 @@ app.addEventListener('click', async (event) => {
         syncSelectionUI();
         break;
       }
+      case 'merge-selected': await openMergeSelected(button); break;
       case 'backup-selected': await openSelectedBackup(button); break;
       case 'delete-selected': openSelectedDelete(); break;
+      case 'toggle-page-selection': {
+        if (!doc?.pages?.length) break;
+        pageSelectionMode = !pageSelectionMode;
+        if (!pageSelectionMode) selectedPageIds.clear();
+        render('[data-action="toggle-page-selection"]');
+        announce(pageSelectionMode ? '페이지 선택 모드를 켰어요.' : '페이지 선택 모드를 껐어요.');
+        break;
+      }
+      case 'select-all-pages': {
+        if (!doc?.pages?.length) break;
+        for (const item of doc.pages) selectedPageIds.add(item.id);
+        syncPageSelectionUI();
+        announce(`${selectedPageIds.size}장 모두 선택했어요.`);
+        break;
+      }
+      case 'clear-page-selection': {
+        selectedPageIds.clear();
+        syncPageSelectionUI();
+        announce('페이지 선택을 해제했어요.');
+        break;
+      }
+      case 'move-pages': await openMovePages(button); break;
+      case 'split-pages': await openSplitPages(button); break;
       case 'backup-doc': await openDocumentBackup(doc, button); break;
       case 'backup-library': await openLibraryBackup(button); break;
       case 'restore-backup': await openBackupRestore(button); break;
@@ -2013,6 +1989,19 @@ app.addEventListener('change', (event) => {
     if (selectInput.checked) selectedDocIds.add(docId);
     else selectedDocIds.delete(docId);
     syncSelectionUI();
+    return;
+  }
+  const selectPageInput = event.target.closest?.('[data-select-page]');
+  if (selectPageInput) {
+    const targetPageId = selectPageInput.dataset.selectPage;
+    if (!targetPageId || !activeDoc?.pages?.some((item) => item.id === targetPageId)) {
+      selectPageInput.checked = false;
+      syncPageSelectionUI();
+      return;
+    }
+    if (selectPageInput.checked) selectedPageIds.add(targetPageId);
+    else selectedPageIds.delete(targetPageId);
+    syncPageSelectionUI();
     return;
   }
   if (event.target.id === 'document-sort') {

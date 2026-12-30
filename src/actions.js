@@ -40,3 +40,9 @@ export {
   openConfirm,
   openRename,
 } from './actions/dialogs.js';
+
+export {
+  openMergeDialog,
+  openMovePagesDialog,
+  openSplitDocumentDialog,
+} from './actions/organize.js';

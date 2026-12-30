@@ -16,6 +16,32 @@ export function orderedSelectedDocuments(selectedIds, availableIds) {
   return ordered;
 }
 
+export function selectionOrderList(selectedIds, availableIds) {
+  if (!availableIds) return [...(selectedIds ?? [])];
+  const available = availableIds instanceof Set ? availableIds : new Set(availableIds);
+  return [...(selectedIds ?? [])].filter((docId) => available.has(docId));
+}
+
+export function selectionOrderMap(selectedIds, availableIds) {
+  const order = new Map();
+  selectionOrderList(selectedIds, availableIds).forEach((docId, index) => {
+    order.set(docId, index + 1);
+  });
+  return order;
+}
+
+export function pruneSelectedPages(selectedPageIds, pages) {
+  const available = new Set((pages ?? []).map((page) => page?.id).filter(Boolean));
+  for (const pageId of [...selectedPageIds]) {
+    if (!available.has(pageId)) selectedPageIds.delete(pageId);
+  }
+  return selectedPageIds;
+}
+
+export function selectedPagesInOrder(selectedPageIds, pages) {
+  return (pages ?? []).filter((page) => selectedPageIds.has(page?.id));
+}
+
 export function bulkDeleteResultMessage({ deleted = 0, alreadyDeleted = 0, failed = 0 } = {}) {
   const parts = [];
   if (deleted) parts.push(`${deleted}개 문서를 삭제했어요.`);
