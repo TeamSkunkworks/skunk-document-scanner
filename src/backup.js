@@ -390,6 +390,7 @@ export async function createBackupBlob(documents, { exportedAt = Date.now(), fil
   };
   const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
   if (manifestBytes.length > MAX_BACKUP_MANIFEST_BYTES) throw manifestTooLargeError(true);
+  if (actualTotalBytes + manifestBytes.length > MAX_BACKUP_TOTAL_BYTES) throw tooLargeError();
   writer.addBytes(MANIFEST_NAME, manifestBytes);
   const blob = writer.finish();
   completed += 1;
