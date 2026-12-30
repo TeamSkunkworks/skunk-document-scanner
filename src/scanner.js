@@ -1,3 +1,4 @@
+import { FILTER_OPTIONS, normalizeFilter } from './filters.js';
 import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
 import { isPdfFile } from './vision/pdf-import-helpers.js';
 
@@ -368,11 +369,12 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onUpdateCapture, storageStatus, initialSavedKeys = [] }) {
+export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onUpdateCapture, storageStatus, initialSavedKeys = [], initialFilter = 'auto', onFilterChange }) {
   const mediaDevices = navigator.mediaDevices;
   const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let bookOrder = loadBookOrder();
+  let filter = normalizeFilter(initialFilter);
   let saved = 0;
   const captures = [];
   let previewUrl = '';
@@ -439,9 +441,16 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
             <label><input type="radio" name="book-order" value="rtl"${bookOrder === 'rtl' ? ' checked' : ''}><span>우→좌</span></label>
           </fieldset>
         </div>
+        <div class="scanner-filter-option">
+          <span class="scanner-option-label" id="scanner-filter-label">기본 색상</span>
+          <fieldset class="segmented scanner-filter-segmented" aria-labelledby="scanner-filter-label">
+            ${FILTER_OPTIONS.map((option) => `<label><input type="radio" name="filter" value="${option.value}"${option.value === filter ? ' checked' : ''}><span>${escape(option.label)}</span></label>`).join('')}
+          </fieldset>
+        </div>
         ${liveCamera ? `<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>
           <select aria-label="카메라 선택" data-camera hidden disabled><option value="" disabled>연결된 카메라 없음</option></select>` : ''}
       </div>
+      <p class="scanner-filter-note">선택한 색상이 앞으로 촬영하거나 가져오는 모든 페이지에 자동 적용됩니다.</p>
       ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
         <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진 또는 PDF를 선택하거나 여기에 놓기</strong>
@@ -895,7 +904,7 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
       shootSerial = ++captureSerial;
-      noteSaved(await append(blob, { pixels, mode, bookOrder, corners: observation?.corners ?? null }));
+      noteSaved(await append(blob, { pixels, mode, bookOrder, filter, corners: observation?.corners ?? null }));
       lastCapture = observation;
       lastCaptureSerial = shootSerial;
       stableFrames = 0;
@@ -905,7 +914,7 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
       if (auto) auto.checked = false;
       if (blob) {
         const quota = isQuotaError(error);
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, bookOrder, corners: observation?.corners ?? null }, quota });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, bookOrder, filter, corners: observation?.corners ?? null }, quota });
         updateRetryButton();
         say(quota
           ? quotaFailureGuidance('capture')
@@ -1172,6 +1181,7 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
             const result = await append(file, {
               mode,
               bookOrder,
+              filter,
               fileKey,
               signal: importAbortController.signal,
               onProgress({ pageNumber, totalPages }) {
@@ -1362,6 +1372,10 @@ export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onU
       syncMutedVideoState();
       if (isVideoMuted()) say(mutedMessage);
       else if (mode === 'book') say(bookOrderMessage());
+    }
+    if (event.target.name === 'filter') {
+      filter = normalizeFilter(event.target.value);
+      onFilterChange?.(filter);
     }
     if (event.target === auto) {
       stableFrames = 0;

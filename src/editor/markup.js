@@ -1,9 +1,9 @@
+import { FILTER_OPTIONS } from '../filters.js';
 import { conflictPanelMarkup, contextualLabel, dialogHeader, icon } from '../ui.js';
 import { normalizePageOrder, pageOrderLabel } from '../page-order.js';
 
 export { normalizePageOrder, pageOrderLabel };
 
-const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 export const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 export const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 export const fraction = (value) => Math.max(0, Math.min(1, value));
@@ -30,7 +30,7 @@ export function resultCanvasLabel({ book, side } = {}) {
   return `보정 결과 미리보기 (${normalizeSide(side) === 1 ? '오른쪽' : '왼쪽'} 페이지)`;
 }
 
-export function editorMarkup({ book, settings, side, canSwapOrder = true }) {
+export function editorMarkup({ book, settings, side, canSwapOrder = true, canApplyFilterToAll = false }) {
   const normalizedSide = normalizeSide(side);
   const brightness = normalizeToneValue(settings.brightness);
   const contrast = normalizeToneValue(settings.contrast);
@@ -70,7 +70,7 @@ export function editorMarkup({ book, settings, side, canSwapOrder = true }) {
           <label><input type="radio" name="edit-mode" value="book"${book ? ' checked' : ''}><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
         <p class="mode-change-note" data-mode-note hidden></p>
-        <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
+        <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${FILTER_OPTIONS.map(({ value, label }) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${label}</option>`).join('')}</select>${canApplyFilterToAll ? '<label class="switch filter-apply-all"><input type="checkbox" data-apply-filter-all>모든 페이지에 적용</label>' : ''}</div>
         <div class="tone-controls" data-tone-controls>
           <div class="field tone-field">
             <div class="tone-header">
@@ -151,7 +151,7 @@ export function editorMarkup({ book, settings, side, canSwapOrder = true }) {
       preserveClass: 'button primary',
       cancelClass: 'button secondary',
     })}
-    <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
+    <footer class="dialog-footer"><p class="inline-message" role="status" aria-busy="false"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button secondary" data-cancel-save hidden>적용 중단</button><button type="button" class="button primary" data-save>보정 저장</button></footer>`;
 }
 
 export function planForMode(modeChangePlan, settings) {
