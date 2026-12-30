@@ -186,7 +186,7 @@ test('partial OCR export dialog and PDF/TXT outputs stay consistent across empty
     const page = await context.newPage();
     await page.goto(origin, { waitUntil: 'networkidle' });
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
     await scanDialog.getByText('완료 · 3장').waitFor();

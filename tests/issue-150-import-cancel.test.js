@@ -55,9 +55,9 @@ async function openImportScanner(t) {
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   await page.goto(origin);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
-  await dialog.getByRole('button', { name: /사진을 선택하거나 여기에 놓기/ }).waitFor();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
+  await dialog.getByRole('button', { name: /사진 또는 PDF를 선택하거나 여기에 놓기/ }).waitFor();
   return { page, dialog };
 }
 
