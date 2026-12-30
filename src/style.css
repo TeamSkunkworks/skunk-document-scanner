@@ -297,7 +297,7 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .document-card:hover { border-color: var(--card-hover-border); box-shadow: 0 4px 13px var(--card-hover-shadow); }
 .document-card-open { display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; text-align: left; color: var(--ink); background: transparent; }
 .search-hits { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.search-hits button { width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; text-align: left; color: var(--ink); background: var(--soft); font-size: 11px; font-weight: 650; line-height: 1.35; }
+.search-hits button { overflow-wrap: anywhere; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; text-align: left; color: var(--ink); background: var(--soft); font-size: 11px; font-weight: 650; line-height: 1.35; }
 .search-hits-more { padding: 0; }
 .search-hits .search-hits-toggle { background: transparent; color: var(--muted); cursor: pointer; }
 .search-hits .search-hits-toggle:hover { color: var(--ink); background: var(--soft); }
