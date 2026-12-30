@@ -58,8 +58,50 @@ export function collectOcrPages(pages) {
   return { ocrTexts, ocrPages };
 }
 
+export const MAX_TAG_LENGTH = 32;
+export const MAX_DOCUMENT_TAGS = 20;
+
 export function normalized(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase();
+}
+
+export function normalizeTag(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, MAX_TAG_LENGTH).replace(/[\uD800-\uDBFF]$/u, '').trim();
+}
+
+export function normalizeTags(values) {
+  if (!Array.isArray(values)) return [];
+  const tags = [];
+  const seen = new Set();
+  for (const value of values) {
+    const tag = normalizeTag(value);
+    if (!tag) continue;
+    const key = normalized(tag);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+    if (tags.length >= MAX_DOCUMENT_TAGS) break;
+  }
+  return tags;
+}
+
+export function mergeTagChanges(baseTags, draftTags, latestTags) {
+  const base = normalizeTags(baseTags);
+  const draft = normalizeTags(draftTags);
+  const latest = normalizeTags(latestTags);
+  const baseKeys = new Set(base.map(normalized));
+  const draftKeys = new Set(draft.map(normalized));
+  const removedKeys = new Set([...baseKeys].filter((key) => !draftKeys.has(key)));
+  const addedTags = draft.filter((tag) => !baseKeys.has(normalized(tag)));
+  const keptLatest = latest.filter((tag) => !removedKeys.has(normalized(tag)));
+  const keptKeys = new Set(keptLatest.map(normalized));
+  const uniqueAdded = addedTags.filter((tag) => !keptKeys.has(normalized(tag)));
+  const combined = [...keptLatest, ...uniqueAdded];
+  return {
+    tags: normalizeTags(combined),
+    truncated: combined.length > MAX_DOCUMENT_TAGS,
+  };
 }
 
 function foldOcrWhitespace(text) {
@@ -293,16 +335,16 @@ export function pageThumbnail(page) {
   return page?.thumbnail ?? page?.image ?? null;
 }
 
-function summarize({ id, title, updatedAt, pages, revision = 0 }) {
+function summarize({ id, title, updatedAt, pages, tags, revision = 0 }) {
   const { ocrTexts, ocrPages } = collectOcrPages(pages);
-  const summary = { id, title, updatedAt, pageCount: pages.length, ocrTexts, ocrPages, revision };
+  const summary = { id, title, tags: normalizeTags(tags), updatedAt, pageCount: pages.length, ocrTexts, ocrPages, revision };
   if (pages[0]?.thumbnail) summary.coverThumbnail = pages[0].thumbnail;
   else summary.cover = pages[0]?.image ?? null;
   return summary;
 }
 
 function storedSummary(summary) {
-  const stored = { ...summary };
+  const stored = { ...summary, tags: normalizeTags(summary.tags) };
   if (Array.isArray(stored.ocrPages) && stored.ocrPages.length > 0) delete stored.ocrTexts;
   if (stored.coverThumbnail) delete stored.cover;
   delete stored.matches;
@@ -548,7 +590,8 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
         : doc.pages;
       const revision = summary?.revision ?? tail?.revision ?? doc.revision ?? 0;
       const updatedAt = Math.max(doc.updatedAt ?? 0, tail?.updatedAt ?? 0, summary?.updatedAt ?? 0);
-      return { ...doc, title: summary?.title ?? doc.title, pages, updatedAt, revision };
+      const tags = normalizeTags(summary?.tags ?? doc.tags);
+      return { ...doc, title: summary?.title ?? doc.title, tags, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
     async sources(ids) {
@@ -564,7 +607,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       return records;
     },
     async save(doc, { source, sources = [], removedSources = [] } = {}) {
-      const next = { ...doc, revision: (doc.revision ?? 0) + 1 };
+      const next = { ...doc, tags: normalizeTags(doc.tags), revision: (doc.revision ?? 0) + 1 };
       const summary = summarize(next);
       const allSources = source ? [source, ...sources] : [...sources];
       const stores = ['documents', 'summaries'];
@@ -601,9 +644,11 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
         const added = collectOcrPages(pages);
         const ocrTexts = current ? [...(current.ocrTexts ?? current.ocrPages?.map((page) => page.text) ?? [])] : [];
         ocrTexts.push(...added.ocrTexts);
+        const tags = normalizeTags(current ? (current.tags ?? doc.tags) : doc.tags);
         summary = {
           id: doc.id,
           title: doc.title,
+          tags,
           updatedAt,
           pageCount: (current?.pageCount ?? 0) + pages.length,
           ocrTexts,
@@ -654,6 +699,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
           docs.put({
             id: doc.id,
             title: doc.title,
+            tags,
             createdAt: doc.createdAt ?? updatedAt,
             updatedAt,
             revision: nextRevision,
@@ -672,7 +718,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
         };
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
-      return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
+      return { doc: { ...doc, tags: summary.tags, updatedAt, revision: nextRevision }, summary };
     },
     async renameDocument(doc, title, updatedAt = Date.now()) {
       const nextRevision = (doc.revision ?? 0) + 1;
@@ -686,9 +732,12 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
             if (!current) {
               throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
             }
+            if (!mainReq.result) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
             summary = storedSummary({ ...current, title, updatedAt, revision: nextRevision });
             tx.objectStore('summaries').put(summary);
-            if (mainReq.result) docs.put({ ...mainReq.result, title, updatedAt, revision: nextRevision });
+            docs.put({ ...mainReq.result, title, updatedAt, revision: nextRevision });
           } catch (error) {
             fail(error);
           }
@@ -696,6 +745,33 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       });
       notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
       return { doc: { ...doc, title, updatedAt, revision: nextRevision }, summary };
+    },
+    async updateDocumentTags(doc, tags, updatedAt = Date.now()) {
+      const nextTags = normalizeTags(tags);
+      const nextRevision = (doc.revision ?? 0) + 1;
+      let summary;
+      await write(['documents', 'summaries'], doc, (tx, current, fail) => {
+        const docs = tx.objectStore('documents');
+        const mainReq = docs.get(doc.id);
+        mainReq.onerror = () => fail(mainReq.error);
+        mainReq.onsuccess = () => {
+          try {
+            if (!current) {
+              throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: doc.id, code: 'deleted' });
+            }
+            if (!mainReq.result) {
+              throw new Error('문서 형식을 확인할 수 없어요. 기존 문서는 그대로 있어요.');
+            }
+            summary = storedSummary({ ...current, tags: nextTags, updatedAt, revision: nextRevision });
+            tx.objectStore('summaries').put(summary);
+            docs.put({ ...mainReq.result, tags: nextTags, updatedAt, revision: nextRevision });
+          } catch (error) {
+            fail(error);
+          }
+        };
+      });
+      notifyChange({ docId: doc.id, revision: nextRevision, deleted: false });
+      return { doc: { ...doc, tags: nextTags, updatedAt, revision: nextRevision }, summary };
     },
     async updatePageTexts(doc, pages, updatedAt = Date.now()) {
       if (!Array.isArray(doc.pages) || !Array.isArray(pages)) {
@@ -829,7 +905,7 @@ export async function openLibrary({ onBlocked, onChange, onVersionChange } = {})
       }
       const prepared = (entries ?? []).map(({ doc, sources = [] }) => {
         const revision = Number.isInteger(doc.revision) && doc.revision > 0 ? doc.revision : 1;
-        const next = { ...doc, revision };
+        const next = { ...doc, tags: normalizeTags(doc.tags), revision };
         return { doc: next, summary: summarize(next), sources };
       });
       const sourcesById = new Map();

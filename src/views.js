@@ -88,9 +88,22 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
   <text x="352" y="257" fill="#547762" font-size="9" font-family="monospace" letter-spacing="1.4">01</text>
 </svg>`;
 
-export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true, selection = {}) {
+export function libraryTagBarMarkup(tagStats = [], selectedTags = new Set(), totalCount = 0) {
+  if (!tagStats.length) return '';
+  const allActive = selectedTags.size === 0;
+  return `<button type="button" class="tag-filter-chip tag-filter-all" data-action="clear-tag-filters" aria-pressed="${allActive ? 'true' : 'false'}">전체 (${totalCount})</button>${tagStats.map(({ tag, count }) => {
+    const active = selectedTags.has(tag);
+    return `<button type="button" class="tag-filter-chip" data-action="toggle-tag-filter" data-tag="${escape(tag)}" aria-pressed="${active ? 'true' : 'false'}">${escape(tag)} (${count})</button>`;
+  }).join('')}`;
+}
+
+export function libraryView(query, sort, storageStatus, storageMessage = '', hasDocuments = true, selection = {}, tagFilter = {}) {
   const selectionMode = Boolean(selection?.mode);
   const selectedCount = selection?.selectedCount ?? 0;
+  const tagStats = Array.isArray(tagFilter?.tagStats) ? tagFilter.tagStats : [];
+  const selectedTags = tagFilter?.selectedTags ?? new Set();
+  const totalCount = tagFilter?.totalCount ?? 0;
+  const tagBar = libraryTagBarMarkup(tagStats, selectedTags, totalCount);
   const hero = `<section class="hero${hasDocuments ? ' hero-compact' : ''}" aria-label="스캔 시작">
       ${heroArt}
       <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
@@ -131,6 +144,7 @@ export function libraryView(query, sort, storageStatus, storageMessage = '', has
           <select id="document-sort" aria-label="정렬 순서"><option value="newest"${sort === 'newest' ? ' selected' : ''}>최근 수정순</option><option value="oldest"${sort === 'oldest' ? ' selected' : ''}>오래된순</option><option value="title"${sort === 'title' ? ' selected' : ''}>이름순</option></select>
           <button type="button" class="button secondary" data-action="toggle-selection" aria-pressed="${selectionMode ? 'true' : 'false'}"${hasDocuments ? '' : ' disabled'}>문서 선택</button></div>
       </div>
+      <div class="library-tag-bar" data-tag-bar role="group" aria-label="문서 태그 필터"${tagBar ? '' : ' hidden'}>${tagBar}</div>
       <div class="library-selection-bar" data-selection-bar role="group" aria-label="선택한 문서 작업"${selectionMode ? '' : ' hidden'}>
         <p class="selection-count" role="status" aria-live="polite" tabindex="-1" data-selection-count>${selectedCount}개 선택됨</p>
         <div class="library-selection-actions">
@@ -188,18 +202,31 @@ export function searchHitsMarkup(doc, expandedIds = new Set()) {
   return `<ul class="search-hits">${shownHits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more"><button type="button" class="search-hits-toggle" data-action="toggle-search-hits" data-id="${escape(doc.id)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="${escape(toggleLabel)}">${toggleText}</button></li>` : ''}</ul>`;
 }
 
-export function libraryResults(docs, query, imageURL, expandedIds = new Set(), selection = {}) {
+export function libraryResults(docs, query, imageURL, expandedIds = new Set(), selection = {}, hasTagFilters = false) {
   const selectionMode = Boolean(selection?.mode);
   const selectedIds = selection?.selectedIds ?? new Set();
-  if (!docs.length) return `<div class="empty-state">
+  if (!docs.length) {
+    if (hasTagFilters) {
+      return `<div class="empty-state">
+    <div class="empty-illustration">${icon('tag')}</div>
+    <h3>조건에 맞는 문서가 없어요</h3>
+    <p>선택한 태그나 검색어를 바꾸거나 필터를 초기화해 보세요.</p>
+    <button type="button" class="text-button" data-action="clear-filters">필터 초기화 ${icon('chevron')}</button>
+  </div>`;
+    }
+    return `<div class="empty-state">
     <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
     <h3>${query ? '검색 결과가 없어요' : '아직 스캔한 문서가 없어요'}</h3>
     <p>${query ? '제목이나 인식된 텍스트를 다른 검색어로 찾아 보세요.' : '카메라로 문서를 찍거나 사진을 가져와 시작하세요.'}</p>
     <button type="button" class="text-button" data-action="${query ? 'clear-search' : 'scan'}">${query ? '검색 지우기' : '첫 스캔 시작'} ${icon('chevron')}</button>
   </div>`;
+  }
   return `<div class="document-grid">${docs.map((doc) => {
     const cover = summaryThumbnail(doc);
     const hasOcr = (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0;
+    const tags = Array.isArray(doc.tags) ? doc.tags : [];
+    const shownTags = tags.slice(0, 3);
+    const extraTagCount = Math.max(0, tags.length - shownTags.length);
     return `<div class="document-card${selectionMode && selectedIds.has(doc.id) ? ' selected' : ''}" data-doc-id="${escape(doc.id)}">
     ${selectionMode ? `<label class="document-select"><input type="checkbox" data-select-doc="${escape(doc.id)}" aria-label="${escape(doc.title)} 선택"${selectedIds.has(doc.id) ? ' checked' : ''}><span>선택</span></label>` : ''}
     <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
@@ -207,6 +234,7 @@ export function libraryResults(docs, query, imageURL, expandedIds = new Set(), s
       <span class="page-chip">${doc.pageCount}장</span></span>
     <span class="card-name">${escape(doc.title)}</span>
     <span class="card-date">${date(doc.updatedAt)} ${hasOcr ? '<span class="ocr-chip">OCR</span>' : ''}</span>
+    ${shownTags.length ? `<span class="card-tags">${shownTags.map((tag) => `<span class="card-tag">${escape(tag)}</span>`).join('')}${extraTagCount ? `<span class="card-tag card-tag-more">+${extraTagCount}</span>` : ''}</span>` : ''}
     </button>${searchHitsMarkup(doc, expandedIds)}
   </div>`;
   }).join('')}</div>`;
@@ -254,6 +282,7 @@ export function syncPageOcrChip(container, pageState) {
 export function documentView(doc, selected, imageURL) {
   const index = doc.pages.indexOf(selected);
   const count = doc.pages.length;
+  const tags = Array.isArray(doc.tags) ? doc.tags : [];
   const pageState = selected ? documentPageState(index, count, selected) : null;
   const pageCounter = pageState?.hasMultiplePages
     ? `<div class="page-navigation"><button type="button" class="page-nav-button" data-action="prev-page" aria-label="이전 페이지" aria-keyshortcuts="PageUp ["${pageState.prevPageDisabled ? ' disabled' : ''}>${icon('left')}</button><span class="page-counter">${pageState.counterText}</span><button type="button" class="page-nav-button" data-action="next-page" aria-label="다음 페이지" aria-keyshortcuts="PageDown ]"${pageState.nextPageDisabled ? ' disabled' : ''}>${icon('right')}</button></div>`
@@ -261,7 +290,11 @@ export function documentView(doc, selected, imageURL) {
   return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
     <header class="document-header">
       <div><div class="title-row"><h1 tabindex="-1" data-document-title>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
-        <p>${count}장 · ${date(doc.updatedAt)}</p></div>
+        <p>${count}장 · ${date(doc.updatedAt)}</p>
+        <div class="document-tags" data-document-tags>
+          ${tags.map((tag) => `<span class="doc-tag">${escape(tag)}</span>`).join('')}
+          <button type="button" class="button quiet tag-edit-button" data-action="edit-tags">${icon('tag')}${tags.length ? '태그 편집' : '태그 추가'}</button>
+        </div></div>
       <div class="document-actions"><button type="button" class="icon-button soft-danger" aria-label="문서 삭제" data-action="delete-doc">${icon('trash')}</button>
         <button type="button" class="button secondary" data-action="backup-doc"${!count ? ' disabled' : ''}>${icon('shield')}백업</button>
         <button type="button" class="button primary" data-action="export"${!count ? ' disabled' : ''}>${icon('download')}내보내기</button></div>

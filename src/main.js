@@ -1,18 +1,16 @@
 import './style.css';
-import { openConfirm, openRename } from './actions/dialogs.js';
-import { applyOcrPatch, isEditedOcr, mergePreservedOcr, preservedOcrWithoutLines } from './actions/ocr-state.js';
+import { openConfirm, openRename, openTagEditor } from './actions/dialogs.js';
+import { applyOcrPatch } from './actions/ocr-state.js';
 import { openDiagnostics, recordStorageBlocked, recordStorageListFailure, recordStorageOpenFailure, recordStorageVersionChange, recordStorageWriteFailure, setDiagnosticRevision } from './diagnostics.js';
-import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
+import { LibraryConflictError, collectOcrPages, isLibraryConflict, LIBRARY_CONFLICT_DELETED_MESSAGE, normalizeTags, normalized as normalize, openLibrary, pageIdsAfterMove, resolveAppendedDocument, searchExcerpts, searchIndexFor, searchWithIndex, summaryThumbnail } from './store.js';
 import { announce, captureFocusDescriptor, handoffFocusOnDisable, message, requestDialogClose, restoreFocusDescriptor, setFieldError } from './ui.js';
-import { openHelpDialog } from './main/help-dialog.js';
-import { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc } from './main/capture-session.js';
 import { bulkDeleteResultMessage, orderedSelectedDocuments, pruneSelectedDocuments } from './main/library-selection.js';
 import { createDocumentMediaUrls } from './main/media-urls.js';
 import { adjacentPageId, pageNavigationOffsetForKeyEvent } from './main/page-navigation.js';
 import { createPageZoomController } from './main/page-zoom.js';
 import { clearReadingPageId, loadReadingPageId, readingRouteHash, resolveReadingPageId, saveReadingPageId } from './main/reading-position.js';
 import { createStorageUI } from './main/storage-ui.js';
-import { documentPageState, documentView, frame, libraryResults, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
+import { documentPageState, documentView, frame, libraryResults, libraryTagBarMarkup, libraryView, searchHitsKey, searchHitsMarkup, syncPageOcrChip } from './views.js';
 import { normalizePageOrder } from './page-order.js';
 import { canvasBlob, decodeImage, fullCorners, thumbnailBlob, thumbnailFromBlob } from './vision/decode.js';
 
@@ -51,6 +49,7 @@ let pageBackfillDoc = null;
 let pageBackfillResume = false;
 let query = '';
 let sort = 'newest';
+const selectedTags = new Set();
 let selectionMode = false;
 const selectedDocIds = new Set();
 let visibleDocIds = [];
@@ -161,6 +160,7 @@ function libraryCardStaticKey(doc) {
   const cover = summaryThumbnail(doc);
   return JSON.stringify([
     doc.title,
+    normalizeTags(doc.tags),
     doc.updatedAt ?? 0,
     doc.pageCount ?? 0,
     (doc.ocrTexts?.length ?? 0) + (doc.ocrPages?.length ?? 0) > 0,
@@ -352,11 +352,65 @@ function syncSelectionUI() {
   }
 }
 
-function refreshResults() {
+function collectTagStats() {
+  const counts = new Map();
+  for (const doc of summaries?.values() ?? []) {
+    for (const tag of normalizeTags(doc.tags)) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || titles.compare(a.tag, b.tag));
+}
+
+function pruneSelectedTags(tagStats) {
+  const live = new Set(tagStats.map((item) => item.tag));
+  for (const tag of [...selectedTags]) {
+    if (!live.has(tag)) selectedTags.delete(tag);
+  }
+}
+
+function syncTagBar(tagStats) {
+  const bar = app.querySelector('[data-tag-bar]');
+  if (!bar) return;
+  const active = document.activeElement;
+  const focusedAll = active?.matches?.('[data-action="clear-tag-filters"]') && bar.contains(active);
+  const focusedTag = active?.matches?.('[data-action="toggle-tag-filter"]') && bar.contains(active) ? active.dataset.tag : null;
+  const markup = libraryTagBarMarkup(tagStats, selectedTags, summaries?.size ?? 0);
+  bar.hidden = !markup;
+  if (bar.innerHTML !== markup) bar.innerHTML = markup;
+  if (focusedAll) {
+    bar.querySelector('[data-action="clear-tag-filters"]')?.focus({ preventScroll: true });
+  } else if (focusedTag !== null) {
+    const nextButton = bar.querySelector(`[data-action="toggle-tag-filter"][data-tag="${CSS.escape(focusedTag)}"]`)
+      ?? bar.querySelector('[data-action="clear-tag-filters"]');
+    nextButton?.focus({ preventScroll: true });
+  }
+}
+
+function matchesSelectedTags(doc) {
+  if (!selectedTags.size) return true;
+  const docTags = normalizeTags(doc.tags);
+  if (!docTags.length) return false;
+  const tagSet = new Set(docTags);
+  for (const tag of selectedTags) {
+    if (!tagSet.has(tag)) return false;
+  }
+  return true;
+}
+
+function refreshResults(tagStats = collectTagStats()) {
   cancelSearchDebounce(true);
+  pruneSelectedTags(tagStats);
+  syncTagBar(tagStats);
   const needle = normalize(query.trim());
   const visible = [];
   for (const doc of summaries.values()) {
+    if (!matchesSelectedTags(doc)) {
+      delete doc.matches;
+      continue;
+    }
     if (!needle) {
       delete doc.matches;
       visible.push(doc);
@@ -400,9 +454,10 @@ function refreshResults() {
     return;
   }
   if (!visible.length) {
-    const emptyKey = needle ? 'search' : 'empty';
+    const hasTagFilters = selectedTags.size > 0;
+    const emptyKey = hasTagFilters ? 'tag-filter' : needle ? 'search' : 'empty';
     if (libraryEmptyKey !== emptyKey || container.querySelector('.document-grid') || !container.querySelector('.empty-state')) {
-      container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs);
+      container.innerHTML = libraryResults([], needle, libraryImageURL, expandedSearchDocs, {}, hasTagFilters);
       libraryEmptyKey = emptyKey;
     }
     syncSelectionUI();
@@ -657,9 +712,19 @@ function render(focusTarget) {
   } else {
     documentMediaUrls.release();
     pruneLibraryUrls();
-    app.innerHTML = frame(libraryView(query, sort, storageUI.getStatus(), storageUI.getMessage(), summaries.size > 0, { mode: selectionMode, selectedCount: selectedDocIds.size }), true);
+    const tagStats = collectTagStats();
+    pruneSelectedTags(tagStats);
+    app.innerHTML = frame(libraryView(
+      query,
+      sort,
+      storageUI.getStatus(),
+      storageUI.getMessage(),
+      summaries.size > 0,
+      { mode: selectionMode, selectedCount: selectedDocIds.size },
+      { tagStats, selectedTags, totalCount: summaries.size },
+    ), true);
     app.querySelector('.footer-links').insertAdjacentHTML('beforeend', '<button type="button" class="text-button" data-action="diagnostics">로컬 진단 정보</button>');
-    refreshResults();
+    refreshResults(tagStats);
     scheduleCoverThumbnailBackfill();
   }
   showLocal();
@@ -769,6 +834,22 @@ async function renameDoc(doc, title) {
     throw error;
   }
   const { doc: next, summary } = renameResult;
+  summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
+  if (activeDoc?.id === next.id) activeDoc = next;
+  pruneLibraryUrls();
+  return next;
+}
+
+async function updateDocTags(doc, tags) {
+  let tagResult;
+  try {
+    tagResult = await library.updateDocumentTags(doc, tags, Date.now());
+  } catch (error) {
+    recordStorageWriteFailure('update-tags', error);
+    throw error;
+  }
+  const { doc: next, summary } = tagResult;
   summaries.set(next.id, summary);
   dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
@@ -940,7 +1021,12 @@ async function syncLibrary(change) {
       const changedList = previous.size !== summaries.size
         || [...summaries].some(([docId, summary]) => {
           const before = previous.get(docId);
-          return !before || before.revision !== summary.revision || before.title !== summary.title || before.updatedAt !== summary.updatedAt || before.pageCount !== summary.pageCount;
+          return !before
+            || before.revision !== summary.revision
+            || before.title !== summary.title
+            || before.updatedAt !== summary.updatedAt
+            || before.pageCount !== summary.pageCount
+            || JSON.stringify(normalizeTags(before.tags)) !== JSON.stringify(normalizeTags(summary.tags));
         });
       if (!changedList) return;
       const search = app.querySelector('#document-search');
@@ -1243,13 +1329,15 @@ async function openBackupRestore(trigger) {
 
 async function scan(doc, importOnly, trigger) {
   await runLazyWorkflow(importOnly ? 'import' : 'scan', () => (doc ? activeDoc?.id === doc.id : activeDoc === null), async () => {
-    const [{ openScanner }, { detectDocument }, { renderPages }] = await Promise.all([
+    const [{ openScanner }, { detectDocument }, { renderPages }, { applyCaptureUpdate, capturePageMatcher, removeCapturePages, shouldCleanupEmptyScanDoc }] = await Promise.all([
       import('./scanner.js'),
       import('./vision/detect.js'),
       import('./vision/render.js'),
+      import('./main/capture-session.js'),
     ]);
     return () => {
       const currentDoc = doc ? activeDoc : null;
+      const initialTags = currentDoc ? [] : [...selectedTags];
       let target = currentDoc;
       let newest;
       let preservedAsNew = false;
@@ -1274,7 +1362,7 @@ async function scan(doc, importOnly, trigger) {
             if (!latest) throw new LibraryConflictError(LIBRARY_CONFLICT_DELETED_MESSAGE, { docId: receiving.id, code: 'deleted' });
             target = await appendDoc(latest, pages, { source });
           } else {
-            target = await appendDoc({ id: id(), title: receiving.title, createdAt: Date.now(), pages: [] }, pages, { source });
+            target = await appendDoc({ id: id(), title: receiving.title, tags: receiving.tags ?? initialTags, createdAt: Date.now(), pages: [] }, pages, { source });
             preservedAsNew = true;
           }
         }
@@ -1296,7 +1384,7 @@ async function scan(doc, importOnly, trigger) {
             canvasBlob,
             fullCorners,
             createId: id,
-            getReceiving: () => target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] },
+            getReceiving: () => target ?? { id: id(), title: newTitle(blob), tags: initialTags, createdAt: Date.now(), pages: [] },
             persistPages,
             settleAll,
             thumbnailOrNull,
@@ -1341,7 +1429,7 @@ async function scan(doc, importOnly, trigger) {
               }
             }
           }));
-          const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
+          const receiving = target ?? { id: id(), title: newTitle(blob), tags: initialTags, createdAt: Date.now(), pages: [] };
           await persistPages(receiving, pages, source);
           return {
             count: pages.length,
@@ -1461,197 +1549,39 @@ async function scan(doc, importOnly, trigger) {
 }
 
 async function editPage(doc, page, isCurrent) {
-  let original = await library.source(page.sourceId);
+  const { runEditPage } = await import('./main/edit-page.js');
   if (!isCurrent()) return;
-  if (!original) throw new Error('원본 사진을 찾지 못했어요.');
-  const [{ canonicalSettingsKey, openEditor }, { buildModeChangePages, describeModeChange, restructurePagesForModeChange }] = await Promise.all([
-    import('./editor.js'),
-    import('./mode-change.js'),
-  ]);
-  if (!isCurrent()) return;
-  let originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-  let targetMode = originalMode === 'book' ? 'document' : 'book';
-  let modeChangePlan = describeModeChange(doc.pages, original.id, targetMode, original.settings.pageOrder);
-  let preservedCount = 0;
-  let modeChangeSaved = false;
-  let preservedAsNew = false;
-  let editorBase = doc;
-  function hasBothSpreadSides(baseDoc = editorBase) {
-    if (originalMode !== 'book') return true;
-    let hasLeft = false;
-    let hasRight = false;
-    for (const item of baseDoc.pages) {
-      if (item.sourceId !== original.id) continue;
-      if (item.side === 0) hasLeft = true;
-      else if (item.side === 1) hasRight = true;
-    }
-    return hasLeft && hasRight;
-  }
-  function refreshModeChangePlan(baseDoc = editorBase, pageOrder = 'ltr') {
-    modeChangePlan = describeModeChange(baseDoc.pages, original.id, targetMode, pageOrder);
-    return modeChangePlan;
-  }
-  async function buildEdited(baseDoc, settings, renderSide) {
-    if (!baseDoc.pages.some((item) => item.sourceId === original.id)) {
-      throw new Error('페이지가 삭제되어 적용할 수 없어요.');
-    }
-    if (settings.mode !== originalMode) {
-      const canvases = [];
-      try {
-        canvases.push(renderSide(0));
-        if (settings.mode === 'book') canvases.push(renderSide(1));
-        const rendered = await settleAll(canvases.map(async (canvas) => {
-          try {
-            const thumbnail = await thumbnailOrNull(canvas);
-            return {
-              image: await canvasBlob(canvas),
-              ...(thumbnail ? { thumbnail } : {}),
-              width: canvas.width,
-              height: canvas.height,
-            };
-          } finally {
-            if (canvas) {
-              canvas.width = 0;
-              canvas.height = 0;
-            }
-          }
-        }));
-        const replacements = buildModeChangePages({
-          pages: baseDoc.pages,
-          sourceId: original.id,
-          mode: settings.mode,
-          pageOrder: settings.pageOrder,
-          renders: rendered,
-          makeId: id,
-          savedAt: Date.now(),
-        });
-        const pages = restructurePagesForModeChange(baseDoc.pages, original.id, replacements);
-        return {
-          nextDoc: { ...baseDoc, pages },
-          replacements,
-          nextPreservedCount: replacements.filter((item) => item.preservedOcr).length,
-        };
-      } finally {
-        for (const canvas of canvases) {
-          if (canvas) {
-            canvas.width = 0;
-            canvas.height = 0;
-          }
-        }
-      }
-    }
-    const { erasures: oldSpots, filter: oldFilter, brightness: oldBrightness = 0, contrast: oldContrast = 0, pageOrder: oldPageOrder, ...oldSpatial } = { ...original.settings, mode: originalMode };
-    const { erasures: newSpots, filter: newFilter, brightness: newBrightness = 0, contrast: newContrast = 0, pageOrder: newPageOrder, ...newSpatial } = settings;
-    const filterChanged = oldFilter !== newFilter;
-    const orderChanged = originalMode === 'book' && normalizePageOrder(oldPageOrder) !== normalizePageOrder(newPageOrder);
-    const toneChanged = oldFilter !== newFilter || oldBrightness !== newBrightness || oldContrast !== newContrast;
-    const spatialChanged = canonicalSettingsKey(oldSpatial) !== canonicalSettingsKey(newSpatial);
-    let nextPreservedCount = 0;
-    const changed = await settleAll(baseDoc.pages.map(async (item) => {
-      if (item.sourceId !== original.id) return item;
-      const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
-      const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
-      if (!toneChanged && !spatialChanged && !spotsChanged) return item;
-      const canvas = renderSide(item.side);
-      try {
-        const thumbnail = await thumbnailOrNull(canvas);
-        const rendered = { ...item, image: await canvasBlob(canvas), width: canvas.width, height: canvas.height };
-        if (thumbnail) rendered.thumbnail = thumbnail;
-        else delete rendered.thumbnail;
-        if (!spatialChanged && !spotsChanged) {
-          return rendered;
-        }
-        const edited = isEditedOcr(item.ocr);
-        if (edited) nextPreservedCount += 1;
-        return {
-          ...rendered,
-          ocr: null,
-          preservedOcr: edited ? mergePreservedOcr(item.preservedOcr ?? null, { text: item.ocr.text, reason: 'edit', savedAt: Date.now() }) : (spatialChanged ? preservedOcrWithoutLines(item.preservedOcr) : (item.preservedOcr ?? null)),
-        };
-      } finally {
-        if (canvas) {
-          canvas.width = 0;
-          canvas.height = 0;
-        }
-      }
-    }));
-    const finalPages = [...changed];
-    if (orderChanged) {
-      const leftIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 0);
-      const rightIndex = finalPages.findIndex((item) => item.sourceId === original.id && item.side === 1);
-      if (leftIndex !== -1 && rightIndex !== -1) {
-        [finalPages[leftIndex], finalPages[rightIndex]] = [finalPages[rightIndex], finalPages[leftIndex]];
-      }
-    }
-    return { nextDoc: { ...baseDoc, pages: finalPages }, nextPreservedCount };
-  }
-  function noteBuilt(built) {
-    if (built.replacements) {
-      pageId = built.replacements[0]?.id;
-      preservedCount = built.nextPreservedCount;
-      modeChangeSaved = true;
-    } else {
-      preservedCount = built.nextPreservedCount;
-      modeChangeSaved = false;
-    }
-  }
-  await openEditor({ source: original, side: page.side, isCurrent,
-    getModeChangePlan: (currentSettings) => refreshModeChangePlan(editorBase, currentSettings?.pageOrder),
-    canSwapOrder: () => hasBothSpreadSides(editorBase),
-    getOriginalMode: () => originalMode,
-    async save(settings, renderSide) {
-      const built = await buildEdited(editorBase, settings, renderSide);
-      editorBase = await saveDoc(built.nextDoc, { source: { ...original, settings } });
-      noteBuilt(built);
-    },
-    async reload() {
-      const latestDoc = await reloadDocument(doc.id);
-      editorBase = latestDoc;
-      const pageStillPresent = latestDoc.pages.some((item) => item.sourceId === original.id);
-      if (!pageStillPresent) {
-        refreshModeChangePlan(editorBase);
-        return editorBase;
-      }
-      const latestSource = await library.source(original.id);
-      if (!latestSource) throw new Error('원본 사진을 찾지 못했어요.');
-      original = latestSource;
-      originalMode = original.settings.mode === 'book' ? 'book' : 'document';
-      targetMode = originalMode === 'book' ? 'document' : 'book';
-      refreshModeChangePlan(editorBase);
-      return editorBase;
-    },
-    async saveAsNew(settings, renderSide) {
-      const built = await buildEdited(editorBase, settings, renderSide);
-      const newSourceId = id();
-      const pages = built.nextDoc.pages.map((item) => item.sourceId === original.id ? { ...item, sourceId: newSourceId } : item);
-      const next = await saveAsNewDocument({ ...built.nextDoc, pages }, { source: { ...original, id: newSourceId, settings } });
-      editorBase = next;
-      preservedAsNew = true;
+  await runEditPage({
+    doc,
+    page,
+    isCurrent,
+    getSource: (sourceId) => library.source(sourceId),
+    makeId: id,
+    settleAll,
+    thumbnailOrNull,
+    saveDoc,
+    reloadDocument,
+    saveAsNewDocument,
+    getPageId: () => pageId,
+    setPageId: (nextPageId) => { pageId = nextPageId; },
+    onPreserveActiveDoc: (next) => {
       if (activeDoc?.id === doc.id) {
         activeDoc = next;
         setRoute(next.id, true);
       }
-      noteBuilt(built);
-      if (!built.replacements) pageId = pages.find((item) => item.sourceId === newSourceId)?.id ?? pageId;
-    }, onSaved() {
-      render('[data-action="edit"]');
-      toast(preservedAsNew
-        ? '보정을 새 문서로 따로 저장했어요.'
-        : modeChangeSaved
-          ? (preservedCount > 0
-            ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-            : '스캔 유형을 바꿔 저장했어요.')
-          : preservedCount > 0
-            ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-            : '보정을 저장했어요.');
     },
+    render,
+    toast,
   });
 }
 
 function saved(text, focusTarget) { render(focusTarget); toast(text); }
 
-function help() {
-  openHelpDialog('문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요');
+async function help(trigger) {
+  await runLazyWorkflow('help', () => true, async () => {
+    const { openHelpDialog } = await import('./main/help-dialog.js');
+    return () => openHelpDialog('문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요');
+  }, trigger);
 }
 
 app.addEventListener('click', async (event) => {
@@ -1702,7 +1632,7 @@ app.addEventListener('click', async (event) => {
       case 'next-page': showAdjacentPage(1, action); break;
       case 'scan': await scan(doc, false, button); break;
       case 'import': await scan(doc, true, button); break;
-      case 'help': help(); break;
+      case 'help': await help(button); break;
       case 'refresh-storage': {
         await storageUI.refreshStatus('저장 상태를 다시 확인했어요.', button);
         await storageUI.syncServiceWorker();
@@ -1732,6 +1662,36 @@ app.addEventListener('click', async (event) => {
         input.value = '';
         refreshResults();
         input.focus();
+        break;
+      }
+      case 'toggle-tag-filter': {
+        const tag = button.dataset.tag;
+        if (!tag) break;
+        cancelSearchDebounce(false);
+        if (selectedTags.has(tag)) selectedTags.delete(tag);
+        else selectedTags.add(tag);
+        refreshResults();
+        break;
+      }
+      case 'clear-tag-filters': {
+        cancelSearchDebounce(false);
+        selectedTags.clear();
+        refreshResults();
+        break;
+      }
+      case 'clear-filters': {
+        const hadQuery = query.trim().length > 0;
+        cancelSearchDebounce();
+        selectedTags.clear();
+        query = '';
+        expandedSearchDocs.clear();
+        const input = app.querySelector('#document-search');
+        if (input) input.value = '';
+        refreshResults();
+        const tagBar = app.querySelector('[data-tag-bar]');
+        const allTagsButton = tagBar && !tagBar.hidden ? tagBar.querySelector('[data-action="clear-tag-filters"]') : null;
+        const focusTarget = hadQuery ? (input ?? allTagsButton) : (allTagsButton ?? input);
+        focusTarget?.focus();
         break;
       }
       case 'toggle-search-hits': {
@@ -1840,6 +1800,33 @@ app.addEventListener('click', async (event) => {
           },
           async saveAsNew(title) {
             const next = await saveAsNewDocument({ ...base, title });
+            base = next;
+            if (activeDoc?.id === doc.id) {
+              activeDoc = next;
+              setRoute(next.id, true);
+            }
+            return next;
+          },
+        });
+        break;
+      }
+      case 'edit-tags': {
+        let base = doc;
+        const existingTags = collectTagStats().map((item) => item.tag);
+        openTagEditor(doc, {
+          existingTags,
+          async save(tags) {
+            base = await updateDocTags(base, tags);
+          },
+          onSaved(path) {
+            saved(path === 'preserved' ? '태그 변경 내용을 새 문서로 따로 보관했어요.' : '문서 태그를 저장했어요.', '[data-action="edit-tags"]');
+          },
+          async reload() {
+            base = await reloadDocument(doc.id);
+            return base;
+          },
+          async saveAsNew(tags) {
+            const next = await saveAsNewDocument({ ...base, tags });
             base = next;
             if (activeDoc?.id === doc.id) {
               activeDoc = next;
