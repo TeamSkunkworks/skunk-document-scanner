@@ -284,8 +284,8 @@ test('shows storage panel before work, requests persistence, and keeps imports w
   assert.match(unsupportedPanelText, /자동 삭제 방지 상태 알 수 없음/);
   assert.match(unsupportedPanelText, /내보내기로 PDF나 JPG 파일로 백업/);
   assert.equal(await unsupportedPage.getByRole('button', { name: '지속 저장 요청하기' }).count(), 0);
-  await unsupportedPage.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = unsupportedPage.getByRole('dialog', { name: '사진 가져오기' });
+  await unsupportedPage.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = unsupportedPage.getByRole('dialog', { name: '사진·PDF 가져오기' });
   const file = {
     name: 'unsupported.png',
     mimeType: 'image/png',
@@ -304,8 +304,8 @@ test('quota failure on import keeps failed photos for retry and leaves existing 
   await page.goto(origin);
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  let dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  let dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'existing.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'existing' }).waitFor();
@@ -313,8 +313,8 @@ test('quota failure on import keeps failed photos for retry and leaves existing 
   await page.getByRole('button', { name: /existing/ }).waitFor();
 
   await installQuotaFailure(page);
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles([
     { name: 'second.png', mimeType: 'image/png', buffer: photo },
     { name: 'third.png', mimeType: 'image/png', buffer: photo },
@@ -375,8 +375,8 @@ test('async quota failure on import aborts the transaction and leaves the existi
   await page.goto(origin);
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  let dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  let dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'existing.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'existing' }).waitFor();
@@ -385,7 +385,7 @@ test('async quota failure on import aborts the transaction and leaves the existi
 
   await installAsyncQuotaFailure(page, 'NS_ERROR_DOM_QUOTA_REACHED');
   await page.getByRole('button', { name: '사진 추가' }).click();
-  dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles([
     { name: 'second.png', mimeType: 'image/png', buffer: photo },
     { name: 'third.png', mimeType: 'image/png', buffer: photo },

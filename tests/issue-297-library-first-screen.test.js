@@ -155,8 +155,8 @@ async function openContext(browser, { usage = 224 * 1024 * 1024, quota = 1024 * 
 
 async function importOneDocument(page) {
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'first' }).waitFor();

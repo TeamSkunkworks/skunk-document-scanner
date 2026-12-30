@@ -474,7 +474,7 @@ test('export dialog prepares the PDF engine separately and creates an explicit i
     await page.goto(origin, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
     await scanDialog.getByText('완료 · 1장').waitFor();
@@ -568,7 +568,7 @@ test('export dialog shows font recovery controls in the same dialog when a ready
     await page.goto(origin, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
     await scanDialog.getByText('완료 · 1장').waitFor();
@@ -659,7 +659,7 @@ test('export dialog honors the checked image-only choice while the searchable fo
     await page.goto(origin, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
 
-    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.getByRole('button', { name: '사진·PDF 가져오기' }).first().click();
     const scanDialog = page.locator('dialog[open]');
     await scanDialog.locator('input[type="file"]').setInputFiles([fixture]);
     await scanDialog.getByText('완료 · 1장').waitFor();

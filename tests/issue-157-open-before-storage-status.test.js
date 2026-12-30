@@ -103,8 +103,8 @@ test('opens an existing library and document while estimate or persisted is held
   await page.goto(origin);
   await page.getByRole('heading', { name: '내 보관함' }).waitFor();
   const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.locator('input[type=file]').setInputFiles({ name: 'existing.png', mimeType: 'image/png', buffer: photo });
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
   await page.getByRole('heading', { name: 'existing' }).waitFor();

@@ -132,7 +132,7 @@ async function setupControlledOcrPage(browser, origin, t) {
 }
 
 async function importFixtures(page, fixtures) {
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const scanDialog = page.getByRole('dialog');
   await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
   await scanDialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();

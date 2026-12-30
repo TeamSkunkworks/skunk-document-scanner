@@ -175,8 +175,8 @@ test('a quota failure kept after a later success is announced in the status and 
   await page.goto(origin, { waitUntil: 'networkidle' });
   const validBytes = await validPngBase64(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   const retry = dialog.locator('[data-retry-failed]');
   const failuresBox = dialog.locator('[data-import-failures]');
@@ -211,8 +211,8 @@ test('metadata-only failures survive a later success and retries that go through
   await page.goto(origin, { waitUntil: 'networkidle' });
   const validBytes = await validPngBase64(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   const retry = dialog.locator('[data-retry-failed]');
   const failuresBox = dialog.locator('[data-import-failures]');
@@ -222,7 +222,7 @@ test('metadata-only failures survive a later success and retries that go through
     { name: 'note.txt', matchSize: true, type: 'text/plain', lastModified: 401 },
     { name: 'note.txt', valid: true, lastModified: 401 },
   ]);
-  await waitForStatus(page, ['파일 2개 중 1개', 'note.txt — 이미지 파일만 가져올 수 있어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
+  await waitForStatus(page, ['파일 2개 중 1개', 'note.txt — 이미지 또는 PDF 파일만 가져올 수 있어요.', '아직 저장되지 않은 실패가 1개 남아 있어요.']);
   await retry.waitFor({ state: 'visible' });
   assert.equal(countOccurrences(await failuresBox.textContent(), 'note.txt'), 1);
 
@@ -263,8 +263,8 @@ test('a partial retry keeps the remaining failure and an all-skipped import remo
   await page.goto(origin, { waitUntil: 'networkidle' });
   const validBytes = await validPngBase64(page);
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
-  let dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
+  let dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   await dropFiles(page, validBytes, [{ name: 'already.png', valid: true, lastModified: 501 }]);
   await waitForStatus(page, '파일 1개 중 1개');
@@ -272,7 +272,7 @@ test('a partial retry keeps the remaining failure and an all-skipped import remo
   await page.locator('.page-row').first().waitFor();
 
   await page.getByRole('button', { name: '사진 추가' }).click();
-  dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  dialog = page.getByRole('dialog', { name: '사진·PDF 가져오기' });
   await dialog.waitFor({ state: 'visible' });
   const retry = dialog.locator('[data-retry-failed]');
   const failuresBox = dialog.locator('[data-import-failures]');

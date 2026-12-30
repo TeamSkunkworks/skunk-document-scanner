@@ -1,13 +1,68 @@
 import { canvasBlob, decodePlan, detectDocument, imageCanvas, readImageHeader, sceneDifference } from './vision.js';
+import { isPdfFile } from './vision/pdf-import-helpers.js';
 
 const IMPORT_HEADER_BYTES = 256 * 1024;
 export const IMPORT_HEADER_TOO_LARGE_MESSAGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, requestDialogClose, setBusy } from './ui.js';
 import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
+import {
+  describePdfImportResourceStatus,
+  PDF_IMPORT_RESOURCE_GROUPS,
+  prepareDialogOptionalResources,
+  queryOptionalResources,
+  watchOptionalResourceConnection,
+} from './actions/optional-resources.js';
+import { normalizePageOrder } from './page-order.js';
 
 const NATIVE_SHA256_MAX_BYTES = 32 * 1024 * 1024;
 const SHA256_YIELD_CHECK_BYTES = 256 * 1024;
 const SHA256_YIELD_INTERVAL_MS = 16;
+const BOOK_ORDER_STORAGE_KEY = 'skunk.book-page-order';
+
+function scannerStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadBookOrder(storage = scannerStorage()) {
+  if (!storage) return 'ltr';
+  try {
+    return normalizePageOrder(storage.getItem(BOOK_ORDER_STORAGE_KEY));
+  } catch {
+    return 'ltr';
+  }
+}
+
+export function saveBookOrder(order, storage = scannerStorage()) {
+  const normalized = normalizePageOrder(order);
+  if (!storage) return normalized;
+  try {
+    storage.setItem(BOOK_ORDER_STORAGE_KEY, normalized);
+  } catch {
+  }
+  return normalized;
+}
+
+const CAPTURE_FILTER_ORDER = ['auto', 'color', 'gray', 'bw'];
+const CAPTURE_FILTER_LABELS = {
+  auto: '자동 보정',
+  color: '원본 색상',
+  gray: '회색조',
+  bw: '흑백',
+};
+
+export function nextCaptureFilter(current) {
+  const index = CAPTURE_FILTER_ORDER.indexOf(current);
+  if (index < 0) return 'auto';
+  return CAPTURE_FILTER_ORDER[(index + 1) % CAPTURE_FILTER_ORDER.length];
+}
+
+export function captureFilterLabel(filter) {
+  return CAPTURE_FILTER_LABELS[filter] ?? CAPTURE_FILTER_LABELS.auto;
+}
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -223,7 +278,8 @@ export async function importFileHeaderOversized(file) {
   }
 }
 
-function isSupportedImageFile(file) {
+export function isSupportedImageFile(file) {
+  if (isPdfFile(file)) return true;
   return !(file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/'));
 }
 
@@ -312,11 +368,15 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [] }) {
+export function openScanner({ importOnly, append, onFinish, onRemoveCapture, onUpdateCapture, storageStatus, initialSavedKeys = [] }) {
   const mediaDevices = navigator.mediaDevices;
   const liveCamera = !importOnly && typeof mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
+  let bookOrder = loadBookOrder();
   let saved = 0;
+  const captures = [];
+  let previewUrl = '';
+  let quickActionsOpen = false;
   const savedKeys = new Set(initialSavedKeys);
   let unresolvedFailures = [];
   let stream;
@@ -343,9 +403,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const cancelledFileKeys = new Map();
   let importInProgress = false;
   let importCancelRequested = false;
+  let importAbortController = null;
   let confirmingDiscard = false;
   let discardConfirmed = false;
   let focusBeforeDiscard = null;
+  let pdfImportResourceState = 'checking';
+  let pdfImportResourceRequest = 0;
 
   function warnBeforeUnload(event) {
     if (!dialog.open || ended) return;
@@ -363,20 +426,26 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   }
 
   const dialog = openDialog('scanner-dialog', `
-    ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
+    ${dialogHeader(importOnly ? '사진·PDF 가져오기' : '새 스캔', importOnly ? '가져온 사진과 PDF는 이 브라우저 출처에 저장됩니다.' : '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
     <div class="scanner-body">
       <div class="scanner-options">
-        <fieldset class="segmented" aria-label="스캔 유형">
-          <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
-          <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
-        </fieldset>
+        <div class="scanner-mode-group">
+          <fieldset class="segmented" aria-label="스캔 유형">
+            <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
+            <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
+          </fieldset>
+          <fieldset class="segmented" aria-label="책 페이지 순서" data-book-order hidden>
+            <label><input type="radio" name="book-order" value="ltr"${bookOrder === 'ltr' ? ' checked' : ''}><span>좌→우</span></label>
+            <label><input type="radio" name="book-order" value="rtl"${bookOrder === 'rtl' ? ' checked' : ''}><span>우→좌</span></label>
+          </fieldset>
+        </div>
         ${liveCamera ? `<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>
           <select aria-label="카메라 선택" data-camera hidden disabled><option value="" disabled>연결된 카메라 없음</option></select>` : ''}
       </div>
       ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
-        <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진을 선택하거나 여기에 놓기</strong>
-        <span id="drop-zone-hint">여러 장을 한 번에 가져올 수 있어요.</span>
+        <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진 또는 PDF를 선택하거나 여기에 놓기</strong>
+        <span id="drop-zone-hint">JPG, PNG, HEIC, PDF 파일을 한 번에 가져올 수 있어요.</span>
       </button>` : `<div class="camera-stage">
         <video playsinline muted hidden aria-label="카메라 미리보기"></video>
         <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon class="outline-backing"/><polygon class="outline-stroke"/></svg>
@@ -385,13 +454,22 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <button type="button" class="button camera-on" data-start>${liveCamera ? '카메라 켜기' : '사진 촬영'}</button>
           <small>${liveCamera ? '카메라 권한이 필요합니다.' : '기기에 따라 카메라 또는 사진 선택 창이 열립니다.'}</small>
         </div>
+        <button type="button" class="capture-preview-pill" data-capture-preview aria-expanded="false" aria-controls="scanner-quick-actions" hidden>
+          <span class="capture-preview-thumb"><img alt="" data-capture-thumb></span>
+          <span class="capture-preview-count" data-capture-count></span>
+        </button>
       </div>`}
       <p class="scan-status" role="status" aria-busy="false">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
+      <progress class="import-progress" data-import-progress max="100" value="0" aria-label="가져오기 진행률" hidden></progress>
       <button type="button" class="button secondary" data-cancel-import hidden>남은 파일 중단</button>
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <button type="button" class="button secondary" data-resume-cancelled hidden>중단한 파일 이어서 가져오기</button>
       <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
+      ${importOnly ? `<section class="resource-panel" aria-label="PDF 가져오기 오프라인 준비">
+        <p aria-live="polite" tabindex="-1" data-pdf-import-resource-status>PDF 가져오기 엔진의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <button type="button" class="button secondary" data-prepare-pdf-import hidden>${icon('download')}PDF 가져오기 오프라인으로 준비</button>
+      </section>` : ''}
       <div class="scanner-discard-confirm" data-discard-confirm role="region" aria-label="미저장 촬영분 확인" hidden>
         <p id="scanner-discard-text" data-discard-text></p>
         <div class="actions-row">
@@ -399,8 +477,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
           <button type="button" class="button danger" data-discard-captures aria-describedby="scanner-discard-text">촬영분 버리기</button>
         </div>
       </div>
-      <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
+      <input id="scan-files" type="file" accept="image/*,.heic,.heif,.pdf,application/pdf" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
+      ${importOnly ? '' : `<div id="scanner-quick-actions" class="capture-quick-bar" data-quick-actions role="region" aria-label="최근 촬영 빠른 편집" hidden>
+        <button type="button" class="capture-quick-btn capture-quick-retake" data-capture-retake>${icon('trash')}<span>다시 찍기</span></button>
+        <button type="button" class="capture-quick-btn" data-capture-rotate>${icon('rotate')}<span>회전</span></button>
+        <button type="button" class="capture-quick-btn capture-quick-filter" data-capture-filter>${icon('sparkle')}<span data-capture-filter-label>자동 보정</span></button>
+        <button type="button" class="capture-quick-btn capture-quick-dismiss" data-capture-dismiss>${icon('check')}<span>확인</span></button>
+      </div>`}
       <div class="scanner-controls">
         ${importOnly ? '' : `<button type="button" class="button quiet" data-file>${icon('images')}<span>사진 선택</span></button>
           ${liveCamera ? `<button type="button" class="shutter" aria-label="촬영" data-shutter disabled>${icon('camera')}</button>` : ''}`}
@@ -408,6 +492,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       </div>
     </div>`, () => {
     ended = true;
+    importAbortController?.abort();
+    revokePreviewUrl();
+    captures.length = 0;
+    quickActionsOpen = false;
     window.removeEventListener('beforeunload', warnBeforeUnload);
     window.removeEventListener('focus', finishPickingOnFocus);
     teardownCamera();
@@ -436,6 +524,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
   const status = dialog.querySelector('.scan-status');
+  const importProgress = dialog.querySelector('[data-import-progress]');
   const failuresBox = dialog.querySelector('[data-import-failures]');
   const cancelImport = dialog.querySelector('[data-cancel-import]');
   const retryFailed = dialog.querySelector('[data-retry-failed]');
@@ -443,18 +532,87 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   const done = dialog.querySelector('[data-done]');
   const shutter = dialog.querySelector('[data-shutter]');
   const auto = dialog.querySelector('[data-auto]');
+  const bookOrderGroup = dialog.querySelector('[data-book-order]');
   const retryRow = dialog.querySelector('.retry-save-row');
   const retryButton = dialog.querySelector('[data-retry-save]');
+  const pdfImportResourceStatus = dialog.querySelector('[data-pdf-import-resource-status]');
+  const preparePdfImportButton = dialog.querySelector('[data-prepare-pdf-import]');
   const discardConfirm = dialog.querySelector('[data-discard-confirm]');
   const discardText = dialog.querySelector('[data-discard-text]');
   const keepWorkingButton = dialog.querySelector('[data-keep-working]');
   const discardCapturesButton = dialog.querySelector('[data-discard-captures]');
+  const previewButton = dialog.querySelector('[data-capture-preview]');
+  const previewThumb = dialog.querySelector('[data-capture-thumb]');
+  const previewCount = dialog.querySelector('[data-capture-count]');
+  const quickActions = dialog.querySelector('[data-quick-actions]');
+  const retakeButton = dialog.querySelector('[data-capture-retake]');
+  const rotateButton = dialog.querySelector('[data-capture-rotate]');
+  const filterButton = dialog.querySelector('[data-capture-filter]');
+  const filterLabel = dialog.querySelector('[data-capture-filter-label]');
+  const dismissButton = dialog.querySelector('[data-capture-dismiss]');
+  const supportsCapturePreview = Boolean(previewButton && quickActions);
+  const canFocusControl = (element) => Boolean(element && !element.disabled && !element.hidden && !element.closest('[hidden]'));
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const mutedMessage = '카메라가 일시 중단됐어요. 카메라가 다시 켜지면 촬영할 수 있어요. 기다리는 동안 사진을 가져올 수도 있어요.';
   const unmutedMessage = '카메라가 다시 켜졌어요. 촬영 버튼을 누르거나 자동 촬영을 켜세요.';
-  const noteSaved = (count) => {
+  function revokePreviewUrl() {
+    if (!previewUrl) return;
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = '';
+  }
+  function syncDoneLabel() {
+    done.textContent = saved > 0 ? `완료 · ${saved}장` : (importOnly ? '닫기' : '완료');
+  }
+  function setQuickActionsOpen(open) {
+    const next = Boolean(open && captures.length > 0 && quickActions);
+    if (quickActionsOpen !== next) stableFrames = 0;
+    quickActionsOpen = next;
+    if (quickActions) quickActions.hidden = !next;
+    if (previewButton) previewButton.setAttribute('aria-expanded', next ? 'true' : 'false');
+  }
+  function syncCapturePreview() {
+    if (!previewButton || !previewThumb || !previewCount) return;
+    const current = captures[captures.length - 1] ?? null;
+    revokePreviewUrl();
+    if (!current || saved <= 0) {
+      previewThumb.removeAttribute('src');
+      previewCount.textContent = '';
+      previewButton.hidden = true;
+      setQuickActionsOpen(false);
+      return;
+    }
+    if (current.thumbnail) {
+      previewUrl = URL.createObjectURL(current.thumbnail);
+      previewThumb.src = previewUrl;
+    } else {
+      previewThumb.removeAttribute('src');
+    }
+    previewCount.textContent = String(saved);
+    previewButton.setAttribute('aria-label', `최근 스캔한 ${saved}장 미리보기 및 빠른 편집`);
+    previewButton.hidden = false;
+    if (filterLabel) filterLabel.textContent = captureFilterLabel(current.filter);
+    if (retakeButton) retakeButton.hidden = typeof onRemoveCapture !== 'function';
+    if (rotateButton) rotateButton.hidden = typeof onUpdateCapture !== 'function';
+    if (filterButton) filterButton.hidden = typeof onUpdateCapture !== 'function';
+  }
+  const noteSaved = (result, extra = {}) => {
+    const capture = typeof result === 'number' ? { count: result } : (result ?? { count: 0 });
+    const count = Number(capture.count ?? 0);
     saved += count;
-    done.textContent = `완료 · ${saved}장`;
+    syncDoneLabel();
+    if (supportsCapturePreview && count > 0 && capture.sourceId) {
+      captures.push({
+        count,
+        sourceId: capture.sourceId,
+        pageIds: capture.pageIds ?? [],
+        thumbnail: capture.thumbnail ?? null,
+        filter: capture.filter ?? 'auto',
+        turns: capture.turns ?? 0,
+        fileKey: extra.fileKey,
+      });
+      syncCapturePreview();
+    }
+    return count;
   };
   function setDiscardPrompt(open) {
     if (open && !confirmingDiscard) {
@@ -506,9 +664,48 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (key) cancelledFileKeys.set(file, key);
     }
   }
+  function applyPdfImportResourceState(progressData) {
+    if (!pdfImportResourceStatus || !preparePdfImportButton) return;
+    const progress = progressData && progressData.total ? ` (${progressData.completed}/${progressData.total})` : '';
+    if (pdfImportResourceState === 'preparing') {
+      pdfImportResourceStatus.textContent = `PDF 가져오기 엔진을 내려받는 중이에요.${progress} 창을 닫지 마세요.`;
+    } else if (pdfImportResourceState === 'checking') {
+      pdfImportResourceStatus.textContent = 'PDF 가져오기 엔진의 오프라인 준비 상태를 확인하는 중이에요…';
+    } else {
+      pdfImportResourceStatus.textContent = describePdfImportResourceStatus(pdfImportResourceState, navigator.onLine);
+    }
+    const showButton = pdfImportResourceState === 'missing' || pdfImportResourceState === 'error';
+    preparePdfImportButton.hidden = !showButton;
+    preparePdfImportButton.disabled = busy || !showButton || !navigator.onLine || pdfImportResourceState === 'preparing';
+  }
+
+  async function refreshPdfImportResourceStatus() {
+    if (!pdfImportResourceStatus || !preparePdfImportButton) return;
+    const request = ++pdfImportResourceRequest;
+    pdfImportResourceState = 'checking';
+    applyPdfImportResourceState();
+    const result = await queryOptionalResources(PDF_IMPORT_RESOURCE_GROUPS).catch(() => ({ state: 'unavailable' }));
+    if (request !== pdfImportResourceRequest || !dialog.isConnected) return;
+    pdfImportResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'missing';
+    applyPdfImportResourceState();
+  }
+
+  function setImportProgress(current, total) {
+    if (!importProgress) return;
+    if (total > 0) {
+      importProgress.max = total;
+      importProgress.value = Math.min(total, Math.max(0, current));
+      importProgress.hidden = false;
+    } else {
+      importProgress.hidden = true;
+      importProgress.max = 100;
+      importProgress.value = 0;
+    }
+  }
   function requestImportCancel() {
     if (!importInProgress || importCancelRequested || ended) return;
     importCancelRequested = true;
+    importAbortController?.abort();
     cancelImport.disabled = true;
     cancelImport.textContent = '남은 파일 중단하는 중…';
     say('남은 파일 중단을 요청했어요. 현재 처리 중인 파일이 끝나면 멈춰요.');
@@ -658,10 +855,11 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       pendingFileSelections.unshift(selected);
     }
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-resume-cancelled], [data-retry-save], [data-keep-working], [data-discard-captures]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-resume-cancelled], [data-retry-save], [data-keep-working], [data-discard-captures], [data-capture-preview], [data-capture-retake], [data-capture-rotate], [data-capture-filter], [data-capture-dismiss]')) input.disabled = value;
     if (shutter) shutter.disabled = value || starting || !hasUsableVideo();
     if (startButton) startButton.disabled = value || starting;
     if (cameraPicker) cameraPicker.disabled = value || starting;
+    applyPdfImportResourceState();
   }
 
   function fitOverlay() {
@@ -685,6 +883,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       return;
     }
     const finishFocus = handoffDialogFocus(dialog, shutter);
+    setQuickActionsOpen(false);
     lock(true);
     say('스캔을 보정하는 중…');
     let blob;
@@ -696,7 +895,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       observation = frame ?? detectDocument(pixels, mode);
       blob = await canvasBlob(pixels);
       shootSerial = ++captureSerial;
-      noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
+      noteSaved(await append(blob, { pixels, mode, bookOrder, corners: observation?.corners ?? null }));
       lastCapture = observation;
       lastCaptureSerial = shootSerial;
       stableFrames = 0;
@@ -706,7 +905,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (auto) auto.checked = false;
       if (blob) {
         const quota = isQuotaError(error);
-        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, corners: observation?.corners ?? null }, quota });
+        pendingRetry.push({ kind: 'capture', blob, observation, captureSerial: shootSerial, options: { mode, bookOrder, corners: observation?.corners ?? null }, quota });
         updateRetryButton();
         say(quota
           ? quotaFailureGuidance('capture')
@@ -741,7 +940,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         for (const polygon of polygons) polygon.setAttribute('points', points);
         const motion = lastFrame && sceneDifference(lastFrame, frame);
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
-        if (auto?.checked) {
+        if (auto?.checked && !quickActionsOpen) {
           const change = lastCapture && sceneDifference(lastCapture, frame);
           const changed = !change || change.drift > 0.052 || change.detail > 0.14 || change.peak - 4 * change.detail > 0.34;
           if (changed && stableFrames >= 4) void shoot(frame);
@@ -749,7 +948,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         }
       } else {
         stableFrames = 0;
-        if (auto?.checked) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
+        if (auto?.checked && !quickActionsOpen) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
       }
       lastFrame = frame;
     }
@@ -886,6 +1085,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     importInProgress = true;
     syncBeforeUnload();
     importCancelRequested = false;
+    importAbortController = new AbortController();
+    setImportProgress(0, 0);
     cancelImport.hidden = false;
     cancelImport.disabled = false;
     cancelImport.textContent = '남은 파일 중단';
@@ -895,6 +1096,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     const resolvedIdentities = new Set();
     let savedFiles = 0;
     let pageCount = 0;
+    let partialSavedPages = 0;
+    let partialAborted = false;
     let quotaFailed = false;
     let batchCancelledFiles = [];
     try {
@@ -910,12 +1113,12 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         if (!isSupportedImageFile(file)) {
           failed.push({
             name: file.name,
-            reason: '이미지 파일만 가져올 수 있어요.',
+            reason: '이미지 또는 PDF 파일만 가져올 수 있어요.',
             file,
           });
           continue;
         }
-        if (await importFileHeaderOversized(file)) {
+        if (!isPdfFile(file) && await importFileHeaderOversized(file)) {
           failed.push({
             name: file.name,
             reason: IMPORT_HEADER_TOO_LARGE_MESSAGE,
@@ -955,19 +1158,65 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
             batchCancelledFiles = pending.slice(index);
             break;
           }
-          say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+          const pdf = isPdfFile(file);
+          let fileSavedPages = 0;
+          if (pdf) {
+            say(`${file.name} 페이지를 준비하는 중…`);
+            setImportProgress(0, 1);
+          } else {
+            say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+            setImportProgress(0, 0);
+          }
           try {
             const fileKey = fileKeys.get(file);
-            const count = await append(file, { mode, fileKey });
+            const result = await append(file, {
+              mode,
+              bookOrder,
+              fileKey,
+              signal: importAbortController.signal,
+              onProgress({ pageNumber, totalPages }) {
+                if (ended || importCancelRequested) return;
+                say(`${file.name} 페이지를 변환하는 중… ${pageNumber} / ${totalPages}`);
+                setImportProgress(pageNumber, totalPages);
+              },
+              onPageSaved(savedResult) {
+                const rawCount = typeof savedResult === 'number' ? savedResult : Number(savedResult?.count ?? 0);
+                if (!(rawCount > 0)) return;
+                const savedCount = noteSaved(savedResult, { fileKey });
+                if (!(savedCount > 0)) return;
+                fileSavedPages += savedCount;
+                if (fileKey) {
+                  savedKeys.add(fileKey);
+                  resolvedIdentities.add(fileKey);
+                  resolvedIdentities.add(file);
+                }
+                pageCount += savedCount;
+              },
+            });
             savedKeys.add(fileKey);
             resolvedIdentities.add(fileKey);
             resolvedIdentities.add(file);
-            noteSaved(count);
-            pageCount += count;
+            if (fileSavedPages === 0) {
+              const count = noteSaved(result, { fileKey });
+              pageCount += count;
+            }
             savedFiles += 1;
+            if (pdf && pdfImportResourceState !== 'ready') void refreshPdfImportResourceStatus();
           } catch (error) {
+            if (error?.name === 'AbortError' || importCancelRequested || ended) {
+              if (fileSavedPages > 0) {
+                partialSavedPages += fileSavedPages;
+                partialAborted = true;
+                batchCancelledFiles = pending.slice(index + 1);
+              } else {
+                batchCancelledFiles = pending.slice(index);
+              }
+              break;
+            }
             if (isQuotaError(error)) {
-              failed.push(...pending.slice(index).map((pendingFile) => ({
+              const remainingQuotaFiles = fileSavedPages > 0 ? pending.slice(index + 1) : pending.slice(index);
+              if (fileSavedPages > 0) partialSavedPages += fileSavedPages;
+              failed.push(...remainingQuotaFiles.map((pendingFile) => ({
                 name: pendingFile.name,
                 reason: '저장 공간이 부족해 저장되지 않았어요',
                 file: pendingFile,
@@ -977,9 +1226,15 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
               quotaFailed = true;
               break;
             }
+            if (fileSavedPages > 0) {
+              partialSavedPages += fileSavedPages;
+              const fileKey = fileKeys.get(file);
+              if (fileKey) resolvedIdentities.delete(fileKey);
+              resolvedIdentities.delete(file);
+            }
             failed.push({
               name: file.name,
-              reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+              reason: message(error, pdf ? 'PDF 파일을 열지 못했어요. 다른 PDF로 다시 시도해 주세요.' : '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
               file,
               key: fileKeys.get(file),
             });
@@ -991,21 +1246,38 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         const cancelledKeys = new Set(batchCancelledFiles.map((file) => fileKeys.get(file)).filter(Boolean));
         unresolvedFailures = unresolvedFailures.filter((item) => !batchCancelledFiles.includes(item.file) && !(item.key && cancelledKeys.has(item.key)));
       }
-      showImportResult({
-        attempted: chosen.length - skipped.length,
-        savedFiles,
-        failed,
-        pageCount,
-        skipped: skipped.filter((file) => savedKeys.has(fileKeys.get(file))),
-        quotaFailed,
-        resolvedIdentities,
-        cancelledCount: batchCancelledFiles.length,
-        outstandingCancelledCount: cancelledFiles.length,
-      });
+      if (partialSavedPages > 0 && savedFiles === 0 && !failed.length && !batchCancelledFiles.length && !skipped.length && (partialAborted || quotaFailed)) {
+        syncUnresolvedFailures(failed, resolvedIdentities);
+        say([
+          quotaFailed
+            ? `저장 공간이 부족해 PDF 변환을 멈췄어요. 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`
+            : `PDF 변환을 중단했어요. 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`,
+          quotaFailed ? quotaFailureGuidance('import') : '',
+          describeCancelledImport(cancelledFiles.length),
+          describeRemainingImportFailures(unresolvedFailures.length),
+        ].filter(Boolean).join(' '));
+      } else {
+        showImportResult({
+          attempted: chosen.length - skipped.length,
+          savedFiles,
+          failed,
+          pageCount,
+          skipped: skipped.filter((file) => savedKeys.has(fileKeys.get(file))),
+          quotaFailed,
+          resolvedIdentities,
+          cancelledCount: batchCancelledFiles.length,
+          outstandingCancelledCount: cancelledFiles.length,
+        });
+        if (partialSavedPages > 0) {
+          say(`${status.textContent} 이미 저장한 ${partialSavedPages}장은 보관함에 유지돼요.`);
+        }
+      }
     } finally {
       const cancelWasFocused = document.activeElement === cancelImport;
       const cancelRequested = importCancelRequested;
+      importAbortController = null;
       importInProgress = false;
+      setImportProgress(0, 0);
       syncBeforeUnload();
       cancelImport.hidden = true;
       cancelImport.disabled = false;
@@ -1033,8 +1305,8 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         const item = pendingRetry[0];
         say('실패한 사진을 다시 저장하는 중…');
         try {
-          const count = await append(item.blob, item.options);
-          noteSaved(count);
+          const result = await append(item.blob, item.options);
+          const count = noteSaved(result);
           savedCount += count;
           if (item.observation && item.options.mode === mode && item.captureSerial > lastCaptureSerial) {
             lastCapture = item.observation;
@@ -1068,9 +1340,14 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     }
   }
 
+  const bookOrderMessage = () => (bookOrder === 'rtl'
+    ? '펼친 책을 찍으면 오른쪽, 왼쪽 순으로 두 장을 저장해요.'
+    : '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.');
+
   dialog.addEventListener('change', (event) => {
     if (event.target.name === 'mode') {
       mode = event.target.value;
+      if (bookOrderGroup) bookOrderGroup.hidden = mode !== 'book';
       lastFrame = lastCapture = null;
       lastCaptureSerial = 0;
       stableFrames = 0;
@@ -1078,7 +1355,13 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
       if (center) center.hidden = mode !== 'book';
       syncMutedVideoState();
       if (isVideoMuted()) say(mutedMessage);
-      else if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
+      else if (!hasLiveVideo()) say(mode === 'book' ? bookOrderMessage() : '종이 한 장을 스캔합니다.');
+    }
+    if (event.target.name === 'book-order') {
+      bookOrder = saveBookOrder(event.target.value);
+      syncMutedVideoState();
+      if (isVideoMuted()) say(mutedMessage);
+      else if (mode === 'book') say(bookOrderMessage());
     }
     if (event.target === auto) {
       stableFrames = 0;
@@ -1126,6 +1409,104 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
   }
 
   window.addEventListener('focus', finishPickingOnFocus);
+
+  async function retakeLastCapture() {
+    const current = captures[captures.length - 1];
+    if (!current || busy || ended || typeof onRemoveCapture !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, retakeButton);
+    lock(true);
+    say('최근 촬영한 페이지를 삭제하는 중…');
+    try {
+      const removed = await onRemoveCapture({ sourceId: current.sourceId, pageIds: current.pageIds });
+      const removedCount = Number(removed?.removedCount ?? current.count ?? 0);
+      if (!(removedCount > 0)) {
+        syncCapturePreview();
+        say('삭제할 촬영본을 찾지 못했어요.');
+        return;
+      }
+      captures.pop();
+      if (current.fileKey) savedKeys.delete(current.fileKey);
+      saved = Math.max(0, saved - removedCount);
+      lastCapture = null;
+      stableFrames = 0;
+      syncDoneLabel();
+      setQuickActionsOpen(false);
+      syncCapturePreview();
+      say(hasUsableVideo()
+        ? '최근 촬영한 페이지를 지웠어요. 다시 촬영해 주세요.'
+        : '최근 촬영한 페이지를 지웠어요. 카메라를 다시 켜거나 사진을 가져오세요.');
+    } catch (error) {
+      syncCapturePreview();
+      say(message(error, '최근 촬영한 페이지를 삭제하지 못했어요. 다시 시도해 주세요.'));
+    } finally {
+      lock(false);
+      if (!busy && !ended && dialog.open) {
+        finishFocus?.(canFocusControl(retakeButton) ? retakeButton : canFocusControl(shutter) ? shutter : canFocusControl(startButton) ? startButton : done);
+      }
+    }
+  }
+
+  async function updateLastCapture(patch, triggerButton, progressText, doneText) {
+    const current = captures[captures.length - 1];
+    if (!current || busy || ended || typeof onUpdateCapture !== 'function') return;
+    const finishFocus = handoffDialogFocus(dialog, triggerButton);
+    lock(true);
+    say(progressText);
+    try {
+      const updated = await onUpdateCapture({ sourceId: current.sourceId, pageIds: current.pageIds }, patch);
+      if (updated && 'thumbnail' in updated) current.thumbnail = updated.thumbnail ?? null;
+      if (updated?.filter) current.filter = updated.filter;
+      if (typeof updated?.turns === 'number') current.turns = updated.turns;
+      syncCapturePreview();
+      say(doneText(current));
+    } catch (error) {
+      syncCapturePreview();
+      say(message(error, '촬영본을 다시 보정하지 못했어요. 다시 시도해 주세요.'));
+    } finally {
+      lock(false);
+      if (!busy && !ended && dialog.open) {
+        finishFocus?.(canFocusControl(triggerButton) ? triggerButton : canFocusControl(previewButton) ? previewButton : done);
+      }
+    }
+  }
+
+  previewButton?.addEventListener('click', () => {
+    if (busy || ended || !captures.length) return;
+    const nextOpen = !quickActionsOpen;
+    setQuickActionsOpen(nextOpen);
+    if (nextOpen) {
+      const firstAction = [retakeButton, rotateButton, filterButton, dismissButton].find(canFocusControl);
+      firstAction?.focus();
+    }
+  });
+  retakeButton?.addEventListener('click', () => void retakeLastCapture());
+  rotateButton?.addEventListener('click', () => {
+    const current = captures[captures.length - 1];
+    if (!current) return;
+    void updateLastCapture(
+      { turns: (current.turns + 1) % 4 },
+      rotateButton,
+      '촬영한 페이지를 회전하는 중…',
+      () => '촬영한 페이지를 오른쪽으로 회전했어요.',
+    );
+  });
+  filterButton?.addEventListener('click', () => {
+    const current = captures[captures.length - 1];
+    if (!current) return;
+    const filter = nextCaptureFilter(current.filter);
+    void updateLastCapture(
+      { filter },
+      filterButton,
+      '색상 보정을 바꾸는 중…',
+      (item) => `${captureFilterLabel(item.filter)}으로 바꿨어요.`,
+    );
+  });
+  dismissButton?.addEventListener('click', () => {
+    if (busy || ended) return;
+    setQuickActionsOpen(false);
+    if (canFocusControl(previewButton)) previewButton.focus();
+    else if (canFocusControl(shutter)) shutter.focus();
+  });
 
   startButton?.addEventListener('click', liveCamera ? () => void startCamera() : () => acknowledgeTrust(() => pickFiles(capture)));
   cameraPicker?.addEventListener('change', () => {
@@ -1218,4 +1599,31 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     else void bring(dropped);
   });
   if (importOnly && trust.warnBeforePick) acknowledgeTrust();
+  preparePdfImportButton?.addEventListener('click', () => {
+    void prepareDialogOptionalResources({
+      dialog,
+      status: pdfImportResourceStatus,
+      trigger: preparePdfImportButton,
+      isPreparing: () => pdfImportResourceState === 'preparing',
+      nextRequest: () => ++pdfImportResourceRequest,
+      isCurrentRequest: (request) => request === pdfImportResourceRequest,
+      steps: [{ groups: PDF_IMPORT_RESOURCE_GROUPS }],
+      onStart: () => {
+        pdfImportResourceState = 'preparing';
+        applyPdfImportResourceState();
+      },
+      onProgress: applyPdfImportResourceState,
+      onComplete: (state) => {
+        pdfImportResourceState = state;
+        applyPdfImportResourceState();
+      },
+      focusTarget: (state) => (state === 'error' ? preparePdfImportButton : drop ?? done),
+    });
+  });
+  if (pdfImportResourceStatus && preparePdfImportButton) {
+    watchOptionalResourceConnection(dialog, () => {
+      if (pdfImportResourceState !== 'preparing') applyPdfImportResourceState();
+    });
+    void refreshPdfImportResourceStatus();
+  }
 }

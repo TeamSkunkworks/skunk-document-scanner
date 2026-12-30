@@ -44,7 +44,7 @@ test('cross-tab sync preserves horizontal scrollLeft of mobile page list', { tim
   }));
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importPhotos(first.getByRole('dialog'), files);
   await first.getByRole('button', { name: /^8페이지/ }).waitFor();
 
@@ -83,7 +83,7 @@ test('cross-tab sync shows update toast when rerendering leaves no page list', {
   const file = [{ name: 'single.png', mimeType: 'image/png', buffer }];
 
   await first.goto(origin);
-  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await first.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   await importPhotos(first.getByRole('dialog'), file);
   await first.getByRole('heading', { name: 'single' }).waitFor();
 

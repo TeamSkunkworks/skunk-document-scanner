@@ -151,7 +151,7 @@ test('lazy workflows defer chunk fetches until triggered, guard duplicate or sta
   };
   await page.route('**/assets/scanner-*.js', delayScannerRoute);
 
-  const importButton = page.locator('.hero').getByRole('button', { name: '사진 가져오기' });
+  const importButton = page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' });
   await importButton.click();
   await scannerRequestPromise;
   assert.equal(await importButton.getAttribute('aria-busy'), 'true');
@@ -236,7 +236,7 @@ test('lazy workflows load from service worker precache and open while offline', 
   await page.reload();
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const scannerDialog = page.locator('dialog.scanner-dialog[open]');
   await scannerDialog.waitFor();
   await scannerDialog.locator('input[type=file]').setInputFiles({

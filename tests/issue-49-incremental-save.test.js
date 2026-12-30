@@ -352,7 +352,7 @@ test('multi-file and book-spread import persists incrementally with constant per
   const photoBytes = await readFile(new URL('../public/scan-512.png', import.meta.url));
   const photo = (name) => ({ name, mimeType: 'image/png', buffer: photoBytes });
 
-  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  await page.locator('.hero').getByRole('button', { name: '사진·PDF 가져오기' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles([photo('p1.png'), photo('p2.png'), photo('p3.png'), photo('p4.png')]);
   await dialog.getByRole('button', { name: '완료 · 4장' }).click();
@@ -405,7 +405,7 @@ test('multi-file and book-spread import persists incrementally with constant per
   await t.test('import titles preserve whole emoji at the 120-unit boundary', async () => {
     await page.bringToFront();
     const importPhotos = page.getByRole('navigation', { name: '작업 공간' })
-      .getByRole('button', { name: '사진 가져오기', exact: true });
+      .getByRole('button', { name: '사진·PDF 가져오기', exact: true });
     const splitPrefix = 'a'.repeat(119);
     const fittingTitle = `${'b'.repeat(118)}😀`;
     for (const [name, title] of [
