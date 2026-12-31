@@ -1,4 +1,4 @@
-import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
+import { createRenderCache, decodeImage, detectDocument, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, isValidCorners, quarterTurns, rebindSpreadErasures, renderPages } from './vision.js';
 import { cropGeometry } from './vision/geometry.js';
 import { createConflictController, handoffDialogFocus, handoffFocusOnDisable, message, openDialog, setBusy } from './ui.js';
 import { cornerNames, DISCARD_WARNING, editorMarkup, formatToneValue, fraction, hideModeConfirm, normalizePageOrder, normalizeSide, normalizeToneValue, pageOrderLabel, planForMode, resultCanvasLabel, showModeConfirm, sourceCanvasLabel, syncModeUi } from './editor/markup.js';
@@ -247,7 +247,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, getMo
     legacyChecked = true;
     if (!settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) return;
     const baseSettings = source.settings.mode === 'book' && source.settings.split == null
-      ? { ...source.settings, split: detectGutter(pixels, source.settings.corners) }
+      ? { ...source.settings, split: detectSpreadGutter(pixels, source.settings.corners, quarterTurns(source.settings.spreadTurns)) }
       : source.settings;
     settings.erasures = settings.erasures.map((spot) => (
       !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(pixels, baseSettings, spot.side, spot, { cache: renderCache })
