@@ -76,6 +76,36 @@ let toastTimer;
 let toastSerial = 0;
 const storageUI = createStorageUI({ app, getNavigation: () => navigation });
 const pageZoom = createPageZoomController({ app, getCurrentPage: () => current().page });
+let pageReorder = null;
+let pageReorderPromise = null;
+
+function ensurePageReorder() {
+  if (pageReorder || pageReorderPromise) return pageReorderPromise;
+  pageReorderPromise = import('./main/page-reorder.js')
+    .then(({ createPageReorderController }) => {
+      pageReorder = createPageReorderController({
+        app,
+        canReorder: () => Boolean(activeDoc && activeDoc.pages.length > 1 && !reordering && !hasOpenDialog() && !libraryClosed),
+        onMove: (movedPageId, targetPosition) => {
+          const { doc } = current();
+          const targetPage = doc?.pages.find((item) => item.id === movedPageId);
+          if (!doc || !targetPage || reordering) return;
+          pendingEditor = undefined;
+          clearPendingWorkflow();
+          void movePage(doc, targetPage, () => targetPosition).catch((error) => {
+            toast(message(error, '페이지 순서를 바꾸지 못했어요. 다시 시도해 주세요.'));
+          });
+        },
+      });
+      app.dataset.pageReorderReady = '1';
+      return pageReorder;
+    })
+    .catch(() => {
+      pageReorderPromise = null;
+      return null;
+    });
+  return pageReorderPromise;
+}
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -633,6 +663,7 @@ function showAdjacentPage(offset, navigationAction) {
 }
 
 function render(focusTarget) {
+  pageReorder?.cancel();
   pageZoom.resetPinch();
   const active = document.activeElement;
   const captured = active && app.contains(active) ? captureFocusDescriptor(active) : null;
@@ -651,6 +682,7 @@ function render(focusTarget) {
   }
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
+    if (doc.pages.length > 1) void ensurePageReorder();
     documentMediaUrls.reconcile(doc, page, (imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
     pageZoom.applyPageZoom();
     schedulePageThumbnailBackfill(doc);
@@ -681,6 +713,7 @@ function setRoute(next, replace = false, selectedPageId) {
 }
 
 function go(doc, selected, replace = false, focusTarget, persistReadingPosition = true) {
+  pageReorder?.cancel();
   cancelSearchDebounce(true);
   ++navigation;
   readingPositionPersistSuppressed = !persistReadingPosition;
@@ -708,6 +741,7 @@ function go(doc, selected, replace = false, focusTarget, persistReadingPosition 
 async function openDocument(docId, replace = false, page) {
   cancelSearchDebounce(true);
   const request = ++navigation;
+  if ((summaries.get(docId)?.pageCount ?? 0) > 1) void ensurePageReorder();
   const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
   const selected = doc
     ? resolveReadingPageId({
@@ -1922,6 +1956,7 @@ app.addEventListener('click', async (event) => {
 });
 
 async function movePage(doc, page, targetPosition) {
+  if (!doc || !page) return;
   const orderFor = (base) => pageIdsAfterMove(base.pages, page.id, targetPosition(base.pages));
   const order = orderFor(doc);
   if (!order) return;
@@ -2040,7 +2075,10 @@ new MutationObserver(() => {
     showLibraryVersionChangedScreen();
     return;
   }
-  if (hasOpenDialog()) return;
+  if (hasOpenDialog()) {
+    pageReorder?.cancel();
+    return;
+  }
   if (syncDeferred) void syncLibrary();
   if (activeDoc) schedulePageThumbnailBackfill(activeDoc);
   else scheduleCoverThumbnailBackfill();
