@@ -247,7 +247,7 @@ function scheduleCoverThumbnailBackfill() {
         try {
           const thumbnail = await thumbnailFromBlob(summary.cover);
           const current = summaries.get(summary.id);
-          if (!current || current.coverThumbnail) continue;
+          if (current !== summary || current.coverThumbnail) continue;
           const next = { ...current, coverThumbnail: thumbnail };
           delete next.cover;
           delete next.matches;
